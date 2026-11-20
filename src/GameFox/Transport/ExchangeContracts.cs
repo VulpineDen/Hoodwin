@@ -1,0 +1,18 @@
+internal sealed record ServiceRequest(string Id, string Kind, string ContextKey, string Text,
+    string? ConversationId, bool MayHaveSent = false, string? MessageId = null, IReadOnlyList<string>? BaselineIds = null,
+    string? ImageName = null, string? ImageMime = null)
+{
+    // Image payloads never enter either application journal.
+    [System.Text.Json.Serialization.JsonIgnore] public byte[]? ImageBytes { get; init; }
+    // Ordinary receipt recovery must remember an explicit local-history deletion.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludeFromHistory { get; init; }
+}
+internal sealed record ServiceReceipt(string ConversationId, string MessageId, string? AgentName = null);
+internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
+internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
+internal sealed class ServiceResponseException(string message) : IOException(message);
+internal interface IServiceBrowser
+{
+    Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null);
+}

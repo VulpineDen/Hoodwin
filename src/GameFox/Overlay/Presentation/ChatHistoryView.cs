@@ -1,0 +1,472 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+using System.Windows.Threading;
+using ListBox = System.Windows.Controls.ListBox;
+using Control = System.Windows.Controls.Control;
+using Button = System.Windows.Controls.Button;
+using Brushes = System.Windows.Media.Brushes;
+using Color = System.Windows.Media.Color;
+using HorizontalAlignment = System.Windows.HorizontalAlignment;
+
+// Pixel virtualization limits content to viewport neighbors; a visible-content anchor stabilizes layout changes.
+internal sealed class ChatHistoryView : ListBox
+{
+    const int TailFollowDistanceDip = 32;
+
+    readonly SetupController controller;
+    readonly HashSet<TurnView> realized = [];
+    readonly Dictionary<ChatTurn, TurnView> recycling = [];
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<ChatTurn, TurnView.Measurement> _measurements = new();
+    bool follow = true, following, tailQueued;
+    bool autoScroll = true;
+    ChatTurn? restoredTail;
+    bool initialTail;
+    bool initialTailPositioned;
+    bool pagesQueued;
+    sealed record ReadingAnchor(ChatTurn Turn, int Child, double Y);
+    ReadingAnchor? readingAnchor;
+    bool captureReadingAnchor = true, layoutChanged = true, anchoring;
+    double initialExtent = double.NaN;
+    bool viewingImage;
+    internal bool HoldingTextPresentation { get; private set; }
+    double modeExtent = double.NaN;
+    internal void FinishTextInteraction() { foreach (var view in realized.ToArray()) view.FinishTextInteraction(); }
+    internal void BeginTextPresentation()
+    {
+        // Settings may be changed after Alt+Tab has already hidden/released rows.
+        // Retain that reading turn, and do not let finishing a selection jump to tail.
+        readingAnchor = CaptureReadingAnchor() ?? readingAnchor; captureReadingAnchor = readingAnchor == null;
+        if (FindScroll(this) is { } scroll && scroll.ScrollableHeight - scroll.VerticalOffset > TailFollowDistanceDip) follow = false;
+        initialTail = false; HoldingTextPresentation = true; modeExtent = double.NaN;
+        foreach (var view in realized.Concat(recycling.Values)) view.HoldTextPresentation = true;
+    }
+    internal void RebuildTextPresentation()
+    {
+        foreach (var view in realized.Concat(recycling.Values)) view.RebuildTextPresentation();
+        layoutChanged = true;
+    }
+    internal bool PrepareTextPresentation()
+    {
+        Window.GetWindow(this)?.UpdateLayout();
+        if (WantsTail) FollowTail(); else StabilizeReadingFrame(null, EventArgs.Empty);
+        if (realized.Any(view => view.HasPendingLayout)) return false;
+        double extent = FindScroll(this)?.ExtentHeight ?? 0;
+        bool ready = extent == modeExtent; modeExtent = extent; return ready;
+    }
+    internal void EndTextPresentation()
+    {
+        HoldingTextPresentation = false;
+        foreach (var view in realized.Concat(recycling.Values)) view.EndTextPresentation();
+        Refresh();
+        QueueDeferredPages();
+    }
+    bool WantsTail => !viewingImage && (initialTail || autoScroll && follow);
+    ChatTurn? latestTurn;
+    string? latestText;
+    bool latestMarkdown;
+    ResponseImage[] latestImages = [];
+    public bool AutoScroll {
+        get => autoScroll;
+        set { if (autoScroll == value) return; autoScroll = value; follow = value; if (value) QueueTail(); }
+    }
+    string? chat;
+    public int RealizedCount => realized.Count;
+    public bool HasTextInteraction => realized.Any(view => view.HasTextInteraction);
+    public bool HasOpenTextMenu => realized.Any(view => view.HasOpenTextMenu);
+    internal bool NeedsInitialPresentation => initialTail;
+    public event Action<string>? CopyFailed;
+    public event Action<ChatTurn, ResponseImage>? ImageOpenRequested;
+    public void SetImageViewing(bool value)
+    {
+        viewingImage = value;
+        StopFollowing();
+        if (value) { readingAnchor = CaptureReadingAnchor(); captureReadingAnchor = readingAnchor == null; }
+    }
+    public ChatHistoryView(SetupController controller)
+    {
+        const double cachePagesEachSide = 0.5;
+        this.controller = controller;
+        Background = Brushes.Transparent; BorderThickness = new(0); Padding = new(0);
+        Foreground = Brushes.White; HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        Focusable = false;
+        SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
+        SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
+        SetValue(ScrollViewer.CanContentScrollProperty, true);
+        VirtualizingPanel.SetIsVirtualizing(this, true);
+        VirtualizingPanel.SetVirtualizationMode(this, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetScrollUnit(this, ScrollUnit.Pixel);
+        VirtualizingPanel.SetCacheLength(this, new VirtualizationCacheLength(cachePagesEachSide));
+        VirtualizingPanel.SetCacheLengthUnit(this, VirtualizationCacheLengthUnit.Page);
+        var panel = new FrameworkElementFactory(typeof(VirtualizingStackPanel));
+        ItemsPanel = new ItemsPanelTemplate(panel);
+        var style = new Style(typeof(ListBoxItem));
+        style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
+        style.Setters.Add(new Setter(Control.FocusableProperty, false));
+        // Chat rows have no selection chrome; the user's blue remains reserved for his text.
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        style.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(ListBoxItem)) { VisualTree = presenter }));
+        ItemContainerStyle = style;
+        AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => {
+            if (!ReferenceEquals(e.OriginalSource, FindScroll(this))) return;
+            if (!anchoring && !following && !layoutChanged && e.VerticalChange != 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0)
+                captureReadingAnchor = true;
+            if (WantsTail && (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)) QueueTail();
+            QueueDeferredPages();
+        }));
+        PreviewMouseWheel += (_, _) => StopFollowing();
+        AddHandler(System.Windows.Controls.Primitives.ScrollBar.ScrollEvent, new System.Windows.Controls.Primitives.ScrollEventHandler((_, e) => {
+            initialTail = false;
+            captureReadingAnchor = true;
+            if (e.ScrollEventType == System.Windows.Controls.Primitives.ScrollEventType.EndScroll) {
+                var scroll = FindScroll(this); follow = autoScroll && scroll != null && scroll.ScrollableHeight - scroll.VerticalOffset < TailFollowDistanceDip;
+            } else follow = false;
+        }), true);
+        PreviewKeyDown += (_, e) => {
+            if (e.Key is System.Windows.Input.Key.PageUp or System.Windows.Input.Key.PageDown or System.Windows.Input.Key.Home or System.Windows.Input.Key.Up or System.Windows.Input.Key.Down) StopFollowing();
+            if (e.Key == System.Windows.Input.Key.End && autoScroll) { follow = true; QueueTail(); }
+        };
+        IsVisibleChanged += (_, _) => {
+            CompositionTarget.Rendering -= FinishReopenTail;
+            CompositionTarget.Rendering -= StabilizeReadingFrame;
+            if (IsVisible) {
+                if (!HoldingTextPresentation) Refresh();
+                if (WantsTail) CompositionTarget.Rendering += FinishReopenTail;
+                layoutChanged = true;
+                CompositionTarget.Rendering += StabilizeReadingFrame;
+            } else initialTail = false;
+        };
+        LayoutUpdated += (_, _) => layoutChanged = true;
+    }
+    protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+    {
+        base.PrepareContainerForItemOverride(element, item);
+        if (element is ListBoxItem container && item is ChatTurn turn) {
+            if (!recycling.Remove(turn, out var view)) {
+                view = new TurnView(controller, turn, CanLoadPage, _measurements.GetValue(turn, static _ => new()));
+                view.HoldTextPresentation = HoldingTextPresentation;
+                view.LayoutChanging += () => layoutChanged = true;
+                view.TextInteractionChanged += () => { if (HasTextInteraction) initialTail = false; else QueueTail(); QueueDeferredPages(); };
+                view.CopyFailed += message => CopyFailed?.Invoke(message);
+                view.ImageOpenRequested += (selectedTurn, image) => ImageOpenRequested?.Invoke(selectedTurn, image);
+            }
+            realized.Add(view); container.Content = view;
+        }
+    }
+    protected override void ClearContainerForItemOverride(DependencyObject element, object item)
+    {
+        if (element is ListBoxItem container && container.Content is TurnView view && item is ChatTurn turn) {
+            realized.Remove(view); recycling[turn] = view; container.Content = null;
+            // Pixel virtualization may reassign a still-visible item during the same
+            // layout pass. Preserve its document through that container handover only.
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {
+                if (recycling.TryGetValue(turn, out var detached) && ReferenceEquals(detached, view)) {
+                    recycling.Remove(turn); view.Dispose();
+                }
+            }));
+        }
+        base.ClearContainerForItemOverride(element, item);
+    }
+    public void Refresh()
+    {
+        if (HoldingTextPresentation) return;
+        if (ItemsSource == null || chat != controller.HistoryChat) {
+            chat = controller.HistoryChat;
+            if (controller.Conversation != null) ItemsSource = new ListCollectionView(controller.Conversation.History) { Filter = item => ((ChatTurn)item).Chat == chat };
+            follow = autoScroll;
+        }
+        var restored = controller.Conversation?.RestoredHistoryTail;
+        if (!ReferenceEquals(restoredTail, restored)) {
+            restoredTail = restored;
+            initialTail = restored != null && restored.Chat == chat;
+            initialTailPositioned = false;
+            initialExtent = double.NaN;
+            readingAnchor = null; captureReadingAnchor = true;
+        }
+        var latest = controller.Conversation?.History.LastOrDefault(t => t.Chat == chat);
+        bool contentChanged = latest != latestTurn || latest?.Response != latestText || latest?.ResponseMarkdown != latestMarkdown || !latestImages.SequenceEqual(latest?.ResponseImages ?? []);
+        if (contentChanged && !WantsTail && captureReadingAnchor) {
+            readingAnchor = CaptureReadingAnchor(); captureReadingAnchor = readingAnchor == null;
+        }
+        latestTurn = latest; latestText = latest?.Response; latestMarkdown = latest?.ResponseMarkdown ?? false; latestImages = latest?.ResponseImages.ToArray() ?? [];
+        // A user's scroll pauses the current layout adjustment, not the checkbox.
+        // A new send or streamed increment resumes following when explicitly enabled.
+        if (contentChanged && autoScroll) follow = true;
+        foreach (var view in realized.ToArray()) view.Refresh();
+        QueueTail();
+    }
+    protected override void OnItemsChanged(System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        base.OnItemsChanged(e); if (Items.Count == 0) follow = autoScroll;
+    }
+    void QueueTail()
+    {
+        if (!WantsTail || !IsVisible || Items.Count == 0 || tailQueued || HasTextInteraction) return;
+        tailQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => {
+            tailQueued = false;
+            FollowTail();
+        }));
+    }
+    void FinishReopenTail(object? sender, EventArgs e)
+    {
+        CompositionTarget.Rendering -= FinishReopenTail;
+        // Hidden rows release their documents. Their restored extent can settle after
+        // Loaded; finish the tail anchor before that first frame reaches the screen.
+        FollowTail();
+    }
+    internal void PrepareInitialPresentation(bool resume = false)
+    {
+        if (resume && !initialTail && restoredTail != null) {
+            initialTail = true; initialTailPositioned = false; initialExtent = double.NaN;
+            readingAnchor = null; captureReadingAnchor = true;
+        }
+        if (!initialTail) return;
+        // Wait until Show has made the whole tree visible. During IsVisibleChanged
+        // the ancestor layout is still hidden and child UpdateLayout is insufficient.
+        Window.GetWindow(this)?.UpdateLayout();
+        FollowTail();
+    }
+    void FollowTail()
+    {
+        if (!WantsTail || !IsVisible || Items.Count == 0 || HasTextInteraction) return;
+        following = true;
+        try { ScrollIntoView(Items[Items.Count - 1]); UpdateLayout(); FindScroll(this)?.ScrollToEnd(); UpdateLayout(); }
+        finally { following = false; }
+        if (initialTail && !initialTailPositioned) {
+            initialTailPositioned = true;
+            foreach (var view in realized.ToArray()) view.Refresh();
+            // Realizing the new tail can replace retained/placeholder dimensions.
+            // Include that layout in the same opening, rather than a later idle turn.
+            following = true;
+            try { UpdateLayout(); FindScroll(this)?.ScrollToEnd(); UpdateLayout(); }
+            finally { following = false; }
+        }
+    }
+    void StopFollowing() { initialTail = false; follow = false; captureReadingAnchor = true; }
+    ReadingAnchor? CaptureReadingAnchor()
+    {
+        double middle = ActualHeight / 2;
+        return realized.Where(v => !v.NeedsPresentation && !v.HasPendingContent && v.IsVisible)
+            .SelectMany(v => v.Children.OfType<FrameworkElement>().Select((child, index) => new {
+                Turn = (ChatTurn)v.DataContext, Child = index, Y = child.TranslatePoint(new(), this).Y, Height = child.ActualHeight }))
+            .Where(p => p.Height > 0 && p.Y < ActualHeight && p.Y + p.Height > 0)
+            .OrderBy(p => Math.Abs(Math.Clamp(middle, p.Y, p.Y + p.Height) - middle))
+            .Select(p => new ReadingAnchor(p.Turn, p.Child, p.Y)).FirstOrDefault();
+    }
+    void StabilizeReadingFrame(object? sender, EventArgs e)
+    {
+        const int restoredTailToleranceDip = 1;
+        const int maxAnchorPasses = 3;
+        const double anchorToleranceDip = 0.5;
+        if (initialTail) {
+            FollowTail();
+            // Two calls in one Show are not two painted frames. Keep placement
+            // active until realized text and extent agree across composition frames.
+            if (FindScroll(this) is { } initialScroll && realized.Count > 0 && !realized.Any(view => view.HasPendingLayout)) {
+                if (initialExtent == initialScroll.ExtentHeight && initialScroll.ScrollableHeight - initialScroll.VerticalOffset < restoredTailToleranceDip) initialTail = false;
+                else initialExtent = initialScroll.ExtentHeight;
+            } else initialExtent = double.NaN;
+            readingAnchor = null; captureReadingAnchor = true; return;
+        }
+        if (WantsTail) { readingAnchor = null; captureReadingAnchor = true; return; }
+        if (!layoutChanged && !captureReadingAnchor) return;
+        if (readingAnchor != null && !Items.Contains(readingAnchor.Turn)) readingAnchor = null;
+        if (captureReadingAnchor || readingAnchor == null) {
+            readingAnchor = CaptureReadingAnchor(); captureReadingAnchor = readingAnchor == null;
+            layoutChanged = false; return;
+        }
+        if (FindScroll(this) is not { } scroll) return;
+        anchoring = true;
+        try {
+            // Pixel virtualization revises its estimates as rows/pages are realized.
+            // Keep the same visible content point, not the estimated absolute offset.
+            for (int pass = 0; pass < maxAnchorPasses; pass++) {
+                var view = realized.FirstOrDefault(v => ReferenceEquals(v.DataContext, readingAnchor.Turn));
+                if (view == null) { ScrollIntoView(readingAnchor.Turn); UpdateLayout(); continue; }
+                if (view.NeedsPresentation || view.Children.Count <= readingAnchor.Child) break;
+                var child = (FrameworkElement)view.Children[readingAnchor.Child];
+                double delta = child.TranslatePoint(new(), this).Y - readingAnchor.Y;
+                if (Math.Abs(delta) < anchorToleranceDip) break;
+                double offset = Math.Clamp(scroll.VerticalOffset + delta, 0, scroll.ScrollableHeight);
+                if (Math.Abs(offset - scroll.VerticalOffset) < anchorToleranceDip) break;
+                scroll.ScrollToVerticalOffset(offset); UpdateLayout();
+            }
+        } finally { anchoring = false; layoutChanged = false; }
+    }
+    bool CanLoadPage(TurnView view)
+    {
+        if (HoldingTextPresentation) return false;
+        if (initialTail && !initialTailPositioned) return false;
+        // Let one page's rich layout settle before deciding whether another page
+        // is needed. Estimated placeholder heights must not trigger an archive sweep.
+        if (realized.Any(other => other != view && other.HasPendingContent)) return false;
+        var top = view.TranslatePoint(new(), this).Y;
+        return view.ActualHeight > 0 && top < ActualHeight && top + view.ActualHeight > 0;
+    }
+    void QueueDeferredPages()
+    {
+        if (pagesQueued || !IsVisible || HoldingTextPresentation) return;
+        pagesQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => {
+            pagesQueued = false;
+            if (!HoldingTextPresentation) foreach (var view in realized.ToArray()) if (view.NeedsPresentation) view.Refresh();
+        }));
+    }
+    internal void ReadTurn(ChatTurn turn) { StopFollowing(); ScrollIntoView(turn); }
+    static ScrollViewer? FindScroll(DependencyObject root)
+    {
+        if (root is ScrollViewer scroll) return scroll;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++) {
+            var found = FindScroll(VisualTreeHelper.GetChild(root, i)); if (found != null) return found;
+        }
+        return null;
+    }
+}
+
+internal sealed class TurnView : StackPanel, IDisposable
+{
+    internal sealed class Measurement { public double Height { get; set; } }
+    static readonly Thickness QuestionMargin = new(0, 2, 12, 8);
+    static readonly Thickness AnswerHeadingMargin = new(0, 0, 12, 6);
+    static readonly Thickness AnswerMargin = new(0, 0, 12, 14);
+    static readonly Thickness QuestionHeadingMargin = new(0, 14, 0, 0);
+
+    static readonly Color QuestionColor = Color.FromRgb(152, 204, 255);
+
+    const int MaxImageHeightDip = 300;
+
+    readonly SetupController controller;
+    readonly ChatTurn turn;
+    readonly Func<TurnView, bool> canLoad;
+    readonly Measurement _measurement;
+    IDisposable? pin;
+    CancellationTokenSource? loading;
+    bool disposed;
+    bool restoreAfterHide;
+    bool loadFailed;
+    bool holdTextPresentation;
+    internal bool HoldTextPresentation {
+        get => holdTextPresentation;
+        set { holdTextPresentation = value; sent.HoldPresentation(value); received.HoldPresentation(value); }
+    }
+    internal void FinishTextInteraction() { question.FinishInteraction(); answer.FinishInteraction(); }
+    internal void RebuildTextPresentation()
+    {
+        if (disposed) return;
+        question.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
+        answer.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
+        MinHeight = 0;
+    }
+    internal void EndTextPresentation() { HoldTextPresentation = false; if (!IsVisible) Release(); }
+    readonly SelectableHistoryText question = new() { Margin = QuestionMargin, Foreground = new SolidColorBrush(QuestionColor) };
+    readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
+        Foreground = new SolidColorBrush(OverlayChrome.AssistantColor), Margin = AnswerHeadingMargin };
+    readonly RichResponseText answer = new() { Margin = AnswerMargin };
+    public bool HasTextInteraction => question.Interacting || answer.Interacting;
+    public bool HasOpenTextMenu => question.ContextMenu.IsOpen || answer.ContextMenu.IsOpen;
+    public bool HasPendingLayout => HasPendingContent || Children.Count == 0;
+    public bool HasPendingContent => loading != null || question.HasPendingUpdate || answer.HasPendingUpdate;
+    public bool NeedsPresentation => !loadFailed && (!turn.TextResident || !Children.Contains(question));
+    public event Action? TextInteractionChanged;
+    public event Action? LayoutChanging;
+    public event Action<string>? CopyFailed;
+    public event Action<ChatTurn, ResponseImage>? ImageOpenRequested;
+    readonly ResponseImagesView sent = new(MaxImageHeightDip), received = new(MaxImageHeightDip);
+    public TurnView(SetupController controller, ChatTurn turn, Func<TurnView, bool> canLoad, Measurement measurement)
+    {
+        this.controller = controller; this.turn = turn; this.canLoad = canLoad; _measurement = measurement;
+        sent.OpenRequested += image => ImageOpenRequested?.Invoke(turn, image);
+        received.OpenRequested += image => ImageOpenRequested?.Invoke(turn, image);
+        question.InteractionChanged += () => TextInteractionChanged?.Invoke();
+        answer.InteractionChanged += () => TextInteractionChanged?.Invoke();
+        void ContentChanged() {
+            LayoutChanging?.Invoke();
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {
+                if (disposed || !IsVisible || HasPendingContent) return;
+                MinHeight = 0;
+                TextInteractionChanged?.Invoke();
+            }));
+        }
+        question.ContentChanged += ContentChanged;
+        answer.ContentChanged += ContentChanged;
+        question.CopyFailed += message => CopyFailed?.Invoke(message);
+        answer.CopyFailed += message => CopyFailed?.Invoke(message);
+        Loaded += (_, _) => Refresh();
+        Unloaded += (_, _) => ReleaseWhenDetached();
+        IsVisibleChanged += (_, _) => { if (IsVisible) Refresh(); else ReleaseWhenDetached(); };
+    }
+    public async void Refresh()
+    {
+        const int minLoadingRowHeightDip = 48;
+        if (HoldTextPresentation && Children.Contains(question)) return;
+        if (disposed || !IsVisible || loading != null || controller.Conversation is not { } conversation) return;
+        LayoutChanging?.Invoke();
+        bool restoreBeforePaint = restoreAfterHide;
+        restoreAfterHide = false;
+        pin ??= conversation.Buffer.Pin(turn);
+        if (!turn.TextResident) {
+            restoreBeforePaint = false;
+            MinHeight = Math.Max(minLoadingRowHeightDip, _measurement.Height);
+            Children.Clear(); Children.Add(new TextBlock { Text = "Loading local history…", Foreground = Brushes.LightSteelBlue });
+            // WPF may briefly realize the oldest placeholders before initial tail
+            // placement. Only the tail's realized neighborhood should trigger IO.
+            if (turn.ArchiveSource != null && !canLoad(this)) return;
+            loadFailed = false;
+            var scope = new CancellationTokenSource(); loading = scope;
+            try { await conversation.Buffer.LoadTextAsync(turn, scope.Token); }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException) {
+                if (!scope.IsCancellationRequested && IsVisible) {
+                    loadFailed = true;
+                    Children.Clear(); Children.Add(new TextBlock { Text = "This local history page could not be read.", TextWrapping = TextWrapping.Wrap });
+                    var retry = new Button { Content = "Retry loading", HorizontalAlignment = HorizontalAlignment.Left };
+                    retry.Click += (_, _) => Refresh(); Children.Add(retry);
+                    TextInteractionChanged?.Invoke();
+                }
+                return;
+            } finally { if (loading == scope) loading = null; scope.Dispose(); }
+            if (disposed || !IsVisible || !conversation.History.Contains(turn)) return;
+        }
+        // Reuse the visual row during streaming. Rebuilding it would cancel every image request.
+        if (Children.Count == 0 || !Children.Contains(question)) {
+            Children.Clear();
+            Children.Add(new TextBlock { Text = "YOU", Foreground = question.Foreground, Margin = QuestionHeadingMargin });
+            Children.Add(question); Children.Add(sent); Children.Add(label); Children.Add(answer); Children.Add(received);
+        }
+        MinHeight = _measurement.Height;
+        question.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
+        answer.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
+        question.UpdateText(turn.Text); label.Text = turn.AgentName ?? controller.AgentName;
+        answer.UpdateText(turn.Response.Length == 0 ? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)) : turn.Response, turn.ResponseMarkdown && turn.Response.Length > 0);
+        // Completed local pages have no streaming debounce to preserve. Establish
+        // their rich height in the realization pass, before WPF anchors this row.
+        if (restoreBeforePaint || turn.Complete) { question.RestoreBeforePaint(); answer.RestoreBeforePaint(); }
+        if (!HasPendingContent) MinHeight = 0;
+        sent.Present(turn.SentImage != null ? [turn.SentImage] : turn.ImageName != null ? [new("sent", "unavailable")] : [], conversation.Buffer.Images);
+        received.Present(turn.ResponseImages, conversation.Buffer.Images);
+        TextInteractionChanged?.Invoke();
+        _ = conversation.Buffer.TrimAsync();
+    }
+    void ReleaseWhenDetached()
+    {
+        if (HoldTextPresentation) return;
+        if (Window.GetWindow(this) is { IsVisible: false }) { Release(); return; }
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {
+            if (!IsVisible && !disposed && !HoldTextPresentation) Release();
+        }));
+    }
+    void Release()
+    {
+        restoreAfterHide |= Window.GetWindow(this) is { IsVisible: false };
+        if (ActualHeight > 0) _measurement.Height = ActualHeight;
+        MinHeight = _measurement.Height;
+        loading?.Cancel(); loading = null;
+        Children.Clear(); question.ReleaseText(); answer.ReleaseText();
+        sent.Present([]); received.Present([]);
+        pin?.Dispose(); pin = null;
+    }
+    public void Dispose() { disposed = true; Release(); }
+}

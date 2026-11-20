@@ -1,0 +1,47 @@
+namespace GameFox.Tests;
+
+// Historical developer probes. These require explicit invocation outside the synthetic suite.
+internal static class ManualProbes
+{
+    internal static string ArtifactsRoot { get; private set; } = null!;
+
+    internal static int Run(string[] args)
+    {
+        var mode = args[1];
+        ArtifactsRoot = Path.GetFullPath(args[2]);
+        TestProgram.InitializeDesktop();
+        using Form? form = mode switch {
+            "--lifecycle-measure" or "--handshake-measure" => new LifecycleDiagnostics(false),
+            "--lifecycle-local" or "--handshake-local" or "--lifecycle-release-local" => new LifecycleDiagnostics(true),
+            "--markdown-inspect" or "--markdown-livecheck" => new MarkdownLiveCheck(),
+            "--setup-diagnostics" or "--setup-validation" => new SetupDiagnostics(mode == "--setup-validation"),
+            "--response-diagnostics" => new ResponseDiagnostics(),
+            _ => null
+        };
+        if (form != null) {
+            if (form is LifecycleDiagnostics lifecycle) lifecycle.Start();
+            Application.Run(form);
+            return 0;
+        }
+
+        Func<string, Action<string, bool>, Task> run = mode switch {
+            "--reopen-selftest" or "--reopen-saved-selftest" => ReopenLayoutSelfTest.RunAsync,
+            "--text-render-saved-probe" => TextRenderSelfTest.ReplaySavedAsync,
+            "--text-render-selftest" => TextRenderSelfTest.RunAsync,
+            "--history-position-mouse-selftest" => HistoryPositionSelfTest.RunAsync,
+            "--placement-mouse-selftest" => PlacementSelfTest.RunAsync,
+            "--selection-mouse-selftest" => SelectionSelfTest.RunAsync,
+            "--preview-selftest" => ScreenshotAttachmentSelfTest.RunAsync,
+            "--scroll-selftest" => ScrollSelfTest.RunAsync,
+            "--region-selftest" => RegionSelfTest.RunAsync,
+            _ => throw new ArgumentException("Unknown probe: " + mode)
+        };
+        var directory = Path.Combine(ArtifactsRoot, "evidence", "probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var report = new GroupReport(mode, directory);
+        using var host = new TestProgram.FixtureHost();
+        try { TestProgram.RunWindow(host, () => run(directory, report.Check)); }
+        catch (Exception error) { return report.Finish(error); }
+        return report.Finish(null);
+    }
+}

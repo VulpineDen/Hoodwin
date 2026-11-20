@@ -1,0 +1,79 @@
+namespace GameFox.Tests;
+
+internal static class TestProgram
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if (args.Length >= 3 && args[0] == "probe") return ManualProbes.Run(args);
+        if (args.Length != (args.FirstOrDefault() == "runtime-assets" ? 3 : 2)) {
+            Console.Error.WriteLine("Usage: GameFox.Tests <group> <new group directory> [source root for runtime-assets]");
+            return 3;
+        }
+        var directory = Directory.CreateDirectory(args[1]).FullName;
+        var group = args[0];
+        var report = new GroupReport(group, directory);
+        try {
+            if (group == "runtime-assets") {
+                RuntimeAssets.Check(args[2], report);
+            } else if (group == "connection-failures") {
+                ConnectionFailuresSelfTest.RunAsync(directory, report.Check).GetAwaiter().GetResult();
+            } else if (group == "recovery-actions") {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                var task = RecoveryActionsSelfTest.RunAsync(directory, report.Check);
+                _ = task.ContinueWith(_ => dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background),
+                    TaskScheduler.Default);
+                System.Windows.Threading.Dispatcher.Run();
+                task.GetAwaiter().GetResult();
+            } else {
+                InitializeDesktop();
+                RunDesktopGroup(group, directory, report);
+            }
+        } catch (Exception error) {
+            return report.Finish(error);
+        }
+        return report.Finish(null);
+    }
+
+    internal static void InitializeDesktop()
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+    }
+
+    static void RunDesktopGroup(string group, string directory, GroupReport report)
+    {
+        if (group == "layout") {
+            using var form = LayoutChecks.Create();
+            RunWindow(form, () => LayoutChecks.RunAsync(form, report));
+        } else if (group.StartsWith("webview-", StringComparison.Ordinal)) {
+            using var form = new WebViewHarness(directory, report);
+            RunWindow(form, () => form.RunAsync(group));
+        } else {
+            using var form = new FixtureHost();
+            RunWindow(form, () => ApplicationGroups.RunAsync(group, directory, report.Check));
+        }
+    }
+
+    internal sealed class FixtureHost : Form
+    {
+        protected override bool ShowWithoutActivation => true;
+        internal FixtureHost() { Opacity = 0; ShowInTaskbar = false; }
+    }
+
+    internal static void RunWindow(Form form, Func<Task> run)
+    {
+        Exception? failure = null;
+        bool finished = false;
+        form.Shown += async (_, _) => {
+            try { await run(); }
+            catch (Exception error) { failure = error; }
+            finally { finished = true; form.Close(); }
+        };
+        Application.Run(form);
+        if (!finished) throw new EndOfStreamException("Fixture window closed before completion.");
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+}

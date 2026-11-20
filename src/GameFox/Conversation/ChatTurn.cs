@@ -1,0 +1,71 @@
+internal sealed class ChatTurn(string id, string chat, string text)
+{
+    public string Id { get; } = id;
+    public string Chat { get; private set; } = chat;
+    public string Text { get; private set; } = text;
+    public string Response { get; set; } = "";
+    public bool ResponseMarkdown { get; set; }
+    public ResponseImage[] ResponseImages { get; set; } = [];
+    public bool GenerationComplete { get; set; }
+    public bool Complete { get; set; }
+    public bool Submitted { get; set; }
+    public string? ImageName { get; set; }
+    public bool TextResident { get; private set; } = true;
+    public string? TextFile { get; private set; }
+    public DurableHistory.TextSource? ArchiveSource { get; private set; }
+    bool _archiveMetadataLoaded;
+    public bool DiscardOnComplete { get; set; }
+    public bool ArchiveExcluded { get; set; }
+    public string? AgentName { get; set; }
+    public string? SubmissionError { get; set; }
+    public ResponseImage? SentImage { get; set; }
+    public long MediaBytes => (SentImage?.ResidentBytes ?? 0) + ResponseImages.Sum(i => i.ResidentBytes);
+    public void ReleaseText() { Text = ""; Response = ""; TextResident = false; }
+    public void RecordSpill(string? file, bool evictText)
+    {
+        TextFile = file;
+        if (evictText) ReleaseText();
+    }
+    public void SetArchivePage(DurableHistory.TextSource source, bool loaded)
+    {
+        ArchiveSource = source;
+        _archiveMetadataLoaded = loaded;
+        if (!loaded) ReleaseText();
+    }
+    public void RestoreText(string question, string answer) { Text = question; Response = answer; TextResident = true; }
+    public void RestoreArchive(ChatTurn saved)
+    {
+        RestoreText(saved.Text, saved.Response);
+        if (_archiveMetadataLoaded) return;
+        ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
+        ImageName = saved.ImageName; SentImage = saved.SentImage; ResponseImages = saved.ResponseImages;
+        _archiveMetadataLoaded = true;
+    }
+    public void ReleaseMedia() { SentImage = null; ResponseImages = []; }
+    public void ReleaseHistory()
+    {
+        ReleaseText();
+        ReleaseMedia();
+        ArchiveSource = null;
+        TextFile = null;
+    }
+    public bool ApplyResponse(ResponseContent response, ResponseImage[] images)
+    {
+        if (Response == response.Text && ResponseMarkdown == response.Markdown &&
+            ResponseImages.SequenceEqual(images) && GenerationComplete == response.GenerationComplete) return false;
+        Response = response.Text;
+        ResponseMarkdown = response.Markdown;
+        ResponseImages = images;
+        GenerationComplete = response.GenerationComplete;
+        return true;
+    }
+    public void BindToChat(string chat, string? agentName)
+    {
+        Chat = chat;
+        AgentName = agentName;
+        SubmissionError = null;
+    }
+    // Exact submitted payload; completed media may move into the temporary session store.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public byte[]? ImageBytes { get => SentImage?.Bytes; init => SentImage = value == null ? null : new("sent", "ready", value); }
+}

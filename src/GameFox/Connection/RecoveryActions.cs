@@ -1,0 +1,201 @@
+using System.Text.Json;
+
+// Explicit recovery actions never infer that an absent message was not delivered.
+internal sealed partial class SetupController
+{
+    bool _recoveryStopPending;
+    bool HasUnresolvedWork => services?.Pending != null || services?.HasEndings == true ||
+        conversation?.Pending != null || conversation?.Waiting != null || _unsavedEnd != null || _recoveryStopPending;
+    public bool CanStopWaiting => !Busy && !_drainingQueued && HasUnresolvedWork;
+    public bool CanOpenRecoveryBrowser => !Busy && _initialized && Recovery?.NeedsRecovery != true && HasUnresolvedWork;
+    public string? LastRecoveryRecord { get; private set; }
+
+    public void OpenRecoveryBrowser()
+    {
+        if (!CanOpenRecoveryBrowser) return;
+        try { browser.ShowSignIn(); }
+        catch (Exception ex) { Set(ConnectionState.ServiceError, "The ChatGPT page could not be opened. " + ex.Message); }
+    }
+
+    public async Task ReconnectAsync()
+    {
+        if (!CanReconnect || _lifetime.IsCancellationRequested) return;
+        _reconnecting = true;
+        Cancel();
+        Set(ConnectionState.Checking, "Restarting the connection. No previous message will be sent or read…");
+        try
+        {
+            var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;
+            while (!_preparingExit && (HasActiveWork || _drainingQueued))
+            {
+                if (Environment.TickCount64 >= drainUntil)
+                    throw new IOException("The previous operation is still stopping. Reconnect again when it has stopped.");
+                await Task.Delay(OperationDrainPollIntervalMs, _lifetime.Token);
+            }
+            if (_preparingExit) return;
+            if (HasUnresolvedWork)
+            {
+                await StopWaitingAsync("reconnect");
+                if (HasUnresolvedWork || _preparingExit) return;
+            }
+            await ResetGameSessionAsync();
+            if (_preparingExit) return;
+            using (var reset = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
+            {
+                const int ReconnectBrowserResetTimeoutSeconds = 25;
+                reset.CancelAfter(TimeSpan.FromSeconds(ReconnectBrowserResetTimeoutSeconds)); _operation = reset;
+                try
+                {
+                    BrowserRecoveryStarted?.Invoke();
+                    if (_initialized || _browserTouched || Recovery?.NeedsRecovery == true)
+                    {
+                        if (browser is IIdleBrowser idle) await idle.ReleaseAsync(reset.Token);
+                        else if (Recovery != null) await Recovery.RecreateAsync(reset.Token);
+                    }
+                    _initialized = false;
+                    _browserTouched = false;
+                    _sessionAvailable = false;
+                }
+                finally { FinishOperation(); }
+            }
+            await CheckAsync(Settings.SelectedChat);
+            if (manageLifecycle) await ReleaseIdleAsync();
+        }
+        catch (Exception) when (_lifetime.IsCancellationRequested || _preparingExit) { }
+        catch (Exception ex) { Set(ConnectionState.Error, "Reconnect stopped. " + ex.Message); }
+        finally { _reconnecting = false; Changed?.Invoke(); }
+    }
+
+    public async Task StopWaitingAsync(string reason = "explicit_stop")
+    {
+        if (!CanStopWaiting) return;
+        _resettingHistory = true; Changed?.Invoke();
+        string? savedRecord = null;
+        try
+        {
+            savedRecord = LastRecoveryRecord = await SaveRecoveryRecordAsync(reason);
+            _recoveryStopPending = true;
+
+            // Once its evidence is safe, revoke the waiting Send intent even if a
+            // later journal commit fails. A subsequent Retry cannot dispatch it.
+            conversation?.RetireWaiting("Not sent. Waiting was stopped; the message was not submitted.");
+
+            // Both owners retain their own blocker if their atomic replacement
+            // fails. The preserved combined record also covers a partial commit.
+            services?.StopWaiting();
+            conversation?.StopWaiting();
+            _recoveryStopPending = false;
+            _handshakeContext = null;
+            _cleanupRequested = false; _unsavedEnd = null;
+            conversation?.RefreshPresentation();
+            browser.HideSignIn();
+            // In particular, do not enter Ready while still attached: MonitorAsync
+            // would start a replacement handshake without another explicit action.
+            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Attach again when ready. Recovery record: " + savedRecord);
+        }
+        catch (Exception ex)
+        {
+            Set(ConnectionState.ServiceError, "Could not stop waiting completely. The remaining request is retained; retry this action. " +
+                (savedRecord == null ? "" : "Recovery record: " + savedRecord + ". ") + ex.Message);
+        }
+        finally { _resettingHistory = false; Changed?.Invoke(); }
+        if (State == ConnectionState.Connected && games?.Current == null)
+        {
+            var message = Message;
+            await ReleaseIdleAsync();
+            if (State == ConnectionState.Idle) Set(ConnectionState.Idle, message);
+        }
+    }
+
+    async Task<string> SaveRecoveryRecordAsync(string reason)
+    {
+        var user = conversation?.Pending;
+        var queued = conversation?.Waiting;
+        var turns = conversation?.History.Where(t => t.Id == user?.Id || t.Id == queued?.Turn.Id).Distinct().ToArray() ?? [];
+        bool excludeUser = user != null && (user.ExcludeFromHistory || turns.Any(turn => turn.Id == user.Id && turn.ArchiveExcluded));
+        var folder = Path.Combine(store.DataDirectory, "recovery-records", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var snapshots = new List<object>();
+        int imageIndex = 0;
+        foreach (var turn in turns)
+        {
+            // A prior Clear history applies to stopped receipts too. Keep only
+            // identity metadata for excluded turns, never a second transcript.
+            bool excluded = turn.ArchiveExcluded || (user?.Id == turn.Id && user.ExcludeFromHistory);
+            if (excluded)
+            {
+                snapshots.Add(new { turn.Id, turn.Chat, ExcludeFromHistory = true });
+                continue;
+            }
+            (string Question, string Answer) text;
+            string? textReadError = null;
+            try { text = await conversation!.Buffer.ExportTextAsync(turn); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Losing a cache page must not create another recovery trap.
+                // The original request is durable; retain any resident answer
+                // and explicitly describe the unavailable response content.
+                text = (user?.Id == turn.Id ? user.Text : turn.Text, turn.Response);
+                textReadError = ex.Message;
+            }
+            var images = new List<object>();
+            foreach (var item in (turn.SentImage == null ? turn.ResponseImages : new[] { turn.SentImage }.Concat(turn.ResponseImages)))
+            {
+                byte[]? bytes;
+                string? imageReadError = null;
+                try { bytes = await conversation!.Buffer.Images.ExportAsync(item); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    bytes = null; imageReadError = ex.Message;
+                }
+                string? imageFile = null;
+                if (bytes != null)
+                {
+                    imageFile = "image-" + imageIndex++ + ".bin";
+                    // Evidence writes deliberately remain outside the read
+                    // fallback: no active receipt is cleared if a write fails.
+                    WriteRecoveryFile(Path.Combine(folder, imageFile), bytes);
+                }
+                images.Add(new { item.Id, item.State, File = imageFile, ReadError = imageReadError });
+            }
+            snapshots.Add(new
+            {
+                turn.Id,
+                turn.Chat,
+                Text = text.Question,
+                Response = text.Answer,
+                TextReadError = textReadError,
+                turn.ResponseMarkdown,
+                turn.GenerationComplete,
+                turn.Submitted,
+                turn.ImageName,
+                Images = images
+            });
+        }
+        const int RecoveryRecordVersion = 1;
+        var record = new
+        {
+            Version = RecoveryRecordVersion,
+            StoppedUtc = DateTime.UtcNow,
+            Reason = reason,
+            Outcome = "Interrupted locally; no remote receipt lookup, resend or successful delivery inferred.",
+            PreviousRecord = LastRecoveryRecord,
+            ServiceJournal = services?.RecoverySnapshot,
+            UserRequest = excludeUser ? null : user,
+            UserIdentity = user == null ? null : new { user.Id, user.ConversationId, user.MayHaveSent, user.MessageId, ExcludeFromHistory = excludeUser },
+            QueuedRequest = queued == null ? null : new { queued.Turn.Id, queued.Context, Sent = false },
+            UnsavedEnding = _unsavedEnd,
+            Turns = snapshots
+        };
+        var path = Path.Combine(folder, "receipt.json");
+        WriteRecoveryFile(path + ".tmp", JsonSerializer.SerializeToUtf8Bytes(record, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(path + ".tmp", path);
+        return path;
+    }
+
+    static void WriteRecoveryFile(string path, byte[] bytes)
+    {
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        stream.Write(bytes); stream.Flush(flushToDisk: true);
+    }
+}

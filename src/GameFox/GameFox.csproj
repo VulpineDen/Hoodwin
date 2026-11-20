@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>GameFox</AssemblyName>
+    <Version>0.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RestorePackagesPath>../../.cache/nuget</RestorePackagesPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameFox.Tests" />
+    <EmbeddedResource Include="Assets/fox-image-placeholder.png" />
+    <PackageReference Include="Markdig" Version="1.6.0" />
+    <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js"
+                      LogicalName="GameFox.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup><Reference Remove="@(Reference)" Condition="$([System.String]::Copy('%(Reference.Identity)').EndsWith('Microsoft.Web.WebView2.Wpf.dll'))" /></ItemGroup>
+  </Target>
+  <Target Name="BuildHdrCapture" Inputs="Capture/Native/Capture.cpp;../../scripts/build-capture.ps1" Outputs="$(IntermediateOutputPath)native/HdrCaptureNative.dll">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/build-capture.ps1&quot; -OutputDirectory &quot;$(IntermediateOutputPath)native&quot;" />
+  </Target>
+  <Target Name="IncludeHdrCapture" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildHdrCapture">
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)native/HdrCaptureNative.dll" Link="HdrCaptureNative.dll"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

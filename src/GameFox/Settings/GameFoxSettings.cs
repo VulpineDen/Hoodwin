@@ -1,0 +1,113 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+// Fractions of available travel, shared by all games; independent of WPF presentation.
+internal sealed record ChatPosition(double X, double Y)
+{
+    [JsonIgnore] public bool Valid => double.IsFinite(X) && double.IsFinite(Y) && X is >= 0 and <= 1 && Y is >= 0 and <= 1;
+}
+
+internal sealed record ChatSelection(string? Id, string? Title);
+
+internal sealed record GameFoxSettings
+{
+    const int CurrentVersion = 1;
+    public int Version { get; init; } = CurrentVersion;
+    public string? ConversationId { get; init; }
+    public string? ConversationTitle { get; init; }
+    public bool NewChatPending { get; init; }
+    public bool OverlayEnabled { get; init; } = true;
+    public bool DebugStartupTimingEnabled { get; init; }
+    public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
+    public bool ChatAutoScrollEnabled { get; init; } = true;
+    public bool ExperimentalTextRender { get; init; }
+    public ChatPosition? ChatPosition { get; init; }
+    public bool SaveHistoryEnabled { get; init; }
+    public int HistoryTextMemoryMiB { get; init; } = HistoryLimits.DefaultTextMiB;
+    public int HistoryImageMemoryMiB { get; init; } = HistoryLimits.DefaultImageMiB;
+    public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F8);
+    public HotkeySpec ChatHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F9);
+    public HotkeySpec ScreenshotHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F10);
+    public HotkeySpec RegionHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F11);
+    public int RegionDimmingPercent { get; init; } = RegionSelection.DefaultDimmingPercent;
+    public bool HdrCorrectionEnabled { get; init; }
+    public bool SendEscapeToGame { get; init; }
+    public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
+    [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
+
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle) : null;
+
+    public static string? ParseConversation(string value)
+    {
+        value = value.Trim();
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            if (uri.Scheme != "https" || uri.Host != "chatgpt.com" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0) return null;
+            var parts = uri.AbsolutePath.TrimEnd('/').Split('/');
+            if (parts.Length != 3 || parts[1] != "c") return null;
+            value = parts[2];
+        }
+        return Guid.TryParseExact(value, "D", out var id) ? id.ToString("D") : null;
+    }
+
+    public void Validate()
+    {
+        if (HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
+            throw new InvalidDataException($"Handshake timeout must be between {HandshakeLimits.MinSeconds} and {HandshakeLimits.MaxSeconds} seconds.");
+        if (HistoryTextMemoryMiB is < HistoryLimits.MinTextMiB or > HistoryLimits.MaxTextMiB ||
+            HistoryImageMemoryMiB is < HistoryLimits.MinImageMiB or > HistoryLimits.MaxImageMiB)
+            throw new InvalidDataException($"History memory limits must be {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB for text and {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB for images.");
+        if (RegionDimmingPercent is < RegionSelection.MinDimmingPercent or > RegionSelection.MaxDimmingPercent)
+            throw new InvalidDataException($"Region selection dimming must be between {RegionSelection.MinDimmingPercent} and {RegionSelection.MaxDimmingPercent} percent.");
+        if (ResponseNotificationSeconds is < ResponseNotification.MinSeconds or > ResponseNotification.MaxSeconds)
+            throw new InvalidDataException($"Response notification duration must be between {ResponseNotification.MinSeconds} and {ResponseNotification.MaxSeconds} seconds.");
+        HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
+        if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
+            throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
+        if (Version != CurrentVersion || (ConversationId != null && ParseConversation(ConversationId) != ConversationId) || (ConversationId != null && NewChatPending))
+            throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
+    }
+}
+
+internal sealed class SettingsStore(string path)
+{
+    public string DataDirectory => Path.GetDirectoryName(Path.GetFullPath(path))!;
+    public GameFoxSettings Load()
+    {
+        if (!File.Exists(path)) return new();
+        var json = File.ReadAllText(path);
+        var value = JsonSerializer.Deserialize<GameFoxSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.ScreenshotHotkey), out _))
+        {
+            var available = MigrationHotkeysFrom(Keys.F10)
+                .First(key => key != value.AttachHotkey && key != value.ChatHotkey);
+            value = value with { ScreenshotHotkey = available };
+        }
+        if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.RegionHotkey), out _))
+        {
+            var available = MigrationHotkeysFrom(Keys.F11)
+                .First(key => key != value.AttachHotkey && key != value.ChatHotkey && key != value.ScreenshotHotkey);
+            value = value with { RegionHotkey = available };
+        }
+        if (value.ChatPosition is { Valid: false }) value = value with { ChatPosition = null };
+        if (value.HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
+            value = value with { HandshakeTimeoutSeconds = HandshakeLimits.DefaultSeconds };
+        value.Validate();
+        return value;
+    }
+
+    static IEnumerable<HotkeySpec> MigrationHotkeysFrom(Keys first) =>
+        Enumerable.Range((int)first, (int)HotkeySpec.LastFunctionKey - (int)first + 1)
+            .Select(key => new HotkeySpec(HotkeySpec.DefaultModifiers, key));
+
+    public GameFoxSettings Save(GameFoxSettings settings)
+    {
+        settings.Validate();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(temp, path, true);
+        return settings;
+    }
+}
