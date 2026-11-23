@@ -176,6 +176,8 @@ internal static class Stage4SelfTest
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("return restores chat draft without taking game focus", ownerChat.IsVisible && !ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle && conversation.Draft.Contains("across Alt+Tab") && controller.Busy);
         ownerChat.FocusComposer();
+        // A restored feed prepares the layered window before granting requested focus.
+        for (int i = 0; i < 100 && !ownerChat.IsKeyboardFocusWithin; i++) await Task.Delay(20);
         Check("restored chat can receive input on explicit activation", Native.GetForegroundWindow() == ownerChat.Handle && ownerChat.IsKeyboardFocusWithin);
         owner.CloseChat();
         Check("closing chat returns focus and resumes mini window", !ownerChat.IsVisible && ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
@@ -202,8 +204,12 @@ internal static class Stage4SelfTest
         int ownerSends = browser.Sends, ownerServices = browser.Services;
         browser.Release.TrySetResult(true); await active;
         Check("owner transitions preserve one send and service count", browser.Sends == ownerSends && browser.Services == ownerServices && conversation.History.Last().Complete);
+        var completed = conversation.History.Where(t => t.Complete).Select(t => t.Id).ToArray();
         game.Close(); Call("TrackTarget");
-        Check("target destruction hides overlays and ends temporary history", !ownerResponse.IsVisible && !ownerChat.IsVisible && !ownerStatus.IsVisible && conversation.History.Count == 0);
+        while (conversation.HistoryBusy) await Task.Delay(10);
+        Check("target destruction hides overlays and keeps completed unsaved turns in the process feed",
+            !ownerResponse.IsVisible && !ownerChat.IsVisible && !ownerStatus.IsVisible && controller.Games?.Current == null &&
+            completed.Length > 0 && conversation.History.Select(t => t.Id).SequenceEqual(completed) && await conversation.SavedHistorySizeAsync() == 0);
     }
     static void Render(System.Windows.Window window, string path)
     {

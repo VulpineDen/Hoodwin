@@ -85,7 +85,7 @@ internal static class Stage3SelfTest
         Check("controller reconnect retires the pending response locally and requires fresh attachment", controller.State == ConnectionState.Connected && controller.Games?.Current == null && !controller.CanSend && conversation.Pending == null && browser.UserCalls == calls && browser.Sends == count && browser.Services == 3 && controller.LastRecoveryRecord != null);
         await controller.AttachAsync(source.Process);
         await controller.SendTextAsync("Repeat me");
-        Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Single().Id != interruptedId && conversation.History.Single().Complete);
+        Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Last().Id != interruptedId && conversation.History.Last().Complete && conversation.History.All(t => t.Id != interruptedId));
         Check("completed replies are not persisted to the recovery journal", File.ReadAllText(userPath) == "null");
         source.Alive = false; await controller.MonitorAsync();
         Check("target exit blocks fresh ordinary sends", !controller.CanSend && controller.Games?.Current == null);

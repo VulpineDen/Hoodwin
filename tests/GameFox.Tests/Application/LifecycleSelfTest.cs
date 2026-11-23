@@ -215,11 +215,12 @@ internal static class LifecycleSelfTest
         }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync(); await f.Controller.AttachAsync(f.Processes.Process);
-            f.Controller.SetSaveHistory(true); await f.Controller.SendTextAsync("Preserve completed history");
+            await f.Controller.SetSaveHistoryAsync(true); await f.Controller.SendTextAsync("Preserve completed history");
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => f.Controller.State == ConnectionState.Idle);
             Check("saved-history setting and archive survive browser release", f.Store.Load().SaveHistoryEnabled && await f.Conversation.SavedHistorySizeAsync() > 0 && f.Conversation.History.Count == 0);
             f.Processes.Alive = true; f.Processes.Process = f.Processes.Process with { StartedUtc = 2 };
             await f.Controller.AttachAsync(f.Processes.Process);
+            await f.Conversation.Buffer.LoadTextAsync(f.Conversation.History.Single(), CancellationToken.None);
             Check("next explicit attachment restores existing local history", f.Conversation.History.Count == 1 && f.Conversation.History[0].Text == "Preserve completed history");
         }
         using (var f = new Fixture(directory)) {

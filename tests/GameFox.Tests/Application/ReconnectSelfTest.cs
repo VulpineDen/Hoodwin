@@ -155,7 +155,7 @@ internal static class ReconnectSelfTest
             f.Conversation.Draft = "Next draft survives reconnect";
             await f.Controller.ReconnectAsync();
             await send;
-            var saved = await f.Conversation.Archive.RestoreAsync(Chat, 1024 * 1024, 20);
+            var saved = await f.Conversation.Archive.RestoreAsync(20);
             Check("reconnect drains the ordinary receiver and does not inspect or resend its old receipt",
                 f.Browser.UserCancellations == 1 && f.Browser.UserCalls == 1 && f.Browser.UserSends == 1 &&
                 f.Conversation.Pending == null && f.Browser.Exchanges == 1 && f.Controller.State == ConnectionState.Idle);

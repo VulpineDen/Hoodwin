@@ -217,8 +217,8 @@ internal static class MemorySelfTest
             release = new(TaskCreationOptions.RunContinuationsAsynchronously); int previousReads = reads;
             using var stale = user.Buffer.Images.Acquire(image, () => { });
             for (int i = 0; i < 40 && reads == previousReads; i++) await Task.Delay(10);
-            var reset = user.EndSessionAsync(); release.TrySetResult(true); await stale.Ready; await reset;
-            check("late image load cannot repopulate an ended session", user.Buffer.Images.Count == 0 && image.CachedBitmap == null && user.History.Count == 0);
+            var reset = user.ClearSavedHistoryAsync(); release.TrySetResult(true); await stale.Ready; await reset;
+            check("late image load cannot repopulate a cleared volatile feed", user.Buffer.Images.Count == 0 && image.CachedBitmap == null && user.History.Count == 0);
         } finally { release.TrySetResult(true); window.Close(); }
     }
     static async Task VerifyImageEviction(string directory, Action<string, bool> check)

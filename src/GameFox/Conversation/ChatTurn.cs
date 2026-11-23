@@ -1,3 +1,5 @@
+internal sealed record HistoryOrigin(string? Provider = null, string? User = null, string? Game = null);
+
 internal sealed class ChatTurn(string id, string chat, string text)
 {
     public string Id { get; } = id;
@@ -16,6 +18,9 @@ internal sealed class ChatTurn(string id, string chat, string text)
     bool _archiveMetadataLoaded;
     public bool DiscardOnComplete { get; set; }
     public bool ArchiveExcluded { get; set; }
+    public bool Saved { get; set; }
+    public bool SessionOnly { get; set; }
+    public HistoryOrigin? Origin { get; set; }
     public string? AgentName { get; set; }
     public string? SubmissionError { get; set; }
     public ResponseImage? SentImage { get; set; }
@@ -37,7 +42,7 @@ internal sealed class ChatTurn(string id, string chat, string text)
     {
         RestoreText(saved.Text, saved.Response);
         if (_archiveMetadataLoaded) return;
-        ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
+        Origin = saved.Origin; ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
         ImageName = saved.ImageName; SentImage = saved.SentImage; ResponseImages = saved.ResponseImages;
         _archiveMetadataLoaded = true;
     }

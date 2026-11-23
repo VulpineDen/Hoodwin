@@ -22,7 +22,9 @@ internal sealed record GameFoxSettings
     public bool ChatAutoScrollEnabled { get; init; } = true;
     public bool ExperimentalTextRender { get; init; }
     public ChatPosition? ChatPosition { get; init; }
-    public bool SaveHistoryEnabled { get; init; }
+    public bool SaveHistoryEnabled { get; init; } = true;
+    public int HistoryDepth { get; init; } = HistoryLimits.DefaultDepth;
+    public int HistoryPreload { get; init; } = HistoryLimits.DefaultPreload;
     public int HistoryTextMemoryMiB { get; init; } = HistoryLimits.DefaultTextMiB;
     public int HistoryImageMemoryMiB { get; init; } = HistoryLimits.DefaultImageMiB;
     public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F8);
@@ -54,6 +56,9 @@ internal sealed record GameFoxSettings
     {
         if (HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
             throw new InvalidDataException($"Handshake timeout must be between {HandshakeLimits.MinSeconds} and {HandshakeLimits.MaxSeconds} seconds.");
+        if (HistoryDepth is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns ||
+            HistoryPreload is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns)
+            throw new InvalidDataException($"History depth and initial load must be between {HistoryLimits.MinHistoryTurns} and {HistoryLimits.MaxHistoryTurns} turns.");
         if (HistoryTextMemoryMiB is < HistoryLimits.MinTextMiB or > HistoryLimits.MaxTextMiB ||
             HistoryImageMemoryMiB is < HistoryLimits.MinImageMiB or > HistoryLimits.MaxImageMiB)
             throw new InvalidDataException($"History memory limits must be {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB for text and {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB for images.");
@@ -78,6 +83,8 @@ internal sealed class SettingsStore(string path)
         var json = File.ReadAllText(path);
         var value = JsonSerializer.Deserialize<GameFoxSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
         using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.SaveHistoryEnabled), out _))
+            value = value with { SaveHistoryEnabled = false };
         if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.ScreenshotHotkey), out _))
         {
             var available = MigrationHotkeysFrom(Keys.F10)
@@ -107,7 +114,7 @@ internal sealed class SettingsStore(string path)
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, path, true);
+        WindowsFileReplacement.Commit(path);
         return settings;
     }
 }

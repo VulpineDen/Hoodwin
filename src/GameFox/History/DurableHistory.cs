@@ -4,27 +4,27 @@ using System.Text.Json;
 
 // Only completed GameFox turns enter this archive. The remote conversation and receipt
 // journal are never read or changed here. Callers serialize archive operations.
-internal sealed class DurableHistory(string root)
+internal sealed class DurableHistory(string root, string? legacyRoot = null)
 {
     public string Root { get; } = Path.GetFullPath(root);
-    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    internal sealed record IndexEntry(string Id, string Folder, long TextBytes);
-    internal sealed record TextSource(DurableHistory Archive, string Chat, IndexEntry Entry, int Page)
+    public static DurableHistory ForProfile(string directory)
     {
-        public ChatTurn Read() => Archive.ReadTurn(Chat, Entry);
+        var parent = Path.Combine(directory, "saved-history");
+        return new(Path.Combine(parent, "feed"), parent);
+    }
+    static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    internal sealed record IndexEntry(string Id, string Folder, long TextBytes, string Chat);
+    internal sealed record TextSource(DurableHistory Archive, IndexEntry Entry, int Page)
+    {
+        public ChatTurn Read() => Archive.ReadTurn(Entry);
     }
     public const int PageSize = 7;
     const int IndexFormatVersion = 1, TurnFormatVersion = 1;
     const long MaxIndexBytes = 64L * 1024 * 1024, MaxTurnJsonBytes = 768L * 1024 * 1024;
-    internal sealed record Index(int Version, string Chat, List<IndexEntry> Turns);
+    internal sealed record Index(int Version, List<IndexEntry> Turns);
     internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height);
     internal sealed record Turn(int Version, string Id, string Chat, string Question, string Answer,
-        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown = false);
-    string ChatDirectory(string chat)
-    {
-        if (GameFoxSettings.ParseConversation(chat) != chat) throw new InvalidDataException("Invalid saved-history conversation.");
-        return Path.Combine(Root, chat);
-    }
+        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin);
     static string Key(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
     static bool ValidKey(string key) => key != null && key.Length == SHA256.HashSizeInBytes * 2 && key.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static void CommitMove(Action move)
@@ -34,7 +34,7 @@ internal sealed class DurableHistory(string root)
         // Retry only the atomic commit, on the IO worker; permanent failures stay visible.
         for (int attempt = 0; ; attempt++) {
             try { move(); return; }
-            catch (IOException) when (attempt < CommitRetryCount) { Thread.Sleep(FirstCommitRetryDelayMs << attempt); }
+            catch (Exception ex) when (attempt < CommitRetryCount && ex is IOException or UnauthorizedAccessException) { Thread.Sleep(FirstCommitRetryDelayMs << attempt); }
         }
     }
     internal static void NoLinks(string path)
@@ -59,91 +59,105 @@ internal sealed class DurableHistory(string root)
             if (stream.Length > maximum) throw new IOException("Saved history metadata limit reached. Existing files are preserved.");
             stream.Flush(true);
         }
-        CommitMove(() => File.Move(path + ".tmp", path, true));
+        WindowsFileReplacement.Commit(path);
     }
-    Index ReadIndex(string chat)
+    Index ReadIndex()
     {
-        var directory = ChatDirectory(chat); NoLinks(directory);
-        var file = Path.Combine(directory, "index.json");
-        if (!File.Exists(file)) return new(IndexFormatVersion, chat, []);
+        NoLinks(Root);
+        var file = Path.Combine(Root, "index.json");
+        if (!File.Exists(file)) return new(IndexFormatVersion, []);
         var index = ReadJson<Index>(file, MaxIndexBytes);
-        if (index.Version != IndexFormatVersion || index.Chat != chat || index.Turns == null ||
-            index.Turns.Any(t => t == null || string.IsNullOrEmpty(t.Id) || !ValidKey(t.Folder) || t.Folder != Key(t.Id) || t.TextBytes < HistoryLimits.TurnOverheadBytes) ||
+        if (index.Version != IndexFormatVersion || index.Turns == null ||
+            index.Turns.Any(t => t == null || t.Chat == null || string.IsNullOrEmpty(t.Id) || !ValidKey(t.Folder) || t.Folder != Key(t.Id) || t.TextBytes < HistoryLimits.TurnOverheadBytes) ||
             index.Turns.Select(t => t.Id).Distinct().Count() != index.Turns.Count)
             throw new InvalidDataException("Invalid saved-history index. Files have been preserved.");
         return index;
     }
-    public async Task SaveAsync(HistoryBuffer buffer, IEnumerable<ChatTurn> turns)
+    public async Task SaveAsync(HistoryBuffer buffer, IEnumerable<ChatTurn> turns,
+        int depth = HistoryLimits.DefaultDepth, IReadOnlySet<string>? removed = null)
     {
-        foreach (var group in turns.Where(t => t.Complete && !t.ArchiveExcluded).GroupBy(t => t.Chat)) {
-            var index = await Task.Run(() => ReadIndex(group.Key));
-            var directory = ChatDirectory(group.Key);
-            var known = index.Turns.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
-            bool changed = false;
-            foreach (var turn in group) {
-                if (!known.Add(turn.Id)) continue;
-                var text = await buffer.ExportTextAsync(turn);
-                var folder = Key(turn.Id); var destination = Path.Combine(directory, folder);
-                var staging = Path.Combine(directory, folder + ".pending");
-                await Task.Run(() => {
-                    NoLinks(staging); if (Directory.Exists(staging)) DeleteTree(staging); Directory.CreateDirectory(staging);
-                    Directory.CreateDirectory(Path.Combine(staging, "images"));
-                });
-                var ordinal = 0;
-                async Task<Media> Export(ResponseImage image)
-                {
-                    var bytes = await buffer.Images.ExportAsync(image);
-                    string? name = null;
-                    if (bytes != null) {
-                        if (image.PixelWidth == 0) await Task.Run(() => image.Describe(bytes));
-                        const int archivePrefixBytes = 2;
-                        var extension = bytes.Length >= ImageFileSignatures.Png.Length && bytes.AsSpan().StartsWith(ImageFileSignatures.Png[..archivePrefixBytes]) ? ".png"
-                            : bytes.Length >= ImageFileSignatures.Jpeg.Length && bytes.AsSpan().StartsWith(ImageFileSignatures.Jpeg[..archivePrefixBytes]) ? ".jpg" : ".image";
-                        name = ordinal++ + extension;
-                        var file = Path.Combine(staging, "images", name);
-                        await Task.Run(() => { NoLinks(file); using var stream = File.Create(file); stream.Write(bytes); stream.Flush(true); });
-                    }
-                    return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight);
+        var index = await Task.Run(ReadIndex);
+        var known = index.Turns.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        bool changed = false;
+        foreach (var turn in turns.Where(t => t.Complete && !t.ArchiveExcluded && !t.SessionOnly)) {
+            if (!known.Add(turn.Id)) continue;
+            var text = await buffer.ExportTextAsync(turn);
+            var folder = Key(turn.Id); var destination = Path.Combine(Root, folder);
+            var staging = Path.Combine(Root, folder + ".pending");
+            await Task.Run(() => {
+                NoLinks(staging); if (Directory.Exists(staging)) DeleteTree(staging); Directory.CreateDirectory(staging);
+                Directory.CreateDirectory(Path.Combine(staging, "images"));
+            });
+            var ordinal = 0;
+            async Task<Media> Export(ResponseImage image)
+            {
+                var bytes = await buffer.Images.ExportAsync(image);
+                string? name = null;
+                if (bytes != null) {
+                    if (image.PixelWidth == 0) await Task.Run(() => image.Describe(bytes));
+                    const int archivePrefixBytes = 2;
+                    var extension = bytes.Length >= ImageFileSignatures.Png.Length && bytes.AsSpan().StartsWith(ImageFileSignatures.Png[..archivePrefixBytes]) ? ".png"
+                        : bytes.Length >= ImageFileSignatures.Jpeg.Length && bytes.AsSpan().StartsWith(ImageFileSignatures.Jpeg[..archivePrefixBytes]) ? ".jpg" : ".image";
+                    name = ordinal++ + extension;
+                    var file = Path.Combine(staging, "images", name);
+                    await Task.Run(() => { NoLinks(file); using var stream = File.Create(file); stream.Write(bytes); stream.Flush(true); });
                 }
-                var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
-                var received = new List<Media>();
-                foreach (var image in turn.ResponseImages) received.Add(await Export(image));
-                var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown);
-                long size = Cost(saved);
-                await Task.Run(() => {
-                    WriteJson(Path.Combine(staging, "turn.json"), saved);
-                    // An interrupted index commit may leave a complete but unindexed folder.
-                    // Replace only that deterministic owned folder before retrying the commit.
-                    if (Directory.Exists(destination)) DeleteTree(destination);
-                    CommitMove(() => Directory.Move(staging, destination));
-                    index.Turns.Add(new(turn.Id, folder, size));
-                });
+                return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight);
+            }
+            var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
+            var received = new List<Media>();
+            foreach (var image in turn.ResponseImages) received.Add(await Export(image));
+            var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown, turn.Origin);
+            long size = Cost(saved);
+            await Task.Run(() => {
+                WriteJson(Path.Combine(staging, "turn.json"), saved);
+                // An interrupted index commit may leave a complete but unindexed folder.
+                // Replace only that deterministic owned folder before retrying the commit.
+                if (Directory.Exists(destination)) DeleteTree(destination);
+                CommitMove(() => Directory.Move(staging, destination));
+                index.Turns.Add(new(turn.Id, folder, size, turn.Chat));
+            });
+            changed = true;
+        }
+        await Task.Run(() => {
+            if (removed != null) changed |= index.Turns.RemoveAll(t => removed.Contains(t.Id)) > 0;
+            if (index.Turns.Count > depth) {
+                index.Turns.RemoveRange(0, index.Turns.Count - depth);
                 changed = true;
             }
-            // Commit the index once per batch, not once per turn in a long session.
-            if (changed) await Task.Run(() => WriteJson(Path.Combine(directory, "index.json"), index, MaxIndexBytes));
-        }
+            if (changed) WriteJson(Path.Combine(Root, "index.json"), index, MaxIndexBytes);
+            // The published index owns the feed. A retry also finishes interrupted cleanup.
+            if (!Directory.Exists(Root)) return;
+            var retained = index.Turns.Select(t => t.Folder).ToHashSet(StringComparer.Ordinal);
+            foreach (var path in Directory.EnumerateDirectories(Root)) {
+                var name = Path.GetFileName(path);
+                if ((ValidKey(name) && !retained.Contains(name)) ||
+                    (name.EndsWith(".pending", StringComparison.Ordinal) && ValidKey(name[..^".pending".Length])))
+                    DeleteTree(path);
+            }
+        });
     }
     static long Cost(Turn turn) => HistoryLimits.TurnBytes(
         turn.Question.Length, turn.Answer.Length, turn.Received.Length + (turn.Sent == null ? 0 : 1));
-    public Task<List<ChatTurn>> RestoreAsync(string chat, long budget, int maximumTurns, bool paged = false) => Task.Run(() => {
-        var index = ReadIndex(chat); var result = new List<ChatTurn>(); long used = 0;
-        foreach (var entry in index.Turns.AsEnumerable().Reverse()) {
-            if (result.Count >= maximumTurns || entry.TextBytes > budget - used) break;
-            var source = new TextSource(this, chat, entry, result.Count / PageSize);
-            var turn = !paged || result.Count < PageSize ? ReadTurn(chat, entry)
-                : new ChatTurn(entry.Id, chat, "") { Complete = true, Submitted = true, GenerationComplete = true };
-            if (paged) turn.SetArchivePage(source, loaded: result.Count < PageSize);
-            result.Add(turn); used += entry.TextBytes;
+    public Task<List<ChatTurn>> RestoreAsync(int maximumTurns, int? preload = null) => Task.Run(() => {
+        var entries = ReadIndex().Turns.TakeLast(maximumTurns).ToArray();
+        var result = new List<ChatTurn>(entries.Length);
+        foreach (var entry in entries) {
+            if (preload == null) { result.Add(ReadTurn(entry)); continue; }
+            int fromTail = entries.Length - result.Count - 1;
+            int page = fromTail < preload.Value ? 0 : 1 + (fromTail - preload.Value) / PageSize;
+            var turn = new ChatTurn(entry.Id, entry.Chat, "") { Complete = true, Submitted = true, GenerationComplete = true };
+            turn.SetArchivePage(new(this, entry, page), loaded: false);
+            result.Add(turn);
         }
-        result.Reverse(); return result;
+        return result;
     });
-    ChatTurn ReadTurn(string chat, IndexEntry entry)
+    ChatTurn ReadTurn(IndexEntry entry)
     {
         const int JsonExpansionFactor = 6, JsonMetadataAllowanceBytes = 65_536;
-        var directory = Path.Combine(ChatDirectory(chat), entry.Folder);
+        var directory = Path.Combine(Root, entry.Folder);
         var saved = ReadJson<Turn>(Path.Combine(directory, "turn.json"), Math.Min(MaxTurnJsonBytes, entry.TextBytes * JsonExpansionFactor + JsonMetadataAllowanceBytes));
-        if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != chat || saved.Question == null || saved.Answer == null ||
+        if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != entry.Chat || saved.Question == null || saved.Answer == null ||
             saved.Received == null || saved.Received.Length > ResponseContent.MaxImageEntries || Cost(saved) != entry.TextBytes)
             throw new InvalidDataException("Invalid saved-history turn. Files have been preserved.");
         ResponseImage Import(Media media)
@@ -159,8 +173,8 @@ internal sealed class DurableHistory(string root)
             var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length };
             image.SetDimensions(media.Width, media.Height); return image;
         }
-        return new ChatTurn(saved.Id, chat, saved.Question) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Submitted = true,
-            GenerationComplete = true, AgentName = saved.AgentName, ImageName = saved.ImageName,
+        return new ChatTurn(saved.Id, saved.Chat, saved.Question) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Submitted = true,
+            GenerationComplete = true, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
             SentImage = saved.Sent == null ? null : Import(saved.Sent), ResponseImages = saved.Received.Select(Import).ToArray() };
     }
     public static byte[] ReadImage(string path)
@@ -171,7 +185,22 @@ internal sealed class DurableHistory(string root)
         var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes); return bytes;
     }
     public Task<long> SizeAsync() => Task.Run(() => Inventory(Root).Files.Sum(f => new FileInfo(f).Length));
-    public Task ClearAsync() => Task.Run(() => { if (Directory.Exists(Root)) DeleteTree(Root); });
+    public Task ClearAsync() => Task.Run(() => {
+        var directory = legacyRoot ?? Root;
+        // Keep the index authoritative even if deleting many media files is interrupted.
+        if (Directory.Exists(directory)) {
+            Inventory(directory);
+            var clearing = directory + ".clearing";
+            if (Directory.Exists(clearing)) DeleteTree(clearing);
+            CommitMove(() => Directory.Move(directory, clearing));
+            DeleteTree(clearing);
+        } else FinishClear();
+    });
+    internal void FinishClear()
+    {
+        var clearing = (legacyRoot ?? Root) + ".clearing";
+        if (Directory.Exists(clearing)) DeleteTree(clearing);
+    }
     // Validate the entire tree before deleting anything; never traverse junctions or symlinks.
     static (List<string> Files, List<string> Directories) Inventory(string root)
     {

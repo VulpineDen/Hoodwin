@@ -38,7 +38,7 @@ internal static class ReopenLayoutSelfTest
         if (savedMode) {
             var privateRoot = Path.Combine(GameFox.Tests.ManualProbes.ArtifactsRoot, "private");
             var selected = new SettingsStore(Path.Combine(privateRoot, "settings.json")).Load();
-            savedTurns = await new DurableHistory(Path.Combine(privateRoot, "saved-history")).RestoreAsync(selected.ConversationId!, 12L * 1024 * 1024, 10000);
+            savedTurns = await GameFox.Tests.ManualProbes.ReadSavedTurnsAsync(privateRoot, selected, loadText: true, maximumBytes: 12L * 1024 * 1024);
             if (savedTurns.Count < 2) throw new InvalidOperationException("Two saved turns are required for this read-only reproduction.");
         }
         var bitmap = M.Imaging.BitmapSource.Create(1200, 600, 96, 96, M.PixelFormats.Bgra32, null, new byte[1200 * 600 * 4], 1200 * 4);
@@ -116,8 +116,7 @@ internal static class ReopenLayoutSelfTest
         // Opt-in, read-only replay. Only numeric layout measurements are exported.
         var privateRoot = Path.Combine(GameFox.Tests.ManualProbes.ArtifactsRoot, "private");
         var selected = new SettingsStore(Path.Combine(privateRoot, "settings.json")).Load();
-        var turns = await new DurableHistory(Path.Combine(privateRoot, "saved-history"))
-            .RestoreAsync(selected.ConversationId!, selected.HistoryTextMemoryMiB * 1024L * 1024 / 4, 10000, paged: true);
+        var turns = await GameFox.Tests.ManualProbes.ReadSavedTurnsAsync(privateRoot, selected, loadText: false);
         if (turns.Count < 8) throw new InvalidOperationException("Eight saved turns are required for the paging replay.");
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "paging-settings.json"));
@@ -126,7 +125,8 @@ internal static class ReopenLayoutSelfTest
         var conversation = new UserConversation(browser, Path.Combine(directory, "paging-user.json"));
         using var controller = new SetupController(browser, store, conversation: conversation);
         await controller.StartAsync();
-        foreach (var turn in turns) { conversation.Buffer.Add(turn); conversation.Buffer.Images.Observe(turn); }
+        foreach (var turn in turns) conversation.Buffer.Add(turn);
+        conversation.Buffer.ShowRecent(selected.HistoryPreload);
         typeof(UserConversation).GetProperty(nameof(UserConversation.RestoredHistoryTail))!.SetValue(conversation, turns.Last());
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         var samples = new List<object>();
@@ -142,7 +142,7 @@ internal static class ReopenLayoutSelfTest
             return body?.Document.Blocks.Count > 0 ? body.TranslatePoint(new(), list!).Y : null;
         }
         EventHandler sample = (_, _) => {
-            if (list == null || scroll == null || list.Opacity == 0) return;
+            if (list == null || scroll == null || list.Opacity == 0 || ScrollSelfTest.IsPresentationClipped(window)) return;
             if (step < 0) {
                 var view = MemorySelfTest.Visuals(list).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, turns.Last()));
                 var body = view == null ? null : MemorySelfTest.Visuals(view).OfType<RichResponseText>().FirstOrDefault();
@@ -184,12 +184,13 @@ internal static class ReopenLayoutSelfTest
             M.CompositionTarget.Rendering -= sample;
             window.Hide(); await Task.Delay(100);
             await conversation.EndSessionAsync();
-            turns = await new DurableHistory(Path.Combine(privateRoot, "saved-history"))
-                .RestoreAsync(selected.ConversationId!, selected.HistoryTextMemoryMiB * 1024L * 1024 / 4, 10000, paged: true);
-            foreach (var turn in turns) { conversation.Buffer.Add(turn); conversation.Buffer.Images.Observe(turn); }
+            turns = await GameFox.Tests.ManualProbes.ReadSavedTurnsAsync(privateRoot, selected, loadText: false);
+            foreach (var turn in turns) conversation.Buffer.Add(turn);
+            conversation.Buffer.ShowRecent(selected.HistoryPreload);
             typeof(UserConversation).GetProperty(nameof(UserConversation.RestoredHistoryTail))!.SetValue(conversation, turns.Last());
             conversation.RefreshPresentation();
             EventHandler sampleRestart = (_, _) => {
+                if (ScrollSelfTest.IsPresentationClipped(window)) return;
                 var row = MemorySelfTest.Visuals(list).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, turns.Last()));
                 restarted.Add(row != null && !row.NeedsPresentation && !row.HasPendingContent
                     ? row.TranslatePoint(new(), list).Y + row.ActualHeight - list.ActualHeight : null);

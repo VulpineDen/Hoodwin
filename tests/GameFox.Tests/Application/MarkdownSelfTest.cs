@@ -118,7 +118,7 @@ internal static class MarkdownSelfTest
         await buffer.LoadTextAsync(first, CancellationToken.None);
         check("paged-in source preserves exact Markdown and format", first.Response == Sample && first.ResponseMarkdown);
         var archive = new DurableHistory(Path.Combine(directory, "rich-archive")); await archive.SaveAsync(buffer, [first]);
-        var restored = (await archive.RestoreAsync(Chat, 10000, 10)).Single();
+        var restored = (await archive.RestoreAsync(10)).Single();
         check("durable restore preserves new formatted content without image loading", restored.Response == Sample && restored.ResponseMarkdown && restored.ResponseImages.Length == 0);
     }
     static async Task Dom(string directory, Action<string, bool> check)

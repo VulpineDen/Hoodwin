@@ -91,7 +91,10 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         {
             Settings = store.Load();
             _settingsLoaded = true;
-            if (conversation != null) conversation.SaveHistoryEnabled = Settings.SaveHistoryEnabled;
+            if (conversation != null) {
+                conversation.SaveHistoryEnabled = Settings.SaveHistoryEnabled;
+                await conversation.InitializeHistoryAsync(Settings.HistoryDepth, Settings.HistoryPreload);
+            }
             if (conversation != null) await conversation.Buffer.ConfigureAsync(Settings.HistoryTextMemoryMiB, Settings.HistoryImageMemoryMiB);
             Timing.SetEnabled(Settings.DebugStartupTimingEnabled, store.DataDirectory);
             services?.Load();
@@ -219,19 +222,26 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (Settings.HandshakeTimeoutSeconds == seconds) return;
         ApplySettings(Settings with { HandshakeTimeoutSeconds = seconds });
     }
-    public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB)
+    public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB, int? depth = null, int? preload = null)
     {
-        var next = Settings with { HistoryTextMemoryMiB = textMiB, HistoryImageMemoryMiB = imageMiB };
+        var next = Settings with { HistoryTextMemoryMiB = textMiB, HistoryImageMemoryMiB = imageMiB,
+            HistoryDepth = depth ?? Settings.HistoryDepth, HistoryPreload = preload ?? Settings.HistoryPreload };
         Settings = store.Save(next);
-        if (conversation != null) await conversation.Buffer.ConfigureAsync(textMiB, imageMiB);
+        if (conversation != null) {
+            await conversation.ConfigureHistoryAsync(next.HistoryDepth, next.HistoryPreload);
+            await conversation.Buffer.ConfigureAsync(textMiB, imageMiB);
+        }
         Changed?.Invoke();
     }
-    public void SetSaveHistory(bool enabled)
+    public async Task SetSaveHistoryAsync(bool enabled)
     {
         if (conversation?.HistoryBusy == true || _preparingExit) throw new IOException("Wait for the current history operation to finish.");
         var next = Settings with { SaveHistoryEnabled = enabled };
         Settings = store.Save(next);
-        if (conversation != null) conversation.SaveHistoryEnabled = enabled;
+        if (conversation != null) {
+            conversation.SaveHistoryEnabled = enabled;
+            if (enabled && games?.Current != null) await conversation.RestoreAfterEnablingAsync();
+        }
         Changed?.Invoke();
     }
     public void SetChatAutoScroll(bool enabled)
@@ -383,7 +393,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
             _handshakeContext = null; _cancelledQueuedNotice = null;
             services?.RefreshGameIdentity();
-            if (conversation != null) await conversation.BeginSessionAsync(Settings.ConversationId);
+            if (conversation != null) await conversation.BeginSessionAsync();
             Changed?.Invoke();
         }
         catch (Exception ex)
@@ -404,11 +414,12 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             ? SubmitAsync(comment, image, accepted)
             : Task.CompletedTask;
 
+    HistoryOrigin CurrentHistoryOrigin => new("ChatGPT Web", Game: games?.Current?.Name);
     Task SubmitAsync(string text, ImageSelection? image, Action? accepted = null)
     {
         if (!CanSend || conversation == null) return Task.CompletedTask;
         if (!CanQueueMessage) return SendOrdinaryAsync(text, image, accepted: accepted);
-        conversation.WaitForHandshake(HistoryChat!, games!.Current!.ContextKey, text, image, accepted);
+        conversation.WaitForHandshake(HistoryChat!, games!.Current!.ContextKey, text, image, accepted, CurrentHistoryOrigin);
         Changed?.Invoke();
         return Task.CompletedTask;
     }
@@ -435,7 +446,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         pending.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes)); _operation = pending; Changed?.Invoke();
         try
         {
-            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, image, preparedTurn, AgentName, accepted);
+            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, image, preparedTurn, AgentName, accepted, CurrentHistoryOrigin);
             Set(ConnectionState.Ready, "Response complete.");
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Recovery?.NeedsRecovery == true) { }

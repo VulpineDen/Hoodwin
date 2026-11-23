@@ -9,7 +9,9 @@ internal sealed record HistoryLimits(long TextHigh = HistoryLimits.DefaultTextMi
     internal const int MinImageMiB = 50, MaxImageMiB = 1024, DefaultImageMiB = 80;
     internal const long DefaultDiskBytes = 1024 * BytesPerMiB;
     internal const int DefaultTurnLimit = 10_000;
-    internal const int RestoreBudgetDivisor = 4;
+    internal const int DefaultDepth = 50, DefaultPreload = 10;
+    // Leave room for the current submission before a completed pair is evicted.
+    internal const int MinHistoryTurns = 1, MaxHistoryTurns = DefaultTurnLimit - 1;
     internal const long TurnOverheadBytes = 512, ImageOverheadBytes = 512;
     internal const long TextCodeUnitBytes = sizeof(char);
 
@@ -30,8 +32,9 @@ internal sealed class HistoryBuffer : IDisposable
     public HistoryBuffer(string root, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null)
     {
         Turns = new(_turns);
+        VisibleTurns = new(_visible);
         this.root = root; this.limits = limits ?? new();
-        Images = new(image => Task.Run(() => Store().WriteImage(image)), readImage);
+        Images = new(image => Task.Run(() => Store().WriteImage(image)), readImage, DeleteTemporaryAsync);
         Images.StatusChanged += () => StatusChanged?.Invoke();
         _ = Images.SetLimitAsync(this.limits.ImageHigh);
     }
@@ -46,6 +49,21 @@ internal sealed class HistoryBuffer : IDisposable
     bool trimAgain;
     int generation;
     readonly ObservableCollection<ChatTurn> _turns = [];
+    readonly ObservableCollection<ChatTurn> _visible = [];
+    public ReadOnlyObservableCollection<ChatTurn> VisibleTurns { get; }
+    public bool HasOlderTurns => _visible.Count < _turns.Count;
+    public void ShowRecent(int count)
+    {
+        _visible.Clear();
+        foreach (var turn in _turns.TakeLast(count)) _visible.Add(turn);
+    }
+    public void ShowOlderPage()
+    {
+        int hidden = _turns.Count - _visible.Count;
+        for (int i = hidden - 1; i >= Math.Max(0, hidden - DurableHistory.PageSize); i--)
+            _visible.Insert(0, _turns[i]);
+    }
+    public void PrependArchived(ChatTurn turn) => _turns.Insert(0, turn);
     public ReadOnlyObservableCollection<ChatTurn> Turns { get; }
 
     public void Add(ChatTurn turn)
@@ -53,6 +71,7 @@ internal sealed class HistoryBuffer : IDisposable
         Images.Observe(turn);
         TouchText(turn);
         _turns.Add(turn);
+        _visible.Add(turn);
     }
     string? notice;
     public string? Notice => notice ?? Images.Notice;
@@ -61,8 +80,6 @@ internal sealed class HistoryBuffer : IDisposable
         t.TextResident ? t.Text.Length : 0, t.TextResident ? t.Response.Length : 0,
         t.ResponseImages.Length + (t.SentImage == null ? 0 : 1)));
     public long ImageBytes => Images.ResidentBytes;
-    public long RestoreBudget => limits.TextHigh / HistoryLimits.RestoreBudgetDivisor;
-    public int TurnLimit => limits.Turns;
     public async Task<(string Question, string Answer)> ExportTextAsync(ChatTurn turn)
     {
         await io.WaitAsync();
@@ -110,30 +127,42 @@ internal sealed class HistoryBuffer : IDisposable
     }
     public async Task LoadTextAsync(ChatTurn turn, CancellationToken token)
     {
+        bool loaded = false;
         await io.WaitAsync(token);
         try {
             if (disposed || !Turns.Contains(turn)) return;
             if (!turn.TextResident && turn.ArchiveSource is { } source) {
                 var epoch = generation;
-                var page = Turns.Where(t => !t.TextResident && t.ArchiveSource is { } s &&
-                    ReferenceEquals(s.Archive, source.Archive) && s.Chat == source.Chat && s.Page == source.Page).ToArray();
+                var candidates = _visible.Contains(turn) ? _visible : _turns;
+                var page = new List<ChatTurn> { turn };
+                long remaining = limits.TextHigh - source.Entry.TextBytes;
+                foreach (var neighbor in candidates.Reverse()) {
+                    if (neighbor == turn || neighbor.TextResident || neighbor.ArchiveSource is not { } other ||
+                        other.Archive != source.Archive || other.Page != source.Page) continue;
+                    if (other.Entry.TextBytes > remaining) continue;
+                    remaining -= other.Entry.TextBytes;
+                    page.Add(neighbor);
+                }
                 var sources = page.Select(t => t.ArchiveSource!).ToArray();
                 // Read the whole bounded page before applying it, so a failed/cancelled
                 // read cannot leave half a page inserted into another session.
                 var saved = await Task.Run(() => sources.Select(s => { token.ThrowIfCancellationRequested(); return s.Read(); }).ToArray(), token);
                 token.ThrowIfCancellationRequested();
                 if (!disposed && epoch == generation) {
-                    for (int i = 0; i < page.Length; i++) if (Turns.Contains(page[i])) {
-                        page[i].RestoreArchive(saved[i]); Images.Observe(page[i]); TouchText(page[i]);
+                    for (int i = 0; i < page.Count; i++) if (Turns.Contains(page[i])) {
+                        page[i].RestoreArchive(saved[i]); Images.Observe(page[i]); TouchText(page[i]); loaded = true;
                     }
                 }
             }
             if (!turn.TextResident && turn.TextFile is { } textFile) {
                 var text = await Task.Run(() => SessionHistoryStore.ReadText(textFile), token);
                 token.ThrowIfCancellationRequested();
-                if (!disposed && Turns.Contains(turn)) { turn.RestoreText(text.Question, text.Answer); TouchText(turn); }
+                if (!disposed && Turns.Contains(turn)) { turn.RestoreText(text.Question, text.Answer); TouchText(turn); loaded = true; }
             }
         } finally { io.Release(); }
+        // One disk read can fill several placeholders, including a row whose first
+        // layout did not initiate IO. Let every visible row present its loaded text.
+        if (loaded) StatusChanged?.Invoke();
     }
     public Task TrimAsync(bool retry = false)
     {
@@ -188,11 +217,17 @@ internal sealed class HistoryBuffer : IDisposable
     }
     public async Task RemoveAsync(ChatTurn turn)
     {
-        _turns.Remove(turn);
-        if (textNodes.Remove(turn, out var node)) textUse.Remove(node);
-        await Images.ForgetAsync(turn);
-        turn.ReleaseHistory();
+        await io.WaitAsync();
+        try {
+            if (turn.TextFile != null) await DeleteTemporaryAsync(turn.TextFile);
+            await Images.ForgetAsync(turn);
+            _turns.Remove(turn); _visible.Remove(turn);
+            pins.Remove(turn);
+            if (textNodes.Remove(turn, out var node)) textUse.Remove(node);
+            turn.ReleaseHistory();
+        } finally { io.Release(); }
     }
+    Task DeleteTemporaryAsync(string file) => Task.Run(() => store?.DeleteOwnedFile(file));
 
     // The caller decides the session disposition. Durable export belongs to GF-DATA-001.
     // Pending turns are carried separately and never serialized into a completed-history page.
@@ -202,7 +237,7 @@ internal sealed class HistoryBuffer : IDisposable
         textUse.Clear(); textNodes.Clear();
         if (pending != null) TouchText(pending);
         foreach (var turn in Turns.Where(t => t != pending).ToArray()) {
-            _turns.Remove(turn);
+            _turns.Remove(turn); _visible.Remove(turn); pins.Remove(turn);
             turn.ReleaseHistory();
         }
         await Images.ResetAsync(pending);
@@ -218,7 +253,7 @@ internal sealed class HistoryBuffer : IDisposable
         if (disposed) return;
         disposed = true;
         foreach (var turn in Turns) turn.ReleaseHistory();
-        _turns.Clear(); pins.Clear();
+        _turns.Clear(); _visible.Clear(); pins.Clear();
         _ = DisposeStoreAsync();
     }
     async Task DisposeStoreAsync()
@@ -286,6 +321,18 @@ internal sealed class SessionHistoryStore : IDisposable
             }
             File.Move(file + ".tmp", file); written += new FileInfo(file).Length; return file;
         } catch { File.Delete(file + ".tmp"); throw; }
+        }
+    }
+    public void DeleteOwnedFile(string file)
+    {
+        lock (sync) {
+            if (disposed || !string.Equals(Path.GetDirectoryName(Path.GetFullPath(file)), directory, StringComparison.OrdinalIgnoreCase) ||
+                !Guid.TryParseExact(Path.GetFileName(file), "N", out _)) return;
+            DurableHistory.NoLinks(file);
+            var info = new FileInfo(file);
+            if (!info.Exists) return;
+            long length = info.Length;
+            info.Delete(); written -= length;
         }
     }
     public string WriteText(string question, string answer) => Write(w => { w.Write(PageFormatVersion); w.Write(question); w.Write(answer); });

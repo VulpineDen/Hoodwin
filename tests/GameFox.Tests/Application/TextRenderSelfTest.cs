@@ -292,8 +292,7 @@ internal static class TextRenderSelfTest
     {
         var privateRoot = Path.Combine(GameFox.Tests.ManualProbes.ArtifactsRoot, "private");
         var selected = new SettingsStore(Path.Combine(privateRoot, "settings.json")).Load();
-        var saved = await new DurableHistory(Path.Combine(privateRoot, "saved-history"))
-            .RestoreAsync(selected.ConversationId!, selected.HistoryTextMemoryMiB * 1024L * 1024 / 4, DurableHistory.PageSize);
+        var saved = await GameFox.Tests.ManualProbes.ReadSavedTurnsAsync(privateRoot, selected, loadText: true, maximumTurns: DurableHistory.PageSize);
         if (saved.Count == 0) throw new InvalidOperationException("The selected local archive has no completed text to replay.");
         var browser = new Stage3SelfTest.FakeBrowser(); var source = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "replay-settings.json"));

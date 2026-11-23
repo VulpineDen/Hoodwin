@@ -1,7 +1,7 @@
 using System.Windows.Media.Imaging;
 
 // UI-thread-owned ID index and LRU. File reads/decoding never hold the text-page gate.
-internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, Func<string, Task<byte[]>>? read = null)
+internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, Func<string, Task<byte[]>>? read = null, Func<string, Task>? deleteTemporary = null)
 {
     readonly Dictionary<string, Entry> _entries = [];
     readonly Dictionary<ResponseImage, Entry> _images = [];
@@ -190,6 +190,8 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         await _worker.WaitAsync();
         try {
             foreach (var entry in _entries.Values.Where(e => e.Owner == turn).ToArray()) {
+                if (entry.Image.ArchiveFile == null && entry.File != null && deleteTemporary != null)
+                    await deleteTemporary(entry.File);
                 RemoveEntry(entry, "This history entry was removed.");
             }
         } finally { _worker.Release(); }

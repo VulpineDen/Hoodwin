@@ -193,6 +193,10 @@ internal static class HiddenTranscriptChecks
                 controller.State == ConnectionState.Ready && conversation.Pending == null && conversation.History.Single().Complete &&
                 conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 2 &&
                 fixture.Sends[1] == "Immediate fixture message" && conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
+            var saved = await conversation.Archive.RestoreAsync(50);
+            check("unified feed persists only the ordinary local WebView exchange with its source",
+                saved.Count == 1 && saved[0].Id == conversation.History.Single().Id && saved[0].Text == "Immediate fixture message" &&
+                saved[0].Response == conversation.History.Single().Response && saved[0].Origin == new HistoryOrigin("ChatGPT Web", Game: processes.Process.Executable));
             await controller.RefreshAsync();
             check("reconnect after queued completion detaches without another send or history lookup", controller.CanContinue &&
                 games.Current == null && fixture.Sends.Count == 2 && conversation.Pending == null && controller.Settings.ConversationId == Chat);

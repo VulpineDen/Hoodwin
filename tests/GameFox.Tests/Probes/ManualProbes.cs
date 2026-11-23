@@ -5,6 +5,25 @@ internal static class ManualProbes
 {
     internal static string ArtifactsRoot { get; private set; } = null!;
 
+    // Explicit saved-data replays retain their own read budget independently of
+    // the product feed's depth and per-window preload.
+    internal static async Task<List<ChatTurn>> ReadSavedTurnsAsync(string profile, GameFoxSettings settings,
+        bool loadText, int? maximumTurns = null, long? maximumBytes = null)
+    {
+        var entries = await DurableHistory.ForProfile(profile).RestoreAsync(
+            Math.Min(maximumTurns ?? settings.HistoryDepth, settings.HistoryDepth), settings.HistoryPreload);
+        long remaining = maximumBytes ?? settings.HistoryTextMemoryMiB * 1024L * 1024 / 4;
+        var result = new List<ChatTurn>();
+        foreach (var turn in entries.AsEnumerable().Reverse()) {
+            var source = turn.ArchiveSource!;
+            if (source.Entry.TextBytes > remaining) break;
+            remaining -= source.Entry.TextBytes;
+            result.Add(loadText ? await Task.Run(source.Read) : turn);
+        }
+        result.Reverse();
+        return result;
+    }
+
     internal static int Run(string[] args)
     {
         var mode = args[1];
@@ -33,6 +52,7 @@ internal static class ManualProbes
             "--selection-mouse-selftest" => SelectionSelfTest.RunAsync,
             "--preview-selftest" => ScreenshotAttachmentSelfTest.RunAsync,
             "--scroll-selftest" => ScrollSelfTest.RunAsync,
+            "--history-preload-selftest" => ScrollSelfTest.ShortHistoryPagesAsync,
             "--region-selftest" => RegionSelfTest.RunAsync,
             _ => throw new ArgumentException("Unknown probe: " + mode)
         };

@@ -86,6 +86,9 @@ internal static class ScreenshotAttachmentSelfTest
         }
         Check("viewer accepts the assigned history row in its original attachment only",
             OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow(chatId));
+        assignedTurn.BindToChat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Previous agent");
+        Check("an image from a different chat belongs to the feed in the current attachment",
+            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow(chatId));
         await conversation.Buffer.RemoveAsync(assignedTurn);
         chat.AttachScreenshot(oldImage, controller.InteractionChat!, controller.Games!.Current!.ContextKey);
         var draft = Open();
@@ -166,7 +169,7 @@ internal static class ScreenshotAttachmentSelfTest
         game.Location = new(screen.Left + (screen.Width - game.Width) / 2, screen.Top + (screen.Height - game.Height) / 2);
         controller.SetChatPosition(new(0, .5));
         controller.SetChatAutoScroll(false);
-        var turn = new ChatTurn("viewer-fixture", chatId, "Synthetic image gallery") { Complete = true, Response = "Two distinct received images",
+        var turn = new ChatTurn("viewer-fixture", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Synthetic gallery from the previous chat") { Complete = true, Response = "Two distinct received images",
             SentImage = new("sent", "ready", oldImage.Bytes), ResponseImages = [new("first", "ready", regionImage.Bytes), new("second", "ready", source.Render(false).Bytes)] };
         conversation.Buffer.Add(turn); conversation.Buffer.Images.Observe(turn);
         var expectedDraft = Field<ImageSelection>(chat, "attachment");

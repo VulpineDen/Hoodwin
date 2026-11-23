@@ -357,7 +357,7 @@ internal sealed class OverlayController : IDisposable
         }
     }
     bool OwnsHistoryView(HistoryView view) =>
-        target == view.Target && view.InteractionChat == controller.InteractionChat && view.Turn.Chat == controller.HistoryChat &&
+        target == view.Target && view.InteractionChat == controller.InteractionChat &&
         view.Context == controller.Games?.Current?.ContextKey && view.Target.Valid(processes) &&
         controller.Conversation is { } conversation && conversation.History.Contains(view.Turn) &&
         (view.Turn.SentImage == view.Image || view.Turn.ResponseImages.Contains(view.Image)) &&

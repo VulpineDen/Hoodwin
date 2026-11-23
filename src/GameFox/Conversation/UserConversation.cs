@@ -17,7 +17,9 @@ internal sealed class UserConversation : IDisposable
     long _sessionRevision;
     public HistoryBuffer Buffer { get; }
     public DurableHistory Archive { get; }
-    bool _saveHistoryEnabled;
+    internal int HistoryDepth { get; private set; } = HistoryLimits.DefaultDepth;
+    internal int Preload { get; private set; } = HistoryLimits.DefaultPreload;
+    bool _saveHistoryEnabled = true;
     public bool SaveHistoryEnabled {
         get => _saveHistoryEnabled;
         set { _saveHistoryEnabled = value; if (!value) ArchiveNotice = null; }
@@ -26,6 +28,9 @@ internal sealed class UserConversation : IDisposable
     int _archiveOperations;
     public bool HistoryBusy => _archiveOperations > 0;
     public int ArchiveRevision { get; private set; }
+    public int HistoryWindowRevision { get; private set; }
+    bool _awaitingFirstView;
+    public void MarkHistoryOpened() => _awaitingFirstView = false;
     public ChatTurn? RestoredHistoryTail { get; private set; }
     readonly SemaphoreSlim _archiveGate = new(1);
     public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null)
@@ -34,7 +39,7 @@ internal sealed class UserConversation : IDisposable
         _path = path;
         _historyRoot = _path + ".history";
         Buffer = new(_historyRoot, limits, readImage); Buffer.StatusChanged += Notify;
-        Archive = new(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_path))!, "saved-history"));
+        Archive = DurableHistory.ForProfile(Path.GetDirectoryName(Path.GetFullPath(_path))!);
     }
     void Notify() => Changed?.Invoke();
     internal void RefreshPresentation() => Notify();
@@ -77,16 +82,17 @@ internal sealed class UserConversation : IDisposable
             request = request with { ExcludeFromHistory = true };
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         File.WriteAllText(_path + ".tmp", JsonSerializer.Serialize(request));
-        File.Move(_path + ".tmp", _path, true); Pending = request;
+        WindowsFileReplacement.Commit(_path); Pending = request;
     }
-    public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted) =>
-        AcceptMessage(chat, text, image, agentName: null, accepted, waitingContext: context);
+    public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted, HistoryOrigin? origin = null) =>
+        AcceptMessage(chat, text, image, agentName: null, accepted, waitingContext: context, origin: origin);
 
-    ChatTurn AcceptMessage(string chat, string text, ImageSelection? image, string? agentName, Action? accepted, string? waitingContext = null)
+    ChatTurn AcceptMessage(string chat, string text, ImageSelection? image, string? agentName, Action? accepted, string? waitingContext = null, HistoryOrigin? origin = null)
     {
         if (!Buffer.CanAppend) throw new IOException(Buffer.BlockingNotice);
         var turn = new ChatTurn(Guid.NewGuid().ToString("N"), chat, text)
         {
+            Origin = origin,
             AgentName = agentName,
             ImageName = image?.Name,
             ImageBytes = image?.Bytes
@@ -140,7 +146,7 @@ internal sealed class UserConversation : IDisposable
     }
 
     public async Task SendAsync(string chat, string? text, CancellationToken token, ImageSelection? image = null,
-        ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null)
+        ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null, HistoryOrigin? origin = null)
     {
         if (Pending != null || Waiting?.Turn != preparedTurn)
             throw new IOException("The previous request was interrupted. Reconnect; its old response will not be read and it will not be resent.");
@@ -149,7 +155,7 @@ internal sealed class UserConversation : IDisposable
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
-        var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, agentName, accepted);
+        var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, agentName, accepted, origin: origin);
         if (preparedTurn != null) Save(ReceiptFor(preparedTurn, image));
         var request = Pending!;
         await Buffer.TrimAsync();
@@ -166,10 +172,16 @@ internal sealed class UserConversation : IDisposable
             _ = Buffer.TrimAsync();
         }, token);
         Save(null); turn.Complete = true;
-        if (turn.DiscardOnComplete) await ArchiveOperationAsync(async () => {
-            if (SaveHistoryEnabled) await Archive.SaveAsync(Buffer, [turn]);
-            await Buffer.RemoveAsync(turn);
-        });
+        turn.SessionOnly = !SaveHistoryEnabled;
+        try {
+            await ArchiveOperationAsync(async () => {
+                if (turn.ArchiveExcluded) { await Buffer.RemoveAsync(turn); return; }
+                await SaveCompletedAsync();
+                if (turn.DiscardOnComplete && !History.Any(t => t.SessionOnly)) await Buffer.RemoveAsync(turn);
+            });
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
+            // The browser already completed this request. Retry only its local history write.
+        }
         Changed?.Invoke(); await Buffer.TrimAsync();
     }
     public async Task DiscardImageAsync(CancellationToken token)
@@ -200,25 +212,92 @@ internal sealed class UserConversation : IDisposable
             ArchiveNotice = "Saved history needs attention. " + ex.Message; throw;
         } finally { _archiveGate.Release(); _archiveOperations--; ArchiveRevision++; Notify(); }
     }
-    async Task SaveCompletedAsync()
+    async Task SaveCompletedAsync(bool applyDiskLimit = false)
     {
-        if (!SaveHistoryEnabled) return;
-        await Archive.SaveAsync(Buffer, History.ToArray());
+        var completed = History.Where(t => t.Complete && !t.ArchiveExcluded).ToArray();
+        var expired = completed.Take(Math.Max(0, completed.Length - HistoryDepth)).ToArray();
+        if (!SaveHistoryEnabled)
+            foreach (var turn in completed.Where(t => t.ArchiveSource == null && !t.Saved)) turn.SessionOnly = true;
+        var retained = completed.Skip(expired.Length).ToArray();
+        var dirty = retained.Where(t => !t.SessionOnly && !t.Saved && t.ArchiveSource == null).ToArray();
+        // Removing a previously saved turn from a mixed volatile/durable feed also
+        // removes its disk entry, even when this particular completion is volatile.
+        if (SaveHistoryEnabled || applyDiskLimit || expired.Any(t => !t.SessionOnly)) {
+            var removed = expired.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+            await Archive.SaveAsync(Buffer, dirty, HistoryDepth, removed);
+            foreach (var turn in dirty) turn.Saved = true;
+        }
+        foreach (var turn in expired) await Buffer.RemoveAsync(turn);
     }
-    public Task SaveHistoryAsync() => ArchiveOperationAsync(SaveCompletedAsync);
-    public Task BeginSessionAsync(string? chat)
+    public Task SaveHistoryAsync() => ArchiveOperationAsync(() => SaveCompletedAsync());
+    public async Task InitializeHistoryAsync(int depth, int preload)
+    {
+        try {
+            await ArchiveOperationAsync(async () => {
+                HistoryDepth = depth;
+                Preload = preload;
+                await Task.Run(Archive.FinishClear);
+                // Finish interrupted depth/cleanup operations using only the index.
+                await SaveCompletedAsync(applyDiskLimit: true);
+            });
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
+            // Settings and receipt recovery remain usable, including explicit Clear and Retry.
+        }
+    }
+    public Task ConfigureHistoryAsync(int depth, int preload) => ArchiveOperationAsync(async () => {
+        HistoryDepth = depth;
+        Preload = preload;
+        await SaveCompletedAsync(applyDiskLimit: true);
+        if (_awaitingFirstView) SetInitialWindow();
+    });
+    async Task MergeArchiveAsync()
+    {
+        var restored = await Archive.RestoreAsync(HistoryDepth, Preload);
+        var known = History.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        // Missing disk entries precede the locally observed turns. Never replace a
+        // live object that owns a response, draft, temporary file or image lease.
+        foreach (var turn in restored.AsEnumerable().Reverse())
+            if (known.Add(turn.Id)) Buffer.PrependArchived(turn);
+    }
+    public Task RestoreAfterEnablingAsync() => ArchiveOperationAsync(async () => {
+        await MergeArchiveAsync();
+        await SaveCompletedAsync();
+        SetInitialWindow();
+    });
+    void SetInitialWindow()
+    {
+        // A pending or queued row is independent of the completed preload count.
+        Buffer.ShowRecent(Preload + History.Count(t => !t.Complete));
+        RestoredHistoryTail = History.LastOrDefault(t => t.Complete);
+        _awaitingFirstView = true;
+        HistoryWindowRevision++;
+    }
+    public Task BeginSessionAsync()
     {
         if (Pending != null) throw new InvalidOperationException("Recover the pending response before starting another history session.");
         _sessionRevision++;
         return ArchiveOperationAsync(async () => {
             await SaveCompletedAsync();
-            var restored = SaveHistoryEnabled && chat != null
-                ? await Archive.RestoreAsync(chat, Buffer.RestoreBudget, Buffer.TurnLimit, paged: true) : [];
-            RestoredHistoryTail = null;
-            await Buffer.ResetAsync();
-            foreach (var turn in restored) Buffer.Add(turn);
-            RestoredHistoryTail = restored.LastOrDefault();
+            await ReleaseSessionAsync(null);
+            if (SaveHistoryEnabled) {
+                await MergeArchiveAsync();
+                if (History.Count > HistoryDepth) await SaveCompletedAsync();
+            }
+            SetInitialWindow();
         });
+    }
+    async Task ReleaseSessionAsync(ChatTurn? pending)
+    {
+        _awaitingFirstView = false;
+        RestoredHistoryTail = null;
+        if (SaveHistoryEnabled && !History.Any(t => t.SessionOnly && t.Complete && !t.ArchiveExcluded)) {
+            await Buffer.ResetAsync(pending);
+            return;
+        }
+        // Temporary exchanges live until process exit. Keep their chronological
+        // neighbors in place and release abandoned rows from the ended attachment.
+        foreach (var turn in History.Where(t => t != pending && (!t.Complete || t.ArchiveExcluded)).ToArray())
+            await Buffer.RemoveAsync(turn);
     }
     public Task EndSessionAsync()
     {
@@ -227,18 +306,18 @@ internal sealed class UserConversation : IDisposable
         if (pending != null) pending.DiscardOnComplete = true;
         return ArchiveOperationAsync(async () => {
             await SaveCompletedAsync();
-            RestoredHistoryTail = null;
-            await Buffer.ResetAsync(pending);
+            await ReleaseSessionAsync(pending);
         });
     }
     public Task ClearSavedHistoryAsync() => ArchiveOperationAsync(async () => {
         // Deleted history must not survive in RAM, temporary pages or lazy archive
         // references. The unfinished operation retains its separate receipt ownership.
         if (Pending != null) Save(Pending with { ExcludeFromHistory = true });
-        foreach (var turn in History) turn.ArchiveExcluded = true;
-        await Archive.ClearAsync();
-        RestoredHistoryTail = null;
         var active = Pending != null ? History.FirstOrDefault(t => t.Id == Pending.Id) : Waiting?.Turn;
+        if (active != null) active.ArchiveExcluded = true;
+        await Archive.ClearAsync();
+        _awaitingFirstView = false;
+        RestoredHistoryTail = null;
         await Buffer.ResetAsync(active is { Complete: false } ? active : null, strictCleanup: true);
     });
     public async Task<long> SavedHistorySizeAsync()
