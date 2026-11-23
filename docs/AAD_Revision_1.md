@@ -288,6 +288,8 @@ The human engineer initiates the full regression, or explicitly authorized autom
 
 Optional scheduled or event-driven automation may execute the full suite against the **latest recorded revision** of a selected version development line, such as a nightly or morning run. Unrecorded local changes are excluded. The resulting reports provide evidence; automated execution does not itself grant release acceptance or permission to modify code.
 
+**An optional automated integration gate may perform fast build and integration checks against recorded revisions. Its checks, triggers, and whether it blocks progression are defined by the project.**
+
 ### 7.4 Release-candidate integrity
 
 Full-regression evidence is associated with the particular recorded revision tested. If code changes after validation, the prior results do not automatically validate the new candidate. The human determines the required repeat checks before accepting the updated candidate.
