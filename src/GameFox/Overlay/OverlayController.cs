@@ -195,21 +195,18 @@ internal sealed class OverlayController : IDisposable
 
     async Task OpenCaptureAsync(IntPtr foreground, bool region)
     {
-        if (viewing != null) {
-            if (foreground != preview.Handle && foreground != chat.Handle && foreground != target?.Handle) return;
-            CloseChat(); foreground = Native.GetForegroundWindow();
-        }
-        if (preview.IsVisible) {
+        if (preview.IsVisible && viewing == null) {
             if (foreground == preview.Handle || foreground == target?.Handle) preview.FocusActions();
             return;
         }
         if (target?.Valid(processes) != true || Native.IsIconic(target.Handle)) { report("Attach a restored game before taking a screenshot."); return; }
         if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify("Wait for the attached game's handshake before capturing."); return; }
-        if (chat.IsVisible && (foreground == chat.Handle || foreground == target.Handle)) { CloseChat(); foreground = Native.GetForegroundWindow(); }
-        if (foreground != target.Handle) return;
+        bool fromPanel = chat.IsVisible && foreground == chat.Handle ||
+            viewing != null && preview.IsVisible && foreground == preview.Handle;
+        if (foreground == IntPtr.Zero || foreground != target.Handle && !fromPanel) return;
         if (screenshot == null)
         {
-            await CaptureDraftAsync(target, region);
+            await CaptureDraftAsync(target, region, foreground);
             if (screenshot == null) return;
         }
         if (disposed || !controller.Settings.OverlayEnabled || target is null || Native.GetForegroundWindow() != target.Handle) return;
@@ -224,7 +221,7 @@ internal sealed class OverlayController : IDisposable
         await RefreshCorrectionAsync();
     }
 
-    async Task CaptureDraftAsync(AttachedWindow selected, bool region)
+    async Task CaptureDraftAsync(AttachedWindow selected, bool region, IntPtr foreground)
     {
         if (activeCapture != null || controller.InteractionChat is not { } selectedChat) return;
         bool SameScope() => !disposed && controller.Settings.OverlayEnabled && target == selected &&
@@ -239,18 +236,38 @@ internal sealed class OverlayController : IDisposable
         try
         {
             diagnostic.Record("before-hide");
+            // Request the game while the initiating panel still owns foreground.
+            // Hiding it first lets Windows choose the next window in Z order.
+            var currentForeground = Native.GetForegroundWindow();
+            if (currentForeground != selected.Handle) {
+                if (currentForeground != foreground) return;
+                Native.SetForegroundWindow(selected.Handle);
+            }
+            suspended = null;
+            CloseHistoryImage(returnToChat: false);
+            chat.Hide();
             toast.Hide();
             response.Hide();
             inputShield.Hide();
             const int CaptureHideSettleMs = 100;
             await Task.Delay(CaptureHideSettleMs);
-            if (operation.Canceled || !SameScope())
+            if (foreground != selected.Handle) {
+                // Windows can finish activation on the game's input thread after
+                // SetForegroundWindow returns. Never reassert focus after a switch.
+                const int ActivationPollMs = 20, ActivationWaitMs = 500;
+                var waiting = System.Diagnostics.Stopwatch.StartNew();
+                while (!operation.Canceled && SameScope() && waiting.ElapsedMilliseconds < ActivationWaitMs) {
+                    var current = Native.GetForegroundWindow();
+                    if (current == selected.Handle || (current != IntPtr.Zero && current != foreground)) break;
+                    await Task.Delay(ActivationPollMs);
+                }
+            }
+            if (operation.Canceled || !SameScope() || Native.GetForegroundWindow() != selected.Handle)
             {
                 diagnostic.Record("capture-aborted");
                 return;
             }
             diagnostic.Record("after-hide");
-            if (region) suspended = null;
             var draft = await operation.CaptureAsync(capture, selectedChat, region, controller.Settings.HdrCorrectionEnabled,
                 controller.Settings.RegionDimmingPercent, diagnostic);
             if (draft == null || operation.Canceled || !SameScope()) return;
