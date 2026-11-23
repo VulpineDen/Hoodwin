@@ -170,16 +170,20 @@ internal static class HiddenTranscriptChecks
 
     static async Task QueuedHandshakeCheck(string folder, Action<string, bool> check)
     {
-        using var fixture = new Fixture(Path.Combine(folder, "queue"), interactive: true);
+        var profile = new BrowserProfile(Path.Combine(folder, "queue-profile"));
+        using var fixture = new Fixture(Path.Combine(folder, "queue"), interactive: true, profile);
+        using var gameplay = new Fixture(Path.Combine(folder, "gameplay"), interactive: true, profile);
         var local = Path.Combine(folder, "queue-state");
         var store = new SettingsStore(Path.Combine(local, "settings.json"));
         store.Save(new() { ConversationId = Chat });
         var services = new ServiceCoordinator(fixture.Host, Path.Combine(local, "service.json"));
-        var conversation = new UserConversation(fixture.Host, Path.Combine(local, "user.json"));
+        var conversation = new UserConversation(gameplay.Host, Path.Combine(local, "user.json"));
         var processes = new FixtureGame();
         var games = new GameSessions(processes, Path.Combine(local, "games.json"));
-        using var controller = new SetupController(fixture.Host, store, services: services, games: games, conversation: conversation, manageLifecycle: true);
-        await controller.StartAsync();
+        using var controller = new SetupController(fixture.Host, store, services: services, games: games, conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay.Host);
+        var startup = controller.StartAsync();
+        await Until(() => fixture.Sends.Count == 1);
+        await fixture.Eval("localStorage.setItem('fixture-profile','shared')");
         var attaching = controller.AttachAsync(processes.Process);
         try {
             await Until(() => controller.CanQueueMessage && fixture.Sends.Count == 1);
@@ -188,18 +192,25 @@ internal static class HiddenTranscriptChecks
             check("attachment queues an immediate message behind the hidden handshake", controller.HasQueuedMessage &&
                 conversation.Pending == null && fixture.Sends.Count == 1 && !attaching.IsCompleted);
             await fixture.Eval("window.finishHandshake()");
-            await attaching.WaitAsync(TimeSpan.FromSeconds(15));
+            await Task.WhenAll(startup, attaching).WaitAsync(TimeSpan.FromSeconds(15));
             check("hidden handshake acknowledgement drains the queued message exactly once", !controller.HasQueuedMessage &&
                 controller.State == ConnectionState.Ready && conversation.Pending == null && conversation.History.Single().Complete &&
-                conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 2 &&
-                fixture.Sends[1] == "Immediate fixture message" && conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
+                conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 1 && gameplay.Sends.Count == 1 &&
+                gameplay.Sends[0] == "Immediate fixture message" && conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
             var saved = await conversation.Archive.RestoreAsync(50);
             check("unified feed persists only the ordinary local WebView exchange with its source",
                 saved.Count == 1 && saved[0].Id == conversation.History.Single().Id && saved[0].Text == "Immediate fixture message" &&
                 saved[0].Response == conversation.History.Single().Response && saved[0].Origin == new HistoryOrigin("ChatGPT Web", Game: processes.Process.Executable));
-            await controller.RefreshAsync();
-            check("reconnect after queued completion detaches without another send or history lookup", controller.CanContinue &&
-                games.Current == null && fixture.Sends.Count == 2 && conversation.Pending == null && controller.Settings.ConversationId == Chat);
+            check("the two controls share profile storage and only gameplay remains initialized",
+                (await gameplay.Eval("localStorage.getItem('fixture-profile')")).GetString() == "shared" &&
+                fixture.Host.BrowserControl.CoreWebView2 == null && gameplay.Host.BrowserControl.CoreWebView2 != null);
+            var reconnect = controller.RefreshAsync();
+            await Until(() => fixture.Sends.Count == 2);
+            await fixture.Eval("window.finishHandshake()");
+            await reconnect;
+            check("reconnect detaches gameplay and sends only its own fresh handshake", controller.CanContinue &&
+                games.Current == null && gameplay.Sends.Count == 1 && conversation.Pending == null && controller.Settings.ConversationId == Chat &&
+                gameplay.Host.BrowserControl.CoreWebView2 == null && fixture.Host.BrowserControl.CoreWebView2 == null);
         } finally {
             if (!attaching.IsCompleted) controller.Cancel();
             try { await attaching; } catch (OperationCanceledException) { }
@@ -228,10 +239,10 @@ internal static class HiddenTranscriptChecks
         readonly string adapter = BrowserScripts.Service;
         public SetupBrowser Host { get; }
         public List<string> Sends { get; } = [];
-        public Fixture(string folder, bool interactive = false)
+        public Fixture(string folder, bool interactive = false, BrowserProfile? profile = null)
         {
             Directory.CreateDirectory(folder);
-            Host = new SetupBrowser(Path.Combine(folder, "profile"), configure: core => {
+            Host = new SetupBrowser(profile ?? new BrowserProfile(Path.Combine(folder, "profile")), configure: core => {
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
                 core.WebResourceRequested += (_, e) => {
                     var html = "<!doctype html><style>.sr-only{position:absolute;width:1px;height:1px;overflow:hidden}</style>" +

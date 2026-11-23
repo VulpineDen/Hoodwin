@@ -112,7 +112,7 @@ internal sealed class OverlayController : IDisposable
 
     async Task AttachAsync(IntPtr foreground)
     {
-        if (attaching || controller.Busy || controller.Conversation?.Pending != null)
+        if (attaching || !controller.CanAttach)
         {
             Notify("GameFox is busy or its last operation was interrupted. Use Reconnect before attaching again.");
             return;
@@ -200,7 +200,7 @@ internal sealed class OverlayController : IDisposable
             return;
         }
         if (target?.Valid(processes) != true || Native.IsIconic(target.Handle)) { report("Attach a restored game before taking a screenshot."); return; }
-        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify("Wait for the attached game's handshake before capturing."); return; }
+        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify("Attach to the game before capturing."); return; }
         bool fromPanel = chat.IsVisible && foreground == chat.Handle ||
             viewing != null && preview.IsVisible && foreground == preview.Handle;
         if (foreground == IntPtr.Zero || foreground != target.Handle && !fromPanel) return;
@@ -451,7 +451,7 @@ internal sealed class OverlayController : IDisposable
             ? "GameFox · handshake in progress…"
             : controller.GameReady ? "GameFox ready · " + target.Process.Executable
             : controller.State is ConnectionState.Checking or ConnectionState.Starting ? "GameFox · checking connection…"
-            : controller.State == ConnectionState.Ready ? "GameFox attached · waiting for game handshake…"
+            : controller.State == ConnectionState.Ready ? "GameFox attached · opening chat…"
             : "GameFox needs attention · " + controller.Message;
         if (state == lastStatus) return;
         lastStatus = state;
@@ -461,12 +461,13 @@ internal sealed class OverlayController : IDisposable
     void TrackTarget()
     {
         if (target != null && !target.Valid(processes)) {
+            var lostTarget = target.Process;
             target = null;
             activeCapture?.Cancel();
             suspended = null;
             CloseChat(); HidePreview(); toast.Hide(); response.Hide();
             lastStatus = "";
-            _ = controller.CheckLostWindowAsync();
+            _ = controller.CheckLostWindowAsync(lostTarget);
         }
         TrackVisibility();
     }

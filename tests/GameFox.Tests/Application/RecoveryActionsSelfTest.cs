@@ -18,29 +18,31 @@ internal static class RecoveryActionsSelfTest
             Check("startup preserves the interrupted service locally without looking up its old response",
                 record.RootElement.GetProperty("ServiceJournal").GetProperty("Pending").GetProperty("Id").GetString() == missingService.Id &&
                 f.Services.Pending == null && f.Controller.State == ConnectionState.Idle && f.Controller.CanOpenChatPicker &&
-                !f.Controller.CanStopWaiting && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 0 && f.Browser.UserSends == 0 &&
+                !f.Controller.CanStopWaiting && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 1 && f.Browser.UserSends == 0 &&
                 record.RootElement.GetProperty("Reason").GetString() == "application_restart");
             await f.Controller.RefreshAsync();
-            Check("Reconnect remains a pure readiness check after local retirement",
-                f.Controller.State == ConnectionState.Idle && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 0 && f.Browser.UserSends == 0);
+            Check("Reconnect sends a fresh connection check after local retirement",
+                f.Controller.State == ConnectionState.Idle && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 2 && f.Browser.UserSends == 0);
         }
         using (var restarted = new Fixture(restartFolder)) {
             await restarted.Controller.StartAsync();
             Check("restart after explicit stop stays usable without replaying the receipt",
                 restarted.Controller.State == ConnectionState.Idle && restarted.Services.Pending == null &&
-                restarted.Controller.CanOpenChatPicker && restarted.Browser.ServiceRecoveries == 0 && restarted.Browser.ServiceSends == 0);
+                restarted.Controller.CanOpenChatPicker && restarted.Browser.ServiceRecoveries == 0 && restarted.Browser.ServiceSends == 1);
         }
 
         using (var f = new Fixture(NewFolder(directory))) {
-            await f.Controller.StartAsync();
             f.Browser.ServiceGate = new();
-            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            f.Browser.FailService = true;
+            var connection = f.Controller.StartAsync();
             await Until(() => f.Controller.BackgroundHandshake && f.Services.Pending != null);
+            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            await Until(() => f.Controller.CanSend);
             await f.Controller.SendTextAsync("Queued fixture question");
             var queued = f.Conversation.History.Single();
             f.Conversation.Draft = "Independent next draft";
             f.Browser.ServiceGate.SetResult(true);
-            await attach;
+            await Task.WhenAll(attach, connection);
             f.Conversation.Buffer.Add(new ChatTurn(Guid.NewGuid().ToString("N"), Chat, "Unrelated completed question") { Complete = true, Response = "Unrelated completed answer" });
             Check("failed handshake leaves the immediate ordinary message local",
                 f.Controller.HasQueuedMessage && f.Conversation.Pending == null && f.Browser.UserSends == 0 && f.Controller.CanStopWaiting);
@@ -176,7 +178,7 @@ internal static class RecoveryActionsSelfTest
             await restarted.Controller.StartAsync();
             Check("abandoned session ending cannot recreate itself after restart",
                 restarted.Controller.State == ConnectionState.Idle && !restarted.Services.HasEndings &&
-                restarted.Services.Pending == null && restarted.Browser.ServiceSends == 0 && restarted.Browser.UserSends == 0);
+                restarted.Services.Pending == null && restarted.Browser.ServiceSends == 1 && restarted.Browser.UserSends == 0);
         }
     }
 
@@ -222,7 +224,7 @@ internal static class RecoveryActionsSelfTest
     }
     sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser, IIdleBrowser
     {
-        public bool FailService = true;
+        public bool FailService;
         public TaskCompletionSource<bool>? ServiceGate;
         public int ServiceSends, ServiceRecoveries, UserSends, UserRecoveries, Opens;
         string path = "/";

@@ -134,7 +134,7 @@ internal static class Stage3SelfTest
     {
         public ChatChoice[] Chats = [];
         public int Services, Sends, UserCalls, Navigations;
-        public string? AgentName;
+        public string? AgentName = "ChatGPT";
         public string? LastServiceText;
         public bool Pause, Interrupt;
         public bool FailPreparation, Uncertain;

@@ -22,6 +22,8 @@ internal static class ReconnectSelfTest
                 Check("main Connection settings expose the fifteen-second default", timeout.Value == 15 && timeout.Enabled);
                 Check("the handshake editor offers one through three hundred seconds", timeout.Minimum == 1 && timeout.Maximum == 300);
                 timeout.Value = 37;
+                Descendants(form).OfType<Button>().Single(b => b.AccessibleName == "Apply handshake timeout").PerformClick();
+                await Until(() => !f.Controller.Busy && f.Controller.State == ConnectionState.Idle);
                 using var bitmap = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
                 bitmap.Save(Path.Combine(directory, "main-settings-reconnect.png"));
@@ -31,9 +33,9 @@ internal static class ReconnectSelfTest
             await f.Controller.SelectAsync(Chat);
             await f.Controller.CloseChatPickerAsync();
             Check("configured timeout persists through reconnect and conversation selection",
-                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 0);
+                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 3);
             bool rejected = false;
-            try { f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
+            try { await f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
             Check("out-of-range timeout edits leave the saved preference unchanged",
                 rejected && f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37);
         }
@@ -62,7 +64,7 @@ internal static class ReconnectSelfTest
                 !inspectedActiveReceipt && f.Services.Pending == null && f.Conversation.Pending == null &&
                 !f.Services.HasEndings && f.Browser.Navigations > 0 && f.Browser.Reads > 0);
             Check("startup performs no old receipt exchange or ordinary send",
-                f.Browser.Exchanges == 0 && f.Browser.UserCalls == 0 && f.Browser.DraftDiscards == 0 &&
+                f.Browser.Exchanges == 1 && f.Browser.ServiceRecoveries == 0 && f.Browser.UserCalls == 0 && f.Browser.DraftDiscards == 0 &&
                 f.Controller.State == ConnectionState.Idle && f.Controller.CanOpenChatPicker && !f.Controller.GameReady);
             using var record = ReadRecord(f.Controller);
             Check("cold startup preserves old identities locally without claiming completion",
@@ -72,12 +74,12 @@ internal static class ReconnectSelfTest
             await f.Controller.ReconnectAsync();
             Check("another cold reconnect stays idle without resurrecting archived work",
                 f.Controller.State == ConnectionState.Idle && !f.Controller.Busy &&
-                f.Browser.Exchanges == 0 && f.Browser.UserCalls == 0 && !PendingOnDisk(startupFolder));
+                f.Browser.Exchanges == 2 && f.Browser.UserCalls == 0 && !PendingOnDisk(startupFolder));
         }
         using (var restarted = new Fixture(startupFolder)) {
             await restarted.Controller.StartAsync();
             Check("later process startup remains usable with the old journals inactive",
-                restarted.Controller.State == ConnectionState.Idle && restarted.Browser.Exchanges == 0 &&
+                restarted.Controller.State == ConnectionState.Idle && restarted.Browser.Exchanges == 1 &&
                 restarted.Browser.UserCalls == 0 && restarted.Controller.CanOpenChatPicker);
         }
 
@@ -114,19 +116,21 @@ internal static class ReconnectSelfTest
         }
 
         using (var f = new Fixture(NewFolder(directory))) {
-            await f.Controller.StartAsync();
             f.Browser.ServiceGate = new();
-            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            var initial = f.Controller.StartAsync();
             await Until(() => f.Controller.BackgroundHandshake && f.Services.Pending != null);
+            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            await Until(() => f.Controller.CanSend);
             await f.Controller.SendTextAsync("Question waiting behind a handshake");
             f.Conversation.Draft = "Independent next draft";
             Check("fixture has one active handshake and one locally waiting ordinary message",
                 f.Controller.Busy && f.Controller.HasQueuedMessage && f.Browser.ServiceSends == 1 && f.Browser.UserCalls == 0);
             var resetsBefore = f.Browser.Recreates + f.Browser.Releases;
+            f.Browser.ServiceGate = null;
             await f.Controller.ReconnectAsync();
-            await attach;
+            await Task.WhenAll(attach, initial);
             Check("reconnect cancels and drains the active handshake without submitting the queued message",
-                f.Browser.ServiceCancellations == 1 && f.Browser.Exchanges == 1 && f.Browser.UserCalls == 0 &&
+                f.Browser.ServiceCancellations == 1 && f.Browser.Exchanges == 2 && f.Browser.UserCalls == 0 &&
                 !f.Controller.HasQueuedMessage && f.Services.Pending == null && !f.Controller.Busy);
             Check("reconnect detaches game resources and returns to cold idle",
                 f.Controller.Games?.Current == null && f.ResourceReleases > 0 && f.Controller.State == ConnectionState.Idle &&
@@ -134,10 +138,10 @@ internal static class ReconnectSelfTest
                 f.Conversation.Draft == "Independent next draft");
             await f.Controller.MonitorAsync();
             Check("idle monitoring cannot restart the cancelled handshake",
-                f.Controller.State == ConnectionState.Idle && f.Browser.ServiceSends == 1 && f.Browser.UserCalls == 0);
+                f.Controller.State == ConnectionState.Idle && f.Browser.ServiceSends == 2 && f.Browser.UserCalls == 0);
             f.Browser.ServiceGate = null;
             await f.Controller.AttachAsync(f.Processes.Process);
-            Check("only the later explicit attachment starts a fresh handshake",
+            Check("later explicit attachment uses the fresh handshake",
                 f.Controller.GameReady && f.Browser.ServiceSends == 2 && f.Browser.ServiceRecoveries == 0 && f.Browser.UserCalls == 0);
         }
 
@@ -158,7 +162,7 @@ internal static class ReconnectSelfTest
             var saved = await f.Conversation.Archive.RestoreAsync(20);
             Check("reconnect drains the ordinary receiver and does not inspect or resend its old receipt",
                 f.Browser.UserCancellations == 1 && f.Browser.UserCalls == 1 && f.Browser.UserSends == 1 &&
-                f.Conversation.Pending == null && f.Browser.Exchanges == 1 && f.Controller.State == ConnectionState.Idle);
+                f.Conversation.Pending == null && f.Browser.Exchanges == 2 && f.Controller.State == ConnectionState.Idle);
             Check("completed dirty history is saved while the unfinished turn stays uncompleted",
                 saved.Any(t => t.Id == completed.Id && t.Text == "Completed local fixture question" && t.Response == "Completed local fixture answer") &&
                 saved.All(t => t.Id != pendingId) && f.Conversation.Draft == "Next draft survives reconnect");
@@ -186,7 +190,7 @@ internal static class ReconnectSelfTest
             await f.Controller.ReconnectAsync();
             Check("explicit reconnect after browser failure only validates the saved selection",
                 !f.Browser.NeedsRecovery && f.Controller.State == ConnectionState.Idle && f.Controller.Games?.Current == null &&
-                f.Browser.Exchanges == exchanges && f.Browser.UserCalls == 0 && f.Browser.Reads > reads);
+                f.Browser.Exchanges == exchanges + 1 && f.Browser.UserCalls == 0 && f.Browser.Reads > reads);
         }
 
         using (var f = new Fixture(NewFolder(directory))) {
@@ -200,14 +204,14 @@ internal static class ReconnectSelfTest
             var message = f.Controller.Message;
             Check("initialization failure after cold reset reports an explicit actionable error without a Failed event",
                 failedWithoutEvent && failureEvents == 0 && f.Controller.State == ConnectionState.Error && !f.Controller.Busy &&
-                f.Controller.CanReconnect && message.Contains("Synthetic initialization failure") && f.Browser.Exchanges == 0 && f.Browser.UserCalls == 0);
+                f.Controller.CanReconnect && message.Contains("Synthetic initialization failure") && f.Browser.Exchanges == 1 && f.Browser.UserCalls == 0);
             await f.Controller.MonitorAsync();
             Check("failed initialization remains an error instead of an indefinite checking state",
                 f.Controller.State == ConnectionState.Error && f.Controller.Message == message && !f.Controller.Busy);
             f.Browser.FailInitialization = false;
             await f.Controller.ReconnectAsync();
-            Check("a later explicit reconnect recovers readiness without a handshake after initialization failure",
-                f.Controller.State == ConnectionState.Idle && f.Browser.Exchanges == 0 && f.Browser.UserCalls == 0);
+            Check("a later explicit reconnect recovers readiness with a fresh handshake after initialization failure",
+                f.Controller.State == ConnectionState.Idle && f.Browser.Exchanges == 2 && f.Browser.UserCalls == 0);
         }
 
         var signedOutFolder = NewFolder(directory);
@@ -222,7 +226,6 @@ internal static class ReconnectSelfTest
 
         var timeoutFolder = NewFolder(directory);
         using (var f = new Fixture(timeoutFolder, handshakeTimeout: TimeSpan.FromMilliseconds(80))) {
-            await f.Controller.StartAsync();
             f.Browser.ServiceGate = new();
             int errorTransitions = 0;
             var previousState = f.Controller.State;
@@ -233,7 +236,7 @@ internal static class ReconnectSelfTest
                 previousState = f.Controller.State; previousMessage = f.Controller.Message;
             };
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            await f.Controller.AttachAsync(f.Processes.Process);
+            await f.Controller.StartAsync();
             Check("handshake uses the shared fifteen-second policy and a bounded synthetic override",
                 HandshakeDeadline.Timeout == TimeSpan.FromSeconds(15) && elapsed.Elapsed < TimeSpan.FromSeconds(3) &&
                 f.Browser.ServiceCancellations == 1 && !f.Controller.Busy &&
@@ -250,10 +253,9 @@ internal static class ReconnectSelfTest
 
         using (var f = new Fixture(NewFolder(directory))) {
             await f.Controller.StartAsync();
-            f.Controller.SetHandshakeTimeoutSeconds(1);
             f.Browser.ServiceGate = new();
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            await f.Controller.AttachAsync(f.Processes.Process);
+            await f.Controller.SetHandshakeTimeoutSeconds(1);
             Check("the saved nondefault deadline controls the handshake and its error message",
                 elapsed.Elapsed >= TimeSpan.FromMilliseconds(800) && elapsed.Elapsed < TimeSpan.FromSeconds(4) &&
                 f.Browser.ServiceCancellations == 1 && f.Controller.Message.Contains("within 1 second.") &&

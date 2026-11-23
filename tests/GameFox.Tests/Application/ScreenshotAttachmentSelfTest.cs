@@ -97,8 +97,8 @@ internal static class ScreenshotAttachmentSelfTest
         }
         if (Environment.GetCommandLineArgs().Contains("--capture-hotkeys-only")) return;
         await conversation.ClearSavedHistoryAsync();
-        Check("new-chat attachment keeps the local composer scope after assigning the remote history ID",
-            controller.InteractionChat != null && controller.InteractionChat != chatId && controller.HistoryChat == chatId);
+        Check("attachment after new-chat verification uses the assigned conversation",
+            controller.InteractionChat == chatId && controller.HistoryChat == chatId);
         var source = new ScreenshotSource(HdrSelfTest.Fixture(i => i < 8000 ? new(.05f, .1f, .2f) : new System.Numerics.Vector3(6)));
         ScreenshotDraft Open(ScreenshotSource? input = null) {
             input ??= source;
@@ -137,10 +137,10 @@ internal static class ScreenshotAttachmentSelfTest
             return (bool)Call("OwnsHistoryView", view)!;
         }
         Check("viewer accepts the assigned history row in its original attachment only",
-            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow(chatId));
+            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow("expired-attachment-scope"));
         assignedTurn.BindToChat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Previous agent");
         Check("an image from a different chat belongs to the feed in the current attachment",
-            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow(chatId));
+            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow("expired-attachment-scope"));
         await conversation.Buffer.RemoveAsync(assignedTurn);
         chat.AttachScreenshot(oldImage, controller.InteractionChat!, controller.Games!.Current!.ContextKey);
         var draft = Open();

@@ -8,7 +8,8 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
     private static readonly Size s_signInWindowSize = new(1100, 800);
     private static readonly Size s_minimumSignInWindowSize = new(800, 600);
     private WebView2 _web;
-    private readonly string _profilePath;
+    private readonly BrowserProfile _profile;
+    private bool _ownsProfile;
     private readonly Action<CoreWebView2>? _configure;
     private CoreWebView2Environment? _environment;
     private CoreWebView2? _subscribedCore;
@@ -30,12 +31,15 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
     internal WebView2 BrowserControl => _web;
 
     public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
+        : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
+
+    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
     {
         _timing = startupTiming ?? new();
         _configure = configure;
         _web = browserControl ?? new WebView2();
         _web.Dock = DockStyle.Fill;
-        _profilePath = profile;
+        _profile = profile;
         Text = "GameFox — manual ChatGPT sign-in";
         Size = s_signInWindowSize;
         MinimumSize = s_minimumSignInWindowSize;
@@ -70,7 +74,12 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         _timing.Mark("browser_initialize_start");
         // Create a normally sized native host without showing a working browser window.
         _ = Handle; _ = _web.Handle;
-        var env = await CoreWebView2Environment.CreateAsync(null, _profilePath).WaitAsync(token);
+        if (!_ownsProfile)
+        {
+            await _profile.AcquireAsync(token);
+            _ownsProfile = true;
+        }
+        var env = await CoreWebView2Environment.CreateAsync(null, _profile.Path).WaitAsync(token);
         token.ThrowIfCancellationRequested();
         if (_shuttingDown || version != _generation) throw new OperationCanceledException(token);
         _timing.Mark("environment_created");
@@ -196,7 +205,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         var owned = new List<System.Diagnostics.Process>();
         try
         {
-            if (_web.CoreWebView2 is { } core)
+            if (_ownsProfile && _profile.LastOwner && _web.CoreWebView2 is { } core)
             {
                 foreach (var info in core.Environment.GetProcessInfos())
                 {
@@ -210,7 +219,9 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
             ReplaceBrowserControl();
             NeedsRecovery = false;
             var exits = Task.WhenAll(owned.Select(process => process.WaitForExitAsync(token)));
-            await exits.WaitAsync(TimeSpan.FromSeconds(processExitTimeoutSeconds), token);
+            var closing = exits.WaitAsync(TimeSpan.FromSeconds(processExitTimeoutSeconds), token);
+            DropProfile(closing);
+            await closing;
         }
         finally
         {
@@ -219,6 +230,13 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
                 process.Dispose();
             }
         }
+    }
+
+    private void DropProfile(Task closing)
+    {
+        if (!_ownsProfile) return;
+        _ownsProfile = false;
+        _profile.Release(closing);
     }
 
     private void CheckBrowser()
@@ -339,5 +357,6 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
             _browserLifetime.Cancel(); DetachFailureHandlers(); _browserLifetime.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing) DropProfile(Task.CompletedTask);
     }
 }

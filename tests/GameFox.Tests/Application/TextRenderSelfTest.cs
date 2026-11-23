@@ -154,8 +154,8 @@ internal static class TextRenderSelfTest
             }
         }
 
-        check("text render: startup reaches idle with the default mode off and no exchange",
-            controller.State == ConnectionState.Idle && !mainOption.Checked && browser.Services == 0 && browser.UserCalls == 0);
+        check("text render: startup reaches idle with the default mode off and one connection check",
+            controller.State == ConnectionState.Idle && !mainOption.Checked && browser.Services == 1 && browser.UserCalls == 0);
         CheckSettingsToggle("before attachment");
         await controller.AttachAsync(source.Process);
         overlayOption.Checked = false;

@@ -305,8 +305,14 @@ internal sealed partial class ChatOverlay : W.Window
         history.AutoScroll = controller.Settings.ChatAutoScrollEnabled;
         history.Refresh();
         if (composer.Text != conversation?.Draft) composer.Text = conversation?.Draft ?? "";
-        status.Text = controller.State != ConnectionState.Ready ? controller.Message : controller.Busy && !controller.BackgroundHandshake || controller.HasQueuedMessage ? "Receiving response… You can close chat and return later." :
-            controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach a target to initialize its game context.";
+        if (conversation?.Waiting is { } waiting && conversation.Pending == null)
+            status.Text = waiting.Turn.SubmissionError ?? "Message waiting for connection and gameplay chat…";
+        else if (controller.State != ConnectionState.Ready)
+            status.Text = controller.Message;
+        else if (controller.Busy && !controller.BackgroundHandshake)
+            status.Text = "Receiving response… You can close chat and return later.";
+        else
+            status.Text = controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach to a game to open its chat.";
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
         if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + archiveNotice + " Open Settings > Memory to retry.";
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;

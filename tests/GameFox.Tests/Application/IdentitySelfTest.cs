@@ -27,14 +27,15 @@ internal static class IdentitySelfTest
         using var controller = new SetupController(browser, store, services: services, conversation: user,
             games: new GameSessions(processes, Path.Combine(directory, "identity-games.json")), manageLifecycle: true);
         await controller.StartAsync();
-        Check("startup checks readiness without requesting identity or sending", controller.CanContinue && !controller.GameReady &&
-            controller.AgentName == AgentIdentity.Fallback && browser.Services == 0 && user.History.Count == 0);
+        Check("startup obtains identity through one connection check", controller.CanContinue && !controller.GameReady &&
+            controller.AgentName == "Астра" && browser.Services == 1 && user.History.Count == 0);
         await controller.AttachAsync(processes.Process);
-        Check("first explicit attachment carries the name in one game handshake", controller.AgentName == "Астра" && browser.Services == 1 &&
+        Check("attachment uses the connected identity", controller.AgentName == "Астра" && browser.Services == 1 &&
             browser.LastServiceText!.Contains("GAMEFOX_NAME") && user.History.Count == 0);
         browser.AgentName = "Nova";
+        await controller.ReconnectAsync();
         await controller.AttachAsync(processes.Process);
-        Check("game handshake refreshes the name in the same chat", controller.AgentName == "Nova" && browser.Services == 2 && controller.GameReady);
+        Check("reconnect refreshes the name in the same chat", controller.AgentName == "Nova" && browser.Services == 2 && controller.GameReady);
         await controller.SendTextAsync("Line one\nLine two");
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         var toast = new ResponseToast { Left = -2000 };
@@ -47,35 +48,36 @@ internal static class IdentitySelfTest
                 LabelColor(window, "Nova") != LabelColor(window, "Line one\nLine two") &&
                 LabelColor(window, "Nova") == LabelColor(toast, "Nova · response complete"));
             browser.AgentName = "Астра Fox";
+            await controller.ReconnectAsync();
             await controller.AttachAsync(processes.Process);
-            Check("repeat F8 starts an empty local buffer", user.History.Count == 0);
             await controller.SendTextAsync("New attachment question"); window.UpdateLayout();
-            toast.Present(user.History.Single(), false, "F9", 1920, 1080, controller.AgentName);
-            Check("repeat F8 refreshes new chat and popup labels with one game exchange", browser.Services == 3 && controller.AgentName == "Астра Fox" &&
-                Text(window).Contains("Астра Fox") && !Text(window).Contains("Nova") && Text(toast).Contains("Астра Fox · response complete"));
+            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName);
+            Check("fresh connection refreshes chat and popup labels", browser.Services == 3 && controller.AgentName == "Астра Fox" &&
+                Text(window).Contains("Астра Fox") && user.History.Any(turn => turn.AgentName == "Nova") && Text(toast).Contains("Астра Fox · response complete"));
             await controller.MonitorAsync();
             Check("monitoring does not repeatedly request the name", browser.Services == 3);
             browser.AgentName = "<Astra & Fox>";
+            await controller.ReconnectAsync();
             await controller.AttachAsync(processes.Process);
             await controller.SendTextAsync("Literal name question"); window.UpdateLayout();
             Check("name markup is rendered literally", Text(window).Contains("<Astra & Fox>"));
             Render(window, Path.Combine(directory, "identity-chat.png"));
-            toast.Present(user.History.Single(), false, "F9", 1920, 1080, controller.AgentName);
+            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName);
             Render(toast, Path.Combine(directory, "identity-toast.png"));
             Check("another conversation and a fresh coordinator cannot reuse the old name", services.NameFor("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") == "ChatGPT" &&
                 new ServiceCoordinator(browser, servicePath).NameFor(Chat) == "ChatGPT" && !File.ReadAllText(servicePath).Contains("Астра"));
             browser.AgentName = null;
-            await controller.AttachAsync(processes.Process);
-            await controller.SendTextAsync("Fallback name question"); window.UpdateLayout();
-            Check("legacy game reply replaces the previous name with the fallback", controller.AgentName == "ChatGPT" && Text(window).Contains("ChatGPT"));
+            await controller.ReconnectAsync();
+            Check("missing identity leaves an explicit handshake failure", controller.State == ConnectionState.ServiceError &&
+                controller.HandshakeStatus.Contains("valid display name") && !controller.CanSend);
             int beforeReconnect = browser.Services;
             browser.AgentName = "Fresh attachment name";
             await controller.ReconnectAsync();
-            Check("reconnect checks readiness without refreshing identity or sending", controller.CanContinue && controller.Games?.Current == null &&
-                !controller.CanSend && browser.Services == beforeReconnect && controller.AgentName == AgentIdentity.Fallback);
+            Check("reconnect checks identity without an ordinary send", controller.CanContinue && controller.Games?.Current == null &&
+                !controller.CanSend && browser.Services == beforeReconnect + 1 && controller.AgentName == "Fresh attachment name");
             await controller.AttachAsync(processes.Process);
             await controller.SendTextAsync("After reconnect question"); window.UpdateLayout();
-            Check("explicit attachment after reconnect refreshes identity once", browser.Services == beforeReconnect + 1 &&
+            Check("explicit attachment after reconnect uses its identity", browser.Services == beforeReconnect + 1 &&
                 controller.AgentName == "Fresh attachment name" && Text(window).Contains("Fresh attachment name"));
         } finally { window.Close(); toast.Close(); }
         await NativeChecks(directory, Check);

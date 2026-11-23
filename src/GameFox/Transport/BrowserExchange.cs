@@ -337,7 +337,7 @@ internal sealed partial class SetupBrowser
             var code = error is HandshakeTimeoutException ? HandshakeTimeoutException.ReasonCode
                 : host.NeedsRecovery ? "browser_unavailable" : host._navigationErrorCode != null ? "navigation_failed"
                 : error is OperationCanceledException ? "cancelled" : _failureReason;
-            ConnectionFailureLog.WriteOnce(Path.GetDirectoryName(Path.GetFullPath(host._profilePath))!, error,
+            ConnectionFailureLog.WriteOnce(Path.GetDirectoryName(Path.GetFullPath(host._profile.Path))!, error,
                 new(code, (_phase ?? ServicePhase.Preparing).ToString(), _current.Id, _current.Kind,
                     _elapsed.ElapsedMilliseconds, _current.MayHaveSent, _current.MessageId != null,
                     _adapterState, _adapterReason, host._browserErrorCode, host._navigationErrorCode));

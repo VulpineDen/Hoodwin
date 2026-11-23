@@ -1,30 +1,59 @@
 internal sealed partial class SetupController
 {
     (ConnectionState State, string Message)? _beforePicker;
+    CancellationTokenSource? _pickerOperation;
     bool PickerOpen => _beforePicker.HasValue;
     bool _releasingBrowser;
     bool _cleanupRequested;
-    GameSession? _unsavedEnd;
     public bool SessionLifecycleEnabled => manageLifecycle;
-    public bool CanDiscardIdleImage => manageLifecycle && !Busy && games?.Current == null && Recovery?.NeedsRecovery != true && conversation?.Pending is { ImageName: not null, MayHaveSent: false };
-    public bool CanOpenChatPicker => !Busy && games?.Current == null && !HasUnresolvedWork;
-    bool CanUsePicker => PickerOpen && CanOpenChatPicker;
+    public bool CanDiscardIdleImage => manageLifecycle && !Busy && games?.Current == null && !GameplayNeedsRecovery && conversation?.Pending is { ImageName: not null, MayHaveSent: false };
+    public bool CanOpenChatPicker => _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
+        (!_recoveryStopPending && (!HasUnresolvedWork || _connecting)) && (!Busy || _connecting || PickerOpen);
     public event Action? SessionResourcesReleased;
 
     public async Task OpenChatPickerAsync()
     {
         if (!CanOpenChatPicker) return;
         _beforePicker ??= (State, Message);
+        if (_connecting || _gameSetup != null || _operation != null) { Changed?.Invoke(); return; }
         await CheckAsync(null);
     }
+
+    Task SelectForConnectionAsync(string input)
+    {
+        var id = GameFoxSettings.ParseConversation(input);
+        if (id != null) return ReplaceSelectionAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
+        Set(ConnectionState.Error, "Enter an ordinary ChatGPT conversation URL or ID.");
+        return Task.CompletedTask;
+    }
+
+    async Task ReplaceSelectionAsync(ChatSelection selection)
+    {
+        if (!CanOpenChatPicker) return;
+        if (selection.Id != null && Settings.ConversationId == selection.Id && HandshakeReady)
+        {
+            await CloseChatPickerAsync();
+            return;
+        }
+        _beforePicker = null;
+        await RestartConnectionAsync(selection);
+    }
+
     public async Task CloseChatPickerAsync()
     {
         if (_beforePicker is not { } previous) return;
-        Cancel();
-        while (_operation != null) await Task.Delay(OperationDrainPollIntervalMs);
         _beforePicker = null;
-        if (State == ConnectionState.ChooseChat) Set(previous.State, previous.Message);
-        await ReleaseIdleAsync();
+        if (_connecting || _reconnecting) return;
+        bool interruptedPicker = _pickerOperation != null;
+        _pickerOperation?.Cancel();
+        while (_pickerOperation != null) await Task.Delay(OperationDrainPollIntervalMs);
+        if (interruptedPicker || State == ConnectionState.ChooseChat)
+        {
+            if (_gamePageReady) Set(ConnectionState.Ready, "Ready. The gameplay chat is available.");
+            else if (HandshakeReady) Set(ConnectionState.Idle, "Connected. Ready for attachment.");
+            else Set(previous.State, previous.Message);
+        }
+        await ReleaseConnectionIfIdleAsync();
     }
 
     async Task ResetGameSessionAsync()
@@ -35,41 +64,36 @@ internal sealed partial class SetupController
             games?.Detach(notifyLegacy: false);
             if (conversation != null) await conversation.EndSessionAsync();
             SessionResourcesReleased?.Invoke();
-            _handshakeContext = null;
+            _attachmentId = null;
+            _gamePageReady = false;
             _sessionChatScope = null;
             _cleanupRequested = false;
-            _unsavedEnd = null;
             _beforePicker = null;
             services?.Invalidate();
-            services?.RefreshGameIdentity();
         }
         finally { _resettingHistory = false; }
     }
 
-    internal Task CheckLostWindowAsync()
+    internal Task CheckLostWindowAsync(GameProcess? lostTarget = null)
     {
-        if (manageLifecycle) return PollGameAsync();
+        if (lostTarget != null && games?.Current?.ProcessKey != lostTarget.Key) return Task.CompletedTask;
+        if (manageLifecycle) return PollGameAsync(detachCurrent: true);
         if (!_preparingExit && !_reconnecting) games?.Detach();
         return Task.CompletedTask;
     }
 
-    async Task PollGameAsync()
+    async Task PollGameAsync(bool detachCurrent = false)
     {
         if (_preparingExit || _reconnecting) return;
-        if (games?.Poll() is not { } ended || !manageLifecycle) return;
+        var ended = detachCurrent ? games?.Detach(notifyLegacy: false) : games?.Poll();
+        if (ended == null || !manageLifecycle) return;
         _cleanupRequested = true;
+        _attachmentId = null;
+        _gameSetup?.Cancel();
+        if (conversation?.Pending is { MayHaveSent: false }) _operation?.Cancel();
         CancelQueuedAtGameExit();
-        _handshakeContext = null;
+        _gamePageReady = false;
         _sessionChatScope = null;
-        try
-        {
-            services?.QueueEnd(ended, Settings.ConversationId);
-        }
-        catch (Exception ex)
-        {
-            _unsavedEnd = ended;
-            Set(ConnectionState.ServiceError, "The session-end report could not be saved. Retry before attaching again. " + ex.Message);
-        }
         SessionResourcesReleased?.Invoke();
         await EndHistorySessionAsync();
         await ContinueLifecycleAsync();
@@ -92,25 +116,19 @@ internal sealed partial class SetupController
 
     async Task ContinueLifecycleAsync()
     {
-        if (!manageLifecycle || _reconnecting || Busy || _lifetime.IsCancellationRequested || PickerOpen || games?.Current != null) return;
+        if (!manageLifecycle || _reconnecting || _preparingExit || _lifetime.IsCancellationRequested || games?.Current != null) return;
+        if ((_operation != null && !_connecting) || _gameSetup != null || _drainingQueued || _resettingHistory || conversation?.HistoryBusy == true || !_cleanupRequested) return;
         if (conversation?.ArchiveNotice is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
-        if (_cleanupRequested)
+        if (conversation?.Pending != null)
         {
-            _cleanupRequested = false;
-            try
-            {
-                if (_unsavedEnd is { } ended) { services?.QueueEnd(ended, Settings.ConversationId); _unsavedEnd = null; }
-                // Failed/uncertain ordinary requests require explicit recovery, never
-                // an automatic second Send. Their browser and receipt stay resident.
-                if (conversation?.Pending != null || services?.Pending != null)
-                {
-                    Set(ConnectionState.ServiceError, "The game ended with an interrupted operation. Use Reconnect; the previous response will not be read or resent."); return;
-                }
-                if (services?.HasEndings == true) await CheckAsync(Settings.SelectedChat, allowExchange: true);
-            }
-            catch (Exception ex) { Set(ConnectionState.ServiceError, "Session cleanup needs attention. " + ex.Message); return; }
+            if (_operation == null) Set(ConnectionState.ServiceError, "The game ended with an interrupted operation. Use Reconnect.");
+            return;
         }
-        await ReleaseIdleAsync();
+        _cleanupRequested = false;
+        try { await ReleaseGameplayAsync(); }
+        catch (Exception ex) { Set(ConnectionState.Error, "Gameplay browser release failed. " + ex.Message); return; }
+        if (HandshakeReady && !_connecting && !PickerOpen)
+            Set(ConnectionState.Idle, _cancelledQueuedNotice ?? "Connected. Ready for attachment.");
     }
 
     public async Task DiscardIdleImageAsync()
@@ -121,26 +139,20 @@ internal sealed partial class SetupController
         await ContinueLifecycleAsync();
     }
 
-    async Task ReleaseIdleAsync()
+    async Task ReleaseConnectionIfIdleAsync()
     {
-        if (!manageLifecycle || Busy || PickerOpen || games?.Current != null || HasUnresolvedWork ||
-            conversation?.ArchiveNotice != null) return;
-        if (State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown) return;
-        bool ready = State is ConnectionState.Connected or ConnectionState.Ready or ConnectionState.Idle;
-        if ((_initialized || _browserTouched) && browser is IIdleBrowser idle)
+        if (!manageLifecycle || !_browserTouched || PickerOpen || services?.Pending != null ||
+            State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown) return;
+        _releasingBrowser = true;
+        try
         {
-            _releasingBrowser = true; Changed?.Invoke();
-            try
-            {
-                using var token = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-                const int IdleBrowserReleaseTimeoutSeconds = 25;
-                token.CancelAfter(TimeSpan.FromSeconds(IdleBrowserReleaseTimeoutSeconds));
-                await idle.ReleaseAsync(token.Token);
-                _initialized = false; _browserTouched = false; _sessionAvailable = false; services?.Invalidate(); UpdateChats([]);
-            }
-            catch (Exception ex) { _initialized = false; _sessionAvailable = false; Set(ConnectionState.Error, "Browser release needs attention. Retry from Settings. " + ex.Message); return; }
-            finally { _releasingBrowser = false; Changed?.Invoke(); }
+            if (browser is IIdleBrowser idle) await idle.ReleaseAsync(_lifetime.Token);
+            _initialized = false;
+            _browserTouched = false;
+            _sessionAvailable = false;
+            UpdateChats([]);
         }
-        if (ready) Set(ConnectionState.Idle, (Settings.NewChatPending ? "New chat selected. Attach to a game to create it. Browser released." : "Ready for attachment. Browser released until needed.") + (_cancelledQueuedNotice == null ? "" : " " + _cancelledQueuedNotice));
+        catch (Exception ex) { Set(ConnectionState.Error, "Browser release needs attention. " + ex.Message); }
+        finally { _releasingBrowser = false; Changed?.Invoke(); }
     }
 }
