@@ -20,6 +20,7 @@ internal sealed record GameFoxSettings
     public bool DebugStartupTimingEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
     public bool ChatAutoScrollEnabled { get; init; } = true;
+    public bool HideGamePrefix { get; init; } = true;
     public bool ExperimentalTextRender { get; init; }
     public ChatPosition? ChatPosition { get; init; }
     public bool SaveHistoryEnabled { get; init; } = true;

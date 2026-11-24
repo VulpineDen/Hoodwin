@@ -12,6 +12,7 @@ internal static class LifecycleSelfTest
         AppDomain.CurrentDomain.FirstChanceException += ioTrace;
         void Check(string name, bool pass) => check("lifecycle: " + name + (!pass && lastIoFailure != null ? " | " + lastIoFailure : ""), pass);
         try {
+        await CheckMessagePrefixesAsync(directory, Check);
         using (var f = new Fixture(directory)) {
             f.Browser.HandshakeGate = new(); f.Gameplay.PageGate = new(); f.Gameplay.User.UploadReady = new();
             var connecting = f.Controller.StartAsync();
@@ -27,6 +28,8 @@ internal static class LifecycleSelfTest
             try {
             chatWindow.Show(); chatWindow.UpdateLayout(); await Task.Delay(60);
             Check("rendered queued response uses generic agent label before acknowledgement", VisualText(chatWindow).Contains("Waiting for agent…"));
+            f.Controller.SetHideGamePrefix(false);
+            await Wait(() => VisualText(chatWindow).Contains("[GameFox | game=fixture-game] First waiting question"));
             await f.Controller.SendTextAsync("Must not become a second queued message");
             f.Conversation.Draft = "Next independent draft";
             Check("queue is bounded to one message", !f.Controller.CanSend && f.Conversation.History.Count == 1);
@@ -40,6 +43,8 @@ internal static class LifecycleSelfTest
             Check("rendered waiting label changes to acknowledged agent name", VisualText(chatWindow).Contains("Waiting for Fixture…") && !VisualText(chatWindow).Contains("Waiting for agent…"));
             f.Gameplay.User.UploadReady.SetResult(true); await attach;
             Check("handshake drains one message with the same row and keeps next draft", f.Gameplay.User.Sends == 1 && f.Browser.Requests.Count == 1 && f.Conversation.History.Single() == turn && turn.Complete && !f.Controller.HasQueuedMessage && f.Conversation.Draft == "Next independent draft");
+            Check("queued row and provider use the same frozen process prefix once",
+                f.Gameplay.User.LastRequest?.SubmittedText == "[GameFox | game=fixture-game] First waiting question");
             } finally { chatWindow.Close(); }
         }
         using (var f = new Fixture(directory)) {
@@ -69,7 +74,7 @@ internal static class LifecycleSelfTest
             f.Browser.HandshakeGate.SetResult(true); await Wait(() => f.Gameplay.User.LastRequest != null);
             Check("new-chat ID assignment preserves the next pasted image", ReferenceEquals(nextImage, attachmentField.GetValue(chatWindow)));
             f.Gameplay.User.UploadReady.SetResult(true); await Task.WhenAll(attach, selecting);
-            Check("remote chat assignment preserves image scope and exact payload", f.Controller.InteractionChat == scope && f.Controller.Settings.ConversationId == Chat && turn.Chat == Chat && f.Gameplay.User.LastRequest?.ConversationId == Chat && f.Gameplay.User.LastRequest?.Text == "Frozen comment" && f.Gameplay.User.LastRequest?.ImageBytes?.SequenceEqual(image.Bytes) == true && f.Conversation.Draft == "Keep new text");
+            Check("remote chat assignment preserves image scope and exact payload", f.Controller.InteractionChat == scope && f.Controller.Settings.ConversationId == Chat && turn.Chat == Chat && f.Gameplay.User.LastRequest?.ConversationId == Chat && f.Gameplay.User.LastRequest?.SubmittedText == "[GameFox | game=fixture-game] Frozen comment" && f.Gameplay.User.LastRequest?.ImageBytes?.SequenceEqual(image.Bytes) == true && f.Conversation.Draft == "Keep new text");
             } finally { chatWindow.Close(); }
         }
         using (var f = new Fixture(directory)) {
@@ -275,6 +280,63 @@ internal static class LifecycleSelfTest
         } catch (Exception ex) when (lastIoFailure != null) { throw new IOException(lastIoFailure, ex); }
         finally { AppDomain.CurrentDomain.FirstChanceException -= ioTrace; }
     }
+    static async Task CheckMessagePrefixesAsync(string directory, Action<string, bool> check)
+    {
+        const string prefix = "[GameFox | game=Cyberpunk2077]";
+        const string literal = "[GameFox | game=other]\n  Player text 🦊  ";
+        using var f = new Fixture(directory);
+        f.Processes.Process = f.Processes.Process with { Executable = "Cyberpunk2077" };
+        await f.Controller.StartAsync();
+        var handshake = f.Browser.Requests.Single();
+        check("connection handshake explains the prefix inside its service envelope",
+            handshake.SubmittedText.StartsWith("[GameFox service ", StringComparison.Ordinal) &&
+            handshake.SubmittedText.Contains("[GameFox | game=<process name>]"));
+        await f.Controller.AttachAsync(f.Processes.Process);
+        using var settings = new MainSettingsForm(f.Controller);
+        var option = Descendants(settings).OfType<CheckBox>().Single(box => box.Text == "Hide game prefix in chat");
+        check("prefix is hidden by default", option.Checked && f.Store.Load().HideGamePrefix);
+        using var bitmap = new Bitmap(2, 2);
+        using var bytes = new MemoryStream();
+        bitmap.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
+        var image = new ImageSelection(bytes.ToArray(), "fixture.png", "image/png", "fixture");
+        foreach (bool hide in new[] { true, false }) {
+            option.Checked = hide;
+            check($"prefix preference {hide} persists", f.Store.Load().HideGamePrefix == hide);
+            await f.Controller.SendTextAsync(literal);
+            check($"text payload and literal history with hide={hide}",
+                f.Gameplay.User.LastRequest?.SubmittedText == prefix + " " + literal &&
+                f.Conversation.History.Last().DisplayText(hide) == (hide ? literal : prefix + " " + literal));
+            foreach (var caption in new[] { "", literal }) {
+                await f.Controller.SendImageAsync(Chat, caption, image);
+                var expected = caption.Length == 0 ? prefix : prefix + " " + literal;
+                var request = f.Gameplay.User.LastRequest!;
+                check($"image payload and history with caption length {caption.Length}, hide={hide}",
+                    request.SubmittedText == expected && ReferenceEquals(request.ImageBytes, image.Bytes) &&
+                    f.Conversation.History.Last().DisplayText(hide) == (hide ? caption : expected));
+                if (hide && caption.Length == 0) {
+                    var window = new ChatOverlay(f.Controller) { ShowActivated = false, Left = -2000 };
+                    try {
+                        window.Show(); window.UpdateLayout();
+                        var row = MemorySelfTest.Visuals(window).OfType<TurnView>().Last();
+                        var question = row.Children.OfType<SelectableHistoryText>().Single();
+                        check("uncaptioned image hides its empty text row", question.Visibility == System.Windows.Visibility.Collapsed);
+                        option.Checked = false;
+                        check("showing the prefix updates that image in the open chat",
+                            question.IsVisible && question.Text == prefix && f.Gameplay.User.Sends == 2);
+                        option.Checked = true;
+                    } finally { window.Close(); }
+                }
+            }
+        }
+        var restored = await f.Conversation.Archive.RestoreAsync(6);
+        check("archived image without caption keeps its original text and exact prefix",
+            restored.Count == 6 && restored[1].DisplayText(true) == "" && restored[1].DisplayText(false) == prefix &&
+            restored[1].SentImage != null && restored[2].DisplayText(true) == literal);
+        f.Conversation.WaitForHandshake(Chat, "fixture-attachment", literal, null, null, new(Game: "Cyberpunk2077"));
+        f.Conversation.CancelWaitingAtGameExit();
+        check("game exit returns only the literal player input to an empty draft", f.Conversation.Draft == literal);
+    }
+
     static async Task CheckExitOrderingAsync(string directory, Action<string, bool> check)
     {
         using (var f = new Fixture(directory))

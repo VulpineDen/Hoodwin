@@ -69,7 +69,7 @@ internal sealed class UserConversation : IDisposable
             RestartNotice = "The interrupted screenshot receipt is retained locally. Its image was held only in memory and is unavailable after restart.";
         }
         if (Pending is { } receipt && !History.Any(turn => turn.Id == receipt.Id))
-            Buffer.Add(new(receipt.Id, receipt.ConversationId!, receipt.Text)
+            Buffer.Add(new(receipt.Id, receipt.ConversationId!, receipt.Text, receipt.GeneratedPrefix)
             {
                 ArchiveExcluded = receipt.ExcludeFromHistory,
                 ImageName = receipt.ImageName,
@@ -84,13 +84,13 @@ internal sealed class UserConversation : IDisposable
         File.WriteAllText(_path + ".tmp", JsonSerializer.Serialize(request));
         WindowsFileReplacement.Commit(_path); Pending = request;
     }
-    public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted, HistoryOrigin? origin = null) =>
-        AcceptMessage(chat, text, image, agentName: null, accepted, waitingContext: context, origin: origin);
+    public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted, HistoryOrigin origin) =>
+        AcceptMessage(chat, text, image, origin, agentName: null, accepted, waitingContext: context);
 
-    ChatTurn AcceptMessage(string chat, string text, ImageSelection? image, string? agentName, Action? accepted, string? waitingContext = null, HistoryOrigin? origin = null)
+    ChatTurn AcceptMessage(string chat, string text, ImageSelection? image, HistoryOrigin? origin, string? agentName, Action? accepted, string? waitingContext = null)
     {
         if (!Buffer.CanAppend) throw new IOException(Buffer.BlockingNotice);
-        var turn = new ChatTurn(Guid.NewGuid().ToString("N"), chat, text)
+        var turn = new ChatTurn(Guid.NewGuid().ToString("N"), chat, text, GameMessagePrefix.ForProcess(origin?.Game))
         {
             Origin = origin,
             AgentName = agentName,
@@ -113,6 +113,7 @@ internal sealed class UserConversation : IDisposable
         new(turn.Id, "user", "user", turn.Text, turn.Chat, ImageName: image?.Name, ImageMime: image?.Mime)
         {
             ImageBytes = image?.Bytes,
+            GeneratedPrefix = turn.GeneratedPrefix,
             ExcludeFromHistory = turn.ArchiveExcluded
         };
 
@@ -145,8 +146,8 @@ internal sealed class UserConversation : IDisposable
         queued.Turn.ReleaseMedia();
     }
 
-    public async Task SendAsync(string chat, string? text, CancellationToken token, ImageSelection? image = null,
-        ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null, HistoryOrigin? origin = null)
+    public async Task SendAsync(string chat, string? text, CancellationToken token, HistoryOrigin? origin, ImageSelection? image = null,
+        ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null)
     {
         if (Pending != null || Waiting?.Turn != preparedTurn)
             throw new IOException("The previous request was interrupted. Reconnect; its old response will not be read and it will not be resent.");
@@ -155,7 +156,7 @@ internal sealed class UserConversation : IDisposable
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
-        var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, agentName, accepted, origin: origin);
+        var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, origin, agentName, accepted);
         if (preparedTurn != null) Save(ReceiptFor(preparedTurn, image));
         var request = Pending!;
         await Buffer.TrimAsync();

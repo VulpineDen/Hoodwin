@@ -82,7 +82,7 @@ internal static class MemorySelfTest
         var pendingBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
         var pendingPath = Path.Combine(directory, "pending-memory.json");
         using (var pending = new UserConversation(pendingBrowser, pendingPath)) {
-            var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None);
+            var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None, new(Game: "fixture-game"));
             await Task.Delay(30); var id = pending.Pending?.Id;
             await pending.EndSessionAsync();
             Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingPath));

@@ -77,7 +77,7 @@ internal static class Stage3SelfTest
         using (var restored = new UserConversation(browser, userPath)) {
             restored.Load();
             bool oldReadRejected = false;
-            try { await restored.SendAsync(Chat, null, CancellationToken.None); }
+            try { await restored.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); }
             catch (IOException) { oldReadRejected = true; }
             Check("restored uncertain request cannot start an old response reader", oldReadRejected && browser.UserCalls == calls && browser.Sends == count && restored.Pending?.Id == interruptedId && !restored.History.Single().Complete);
         }

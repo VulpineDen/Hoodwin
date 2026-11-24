@@ -121,10 +121,18 @@ internal sealed class WebViewHarness : Form
         if (!pass) throw new Exception("cancel left a sender running");
         await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText='';window.userSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.userSends++;let n=window.userSends;let text=document.querySelector('[role=textbox]').innerText;document.querySelector('[role=textbox]').innerText='';let turn=document.createElement('div');turn.setAttribute('data-turn-key','ordinary'+n);let user=document.createElement('div');user.setAttribute('data-message-author-role','user');user.setAttribute('data-message-id','ordinary-user'+n);user.innerText=text;turn.append(user);let answer=document.createElement('div');answer.setAttribute('data-message-author-role','assistant');answer.innerHTML='<div class=markdown>Increment one</div>';turn.append(answer);document.querySelector('main').append(turn);setTimeout(()=>answer.querySelector('.markdown').innerText='Increment one\\nIncrement two',650);setTimeout(()=>turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>'),1000)}");
         ServiceRequest? ordinarySaved = null;
+        await control.CoreWebView2.ExecuteScriptAsync(
+            "document.querySelector('[data-testid=send-button]').addEventListener('click', () => " +
+            "window.submittedText = document.querySelector('[role=textbox]').innerText, true)");
         for (int n = 1; n <= 2; n++) {
             var updates = new List<string>();
-            var ordinary = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Same text\r\nwith line breaks", chatId);
+            var ordinary = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "[GameFox | game=literal]\r\n  Same  text\t🦊  ", chatId)
+                { GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
             var ordinaryReceipt = await host.SendUserAsync(ordinary, value => ordinarySaved = value, value => updates.Add(value.Text), timeout.Token);
+            var received = await control.CoreWebView2.ExecuteScriptAsync("window.submittedText");
+            pass = JsonSerializer.Deserialize<string>(received) == "[GameFox | game=Cyberpunk2077] [GameFox | game=literal]\n  Same  text\t🦊  ";
+            results.Add(new { name = "user prefix, literal text and spacing reach the local Send button " + n, pass });
+            if (!pass) throw new InvalidDataException("The local page received different ordinary message text: " + received);
             pass = ordinaryReceipt.MessageId == "ordinary-user" + n && updates.Distinct().Count() >= 2 && updates.Last().Contains("\n") && !host.Visible;
             results.Add(new { name = "stage 3: hidden production host streams repeated ordinary message " + n + " with its own ID", pass });
             if (!pass) throw new Exception("ordinary stream or association failed");
@@ -207,9 +215,13 @@ internal sealed class WebViewHarness : Form
             bool submittedBeforeComplete = false;
             var updates = new List<string>();
             var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", n < 3 ? "" : "Comment\r\nsecond line", chatId,
-                ImageName: "gamefox-" + n + (n == 3 ? ".jpg" : ".png"), ImageMime: n == 3 ? "image/jpeg" : null) { ImageBytes = n == 3 ? jpeg : png };
+                ImageName: "gamefox-" + n + (n == 3 ? ".jpg" : ".png"), ImageMime: n == 3 ? "image/jpeg" : null)
+                { ImageBytes = n == 3 ? jpeg : png, GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
             var receipt = await host.SendUserAsync(request, update => { saved = update; if (update.MessageId != null) submittedBeforeComplete = true; }, text => updates.Add(text.Text), token);
             Check("image " + n + " has correct ID, incremental response and hidden host", receipt.MessageId == "image-user" + n && submittedBeforeComplete && updates.Distinct().Count() >= 2 && !host.Visible);
+            var received = await control.CoreWebView2.ExecuteScriptAsync($"document.querySelector('[data-message-id=image-user{n}]').innerText");
+            Check("image " + n + " reaches the page with its exact prefix and caption", JsonSerializer.Deserialize<string>(received) ==
+                (n < 3 ? "[GameFox | game=Cyberpunk2077]" : "[GameFox | game=Cyberpunk2077] Comment\nsecond line"));
             if (n == 3) Check("JPEG bytes, extension and MIME reach the native File unchanged", saved?.ImageMime == "image/jpeg" && await control.CoreWebView2.ExecuteScriptAsync("window.uploadedType==='image/jpeg' && window.uploadedName==='gamefox-3.jpg' && window.uploadedSignature==='255,216,255'") == "true");
         }
         bool oldImageRefused = false;
@@ -217,7 +229,8 @@ internal sealed class WebViewHarness : Form
         catch (IOException ex) { oldImageRefused = ex.Message.Contains("inactive_operation"); }
         Check("old image receipt is refused without upload or duplicate send", oldImageRefused && await control.CoreWebView2.ExecuteScriptAsync("[window.imageSends,window.uploads]") == "[3,3]");
 
-        var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png") { ImageBytes = png };
+        var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png")
+            { ImageBytes = png, GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
         ServiceRequest? cancelled = null;
         using (var cancel = new CancellationTokenSource(150)) {
             try { await host.SendUserAsync(cancelRequest, value => cancelled = value, _ => { }, cancel.Token); }

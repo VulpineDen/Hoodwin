@@ -57,7 +57,7 @@ internal static class Stage5SelfTest
         browser.Pause = true;
         var image = Image();
         var active = controller.SendImageAsync(Chat, "", image);
-        Check("image-only submission is distinct from completion", controller.Busy && conversation.History.Single().Submitted && !conversation.History.Single().Complete && browser.LastRequest?.Text == "");
+        Check("image-only submission is distinct from completion", controller.Busy && conversation.History.Single().Submitted && !conversation.History.Single().Complete && browser.LastRequest?.SubmittedText == "[GameFox | game=fixture-game]");
         Check("payload reaches transport in memory, never the journal", browser.LastRequest?.ImageBytes?.SequenceEqual(image.Bytes) == true && browser.LastRequest?.ImageMime == image.Mime &&
             !File.ReadAllText(userPath).Contains(Convert.ToBase64String(image.Bytes)) && !File.ReadAllText(userPath).Contains("ImageBytes"));
         await controller.SendTextAsync("Blocked"); await controller.SendImageAsync(Chat, "Blocked", Image()); await controller.SelectAsync("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
@@ -95,9 +95,11 @@ internal static class Stage5SelfTest
         var restored = new UserConversation(browser, uncertainJournal); restored.Load();
         Check("image-only uncertain receipt reloads without bytes", restored.Pending is { ImageBytes: null, ImageName: not null, Text: "" });
         Check("restarted history explicitly has no local image payload", restored.History.Single() is { ImageName: not null, ImageBytes: null });
+        Check("interrupted image-only receipt restores both forms of its question",
+            restored.History.Single().DisplayText(true) == "" && restored.History.Single().DisplayText(false) == "[GameFox | game=fixture-game]");
         browser.Uncertain = false; calls = browser.UserCalls; services = browser.Services;
         bool refusedOldReceipt = false;
-        try { await restored.SendAsync(Chat, null, CancellationToken.None); } catch (IOException) { refusedOldReceipt = true; }
+        try { await restored.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); } catch (IOException) { refusedOldReceipt = true; }
         await controller.RefreshAsync();
         Check("restart refuses old image receipt and Reconnect retires it without remote observation", refusedOldReceipt && browser.Sends == sends && browser.UserCalls == calls &&
             browser.Services == services && conversation.Pending == null && !restored.History.Single().Complete && !controller.GameReady && controller.LastRecoveryRecord != null);

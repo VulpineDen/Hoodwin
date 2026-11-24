@@ -207,7 +207,7 @@ internal static class ScreenshotAttachmentSelfTest
         await chat.SendComposerAsync();
         browser.Release.TrySetResult(true); await send;
         Check("region capture attaches during streaming while shared Send stays blocked and preserves both payloads", sendBlocked && browser.Sends == sends + 1 && browser.LastRequest?.ImageBytes == regionImage.Bytes &&
-            browser.LastRequest.Text == "Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
+            browser.LastRequest.SubmittedText == "[GameFox | game=preview-fixture] Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
         draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot");
         Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && Field<ScreenshotDraft>(owner, "screenshot") == draft && browser.Sends == sends + 1);
         Set(owner, "target", target); Call("CancelScreenshot");
@@ -319,7 +319,7 @@ internal static class ScreenshotAttachmentSelfTest
             Field<ScreenshotDraft>(owner, "screenshot") == null && preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
         controller.SetChatAutoScroll(true);
         browser.Release = new(); browser.Pause = true;
-        var active = conversation.SendAsync(chatId, "Synthetic viewer streaming", CancellationToken.None);
+        var active = conversation.SendAsync(chatId, "Synthetic viewer streaming", CancellationToken.None, new(Game: "fixture-game"));
         await Task.Delay(40); var activeTurn = conversation.Pending;
         composer.Text = "Next draft";
         var imageSlot = MemorySelfTest.Visuals(history).OfType<HistoryImageSlot>().FirstOrDefault(s => Field<ResponseImage>(s, "image") == turn.SentImage);

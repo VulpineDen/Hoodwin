@@ -115,7 +115,7 @@ internal static class ClipboardSelfTest
             Check("next image and text can be prepared while upload is still pending", nextDraft != null && !composer.IsReadOnly && !Field<C.Button>("send")!.IsEnabled);
             browser.UploadReady.TrySetResult(true);
             for (int i = 0; i < 100 && browser.Sends != 2; i++) await Task.Delay(10);
-            Check("upload uses its frozen image/comment without touching the next draft", browser.LastRequest?.Text == "Image with comment" && ReferenceEquals(browser.LastRequest.ImageBytes, payload) && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Next comment");
+            Check("upload uses its frozen image/comment without touching the next draft", browser.LastRequest?.SubmittedText == "[GameFox | game=clipboard-fixture] Image with comment" && ReferenceEquals(browser.LastRequest.ImageBytes, payload) && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Next comment");
             await window.SendComposerAsync();
             Check("Send during streaming never queues another submission", browser.Sends == 2);
             browser.Release.TrySetResult(true); await active; browser.Pause = false; browser.UploadReady = null;

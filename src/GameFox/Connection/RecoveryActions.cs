@@ -199,6 +199,7 @@ internal sealed partial class SetupController
                 turn.Id,
                 turn.Chat,
                 Text = text.Question,
+                turn.GeneratedPrefix,
                 Response = text.Answer,
                 TextReadError = textReadError,
                 turn.ResponseMarkdown,

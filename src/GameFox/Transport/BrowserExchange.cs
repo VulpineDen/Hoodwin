@@ -21,6 +21,7 @@ internal sealed partial class SetupBrowser
         private readonly Stopwatch _stable = Stopwatch.StartNew();
         private Stopwatch? _comparisonWait;
         private ServiceRequest _current = request;
+        private readonly string _submittedText = request.SubmittedText;
         private ServicePhase? _phase;
         private string _failureReason = "transport_error";
         private string? _adapterState;
@@ -137,7 +138,7 @@ internal sealed partial class SetupBrowser
             }
             var payload = JsonSerializer.Serialize(new {
                 action, operationId = _operationId, deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
-                mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _current.Text,
+                mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _submittedText,
                 conversationId = _current.ConversationId, messageId = _current.MessageId,
                 kind = _current.Kind, baselineIds = _current.BaselineIds, receivedImages = _media.Received,
                 imageName = _current.ImageName, imageMime = _current.ImageMime ?? "image/png",

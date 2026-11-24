@@ -2,6 +2,11 @@ internal sealed record ServiceRequest(string Id, string Kind, string ContextKey,
     string? ConversationId, bool MayHaveSent = false, string? MessageId = null, IReadOnlyList<string>? BaselineIds = null,
     string? ImageName = null, string? ImageMime = null)
 {
+    // Text stays literal in the journal. Only a newly admitted user turn supplies a prefix.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? GeneratedPrefix { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string SubmittedText => GameMessagePrefix.Combine(GeneratedPrefix, Text);
     // Image payloads never enter either application journal.
     [System.Text.Json.Serialization.JsonIgnore] public byte[]? ImageBytes { get; init; }
     // Ordinary receipt recovery must remember an explicit local-history deletion.

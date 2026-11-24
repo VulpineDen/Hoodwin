@@ -27,6 +27,7 @@ internal static class DataSelfTest
             store.Load() is { SaveHistoryEnabled: true, HistoryDepth: 50, HistoryPreload: 10 });
         File.WriteAllText(Path.Combine(root, "settings.json"), "{}");
         Check("an older file without a preference preserves the historical off default", !store.Load().SaveHistoryEnabled);
+        Check("older settings default to hiding the game prefix", store.Load().HideGamePrefix);
         foreach (bool preference in new[] { true, false }) {
             store.Save(new() { SaveHistoryEnabled = preference });
             Check($"explicit saving preference {preference} survives upgrade", store.Load().SaveHistoryEnabled == preference);
@@ -69,6 +70,9 @@ internal static class DataSelfTest
         await restarted.Buffer.LoadTextAsync(restarted.History.Last(), CancellationToken.None);
         Check("opening the initial page loads only the ten newest texts",
             restarted.History.Count(t => t.TextResident) == 10 && restarted.Buffer.VisibleTurns.Select(t => t.Text).SequenceEqual(texts.TakeLast(10)));
+        Check("lazy history uses the original game of each restored turn",
+            restarted.History[^1].DisplayText(false) == "[GameFox | game=A] Exchange 51" &&
+            restarted.History[^2].DisplayText(false) == "[GameFox | game=B] Exchange 50");
         var restored = await restarted.Archive.RestoreAsync(50);
         Check("restart retains source labels, ordinary replies and sent image descriptors",
             restored.Select(t => t.Text).SequenceEqual(texts.Skip(1)) && restored.All(t => t.Response.Contains("second increment")) &&
@@ -84,13 +88,13 @@ internal static class DataSelfTest
         Check("lowering depth with saving off trims even unloaded files", Index().Turns.Count == 3 && restarted.History.Count == 3 &&
             !Directory.EnumerateFiles(user.Archive.Root, "*.png", SearchOption.AllDirectories).Any());
         await restarted.ConfigureHistoryAsync(50, 10);
-        await restarted.SendAsync(Other, "temporary", CancellationToken.None);
+        await restarted.SendAsync(Other, "temporary", CancellationToken.None, new(Game: "fixture-game"));
         await restarted.EndSessionAsync(); await restarted.BeginSessionAsync();
         Check("off-mode exchanges survive context changes without becoming durable",
             restarted.History.Last().Text == "temporary" && Index().Turns.Count == 3);
         restarted.SaveHistoryEnabled = true;
         await restarted.RestoreAfterEnablingAsync();
-        await restarted.SendAsync(Chat, "durable again", CancellationToken.None);
+        await restarted.SendAsync(Chat, "durable again", CancellationToken.None, new(Game: "fixture-game"));
         using (var after = new UserConversation(browser, path)) {
             await after.BeginSessionAsync();
             var saved = await after.Archive.RestoreAsync(100);
@@ -101,7 +105,7 @@ internal static class DataSelfTest
         var valid = File.ReadAllText(indexPath);
         File.WriteAllText(indexPath, "{broken");
         var sendsBefore = browser.Sends;
-        await restarted.SendAsync(Chat, "already delivered", CancellationToken.None);
+        await restarted.SendAsync(Chat, "already delivered", CancellationToken.None, new(Game: "fixture-game"));
         Check("local save failure preserves a completed response and leaves no send to recover",
             restarted.History.Last().Complete && restarted.Pending == null && restarted.ArchiveNotice != null && File.ReadAllText(indexPath) == "{broken");
         File.WriteAllText(indexPath, valid);
@@ -133,7 +137,7 @@ internal static class DataSelfTest
         var path = Path.Combine(directory, "user.json");
         var png = Png();
         using (var previous = new UserConversation(browser, path))
-            await previous.SendAsync(Chat, "Old chat image", CancellationToken.None, new(png, "capture.png", "image/png", "fixture"));
+            await previous.SendAsync(Chat, "Old chat image", CancellationToken.None, new(Game: "fixture-game"), new(png, "capture.png", "image/png", "fixture"));
 
         var store = new SettingsStore(Path.Combine(directory, "settings.json"));
         store.Save(new() { ConversationId = Other });
@@ -168,6 +172,7 @@ internal static class DataSelfTest
         using var user = new UserConversation(new Stage3SelfTest.FakeBrowser(), path, new(5000, 1));
         var png = Png();
         var first = Turn(1, 4000); var second = Turn(2, 4000);
+        second.Origin = new(Game: "legacy-game");
         foreach (var turn in new[] { first, second }) {
             turn.SentImage = new("sent", "ready", png.ToArray());
             turn.ResponseImages = [new("shared", "ready", png.ToArray())];
@@ -180,7 +185,13 @@ internal static class DataSelfTest
         var before = TempFiles().Length;
         await user.SaveHistoryAsync();
         await user.ConfigureHistoryAsync(1, 10);
+        var retainedFile = Directory.GetFiles(user.Archive.Root, "turn.json", SearchOption.AllDirectories).Single();
+        var legacyRecord = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(retainedFile))!.AsObject();
+        legacyRecord.Remove("GeneratedPrefix");
+        File.WriteAllText(retainedFile, legacyRecord.ToJsonString());
         var saved = (await user.Archive.RestoreAsync(10)).Single();
+        check("archived turns predating prefixes display their literal question with either preference",
+            saved.Origin?.Game == "legacy-game" && saved.DisplayText(true) == second.Text && saved.DisplayText(false) == second.Text);
         check("eviction physically releases spilled text and both sent and received image copies",
             firstTextFile != null && !File.Exists(firstTextFile) && before - TempFiles().Length == 3 &&
             saved.Id == second.Id && saved.Text == second.Text &&
@@ -245,14 +256,14 @@ internal static class DataSelfTest
         var browser = new Stage3SelfTest.FakeBrowser { Pause = true };
         using (var user = new UserConversation(browser, path) { SaveHistoryEnabled = true }) {
             user.Buffer.Add(Turn(200));
-            var sending = user.SendAsync(Chat, "Response at game exit", CancellationToken.None);
+            var sending = user.SendAsync(Chat, "Response at game exit", CancellationToken.None, new(Game: "fixture-game"));
             var id = user.Pending!.Id; await user.EndSessionAsync();
             check("game exit preserves a pending receipt without archiving partial text", user.Pending?.Id == id && user.History.Count == 1 && (await user.Archive.RestoreAsync(100)).Count == 1);
             browser.Release.TrySetResult(true); await sending;
             check("late completed response is saved once then removed from ended session", user.History.Count == 0 && user.Pending == null && (await user.Archive.RestoreAsync(100)).Count == 2);
             browser.Pause = true; browser.Release = new();
             using var cancel = new CancellationTokenSource();
-            sending = user.SendAsync(Chat, "Clear while response is pending", cancel.Token);
+            sending = user.SendAsync(Chat, "Clear while response is pending", cancel.Token, new(Game: "fixture-game"));
             await user.ClearSavedHistoryAsync();
             check("clear retains receipt identity and persists its exclusion", user.Pending?.ExcludeFromHistory == true && File.Exists(path) && await user.SavedHistorySizeAsync() == 0);
             cancel.Cancel(); try { await sending; } catch (OperationCanceledException) { }
@@ -261,14 +272,14 @@ internal static class DataSelfTest
         using (var restarted = new UserConversation(browser, path) { SaveHistoryEnabled = true }) {
             restarted.Load(); var sends = browser.Sends; var reads = browser.UserCalls;
             bool refused = false;
-            try { await restarted.SendAsync(Chat, null, CancellationToken.None); } catch (IOException) { refused = true; }
+            try { await restarted.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); } catch (IOException) { refused = true; }
             await restarted.SaveHistoryAsync();
             check("an excluded interrupted receipt cannot be read resent or rearchived after restart", refused && restarted.Pending != null &&
                 restarted.History.Single().ArchiveExcluded && !restarted.History.Single().Complete && browser.Sends == sends && browser.UserCalls == reads && await restarted.SavedHistorySizeAsync() == 0);
         }
         using (var activeUser = new UserConversation(browser, Path.Combine(directory, "completed-after-clear", "user.json"))) {
             browser.Pause = true; browser.Release = new();
-            var sending = activeUser.SendAsync(Chat, "Active at clear", CancellationToken.None);
+            var sending = activeUser.SendAsync(Chat, "Active at clear", CancellationToken.None, new(Game: "fixture-game"));
             activeUser.Draft = "Independent next draft";
             await activeUser.ClearSavedHistoryAsync();
             browser.Release.TrySetResult(true); await sending;

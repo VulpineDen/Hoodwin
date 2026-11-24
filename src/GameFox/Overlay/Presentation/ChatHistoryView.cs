@@ -377,6 +377,8 @@ internal sealed class TurnView : StackPanel, IDisposable
     CancellationTokenSource? loading;
     bool disposed;
     bool restoreAfterHide;
+    string? displayedUserText;
+    bool displayedHidePrefix;
     bool loadFailed;
     bool holdTextPresentation;
     internal bool HoldTextPresentation {
@@ -470,7 +472,16 @@ internal sealed class TurnView : StackPanel, IDisposable
         MinHeight = _measurement.Height;
         question.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
         answer.SetExperimentalRender(controller.Settings.ExperimentalTextRender);
-        question.UpdateText(turn.Text); label.Text = turn.AgentName ?? controller.AgentName;
+        // A streaming answer refreshes every realized row. Reformat only a changed question.
+        bool hidePrefix = controller.Settings.HideGamePrefix;
+        if (!ReferenceEquals(displayedUserText, turn.Text) || displayedHidePrefix != hidePrefix) {
+            var displayText = turn.DisplayText(hidePrefix);
+            question.Visibility = displayText.Length == 0 && turn.ImageName != null ? Visibility.Collapsed : Visibility.Visible;
+            question.UpdateText(displayText);
+            displayedUserText = turn.Text;
+            displayedHidePrefix = hidePrefix;
+        }
+        label.Text = turn.AgentName ?? controller.AgentName;
         answer.UpdateText(turn.Response.Length == 0 ? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)) : turn.Response, turn.ResponseMarkdown && turn.Response.Length > 0);
         // Completed local pages have no streaming debounce to preserve. Establish
         // their rich height in the realization pass, before WPF anchors this row.
@@ -496,6 +507,7 @@ internal sealed class TurnView : StackPanel, IDisposable
         MinHeight = _measurement.Height;
         loading?.Cancel(); loading = null;
         Children.Clear(); question.ReleaseText(); answer.ReleaseText();
+        displayedUserText = null;
         sent.Present([]); received.Present([]);
         pin?.Dispose(); pin = null;
     }

@@ -1,10 +1,24 @@
 internal sealed record HistoryOrigin(string? Provider = null, string? User = null, string? Game = null);
 
-internal sealed class ChatTurn(string id, string chat, string text)
+internal static class GameMessagePrefix
+{
+    public static string ForProcess(string? processName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(processName);
+        return $"[GameFox | game={processName}]";
+    }
+
+    public static string Combine(string? prefix, string text) =>
+        prefix == null ? text : text.Length == 0 ? prefix : prefix + " " + text;
+}
+
+internal sealed class ChatTurn(string id, string chat, string text, string? generatedPrefix = null)
 {
     public string Id { get; } = id;
     public string Chat { get; private set; } = chat;
     public string Text { get; private set; } = text;
+    public string? GeneratedPrefix { get; private set; } = generatedPrefix;
+    public string DisplayText(bool hidePrefix) => hidePrefix ? Text : GameMessagePrefix.Combine(GeneratedPrefix, Text);
     public string Response { get; set; } = "";
     public bool ResponseMarkdown { get; set; }
     public ResponseImage[] ResponseImages { get; set; } = [];
@@ -42,6 +56,7 @@ internal sealed class ChatTurn(string id, string chat, string text)
     {
         RestoreText(saved.Text, saved.Response);
         if (_archiveMetadataLoaded) return;
+        GeneratedPrefix = saved.GeneratedPrefix;
         Origin = saved.Origin; ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
         ImageName = saved.ImageName; SentImage = saved.SentImage; ResponseImages = saved.ResponseImages;
         _archiveMetadataLoaded = true;

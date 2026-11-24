@@ -261,6 +261,10 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (Settings.ChatAutoScrollEnabled == enabled) return;
         ApplySettings(Settings with { ChatAutoScrollEnabled = enabled });
     }
+    public void SetHideGamePrefix(bool enabled)
+    {
+        if (Settings.HideGamePrefix != enabled) ApplySettings(Settings with { HideGamePrefix = enabled });
+    }
     public bool SetExperimentalTextRender(bool enabled)
     {
         if (!CanChangeTextRender) return false;
@@ -420,12 +424,12 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             ? SubmitAsync(comment, image, accepted)
             : Task.CompletedTask;
 
-    HistoryOrigin CurrentHistoryOrigin => new("ChatGPT Web", Game: games?.Current?.Name);
     Task SubmitAsync(string text, ImageSelection? image, Action? accepted = null)
     {
         if (!CanSend || conversation == null) return Task.CompletedTask;
-        if (!CanQueueMessage) return SendOrdinaryAsync(text, image, accepted: accepted);
-        conversation.WaitForHandshake(HistoryChat!, _attachmentId!, text, image, accepted, CurrentHistoryOrigin);
+        var origin = new HistoryOrigin("ChatGPT Web", Game: games!.Current!.Name);
+        if (!CanQueueMessage) return SendOrdinaryAsync(text, image, origin, accepted: accepted);
+        conversation.WaitForHandshake(HistoryChat!, _attachmentId!, text, image, accepted, origin);
         Changed?.Invoke();
         return Task.CompletedTask;
     }
@@ -445,14 +449,14 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         finally { FinishOperation(); }
     }
 
-    async Task SendOrdinaryAsync(string text, ImageSelection? image, ChatTurn? preparedTurn = null, Action? accepted = null)
+    async Task SendOrdinaryAsync(string text, ImageSelection? image, HistoryOrigin? origin, ChatTurn? preparedTurn = null, Action? accepted = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int OrdinaryExchangeTimeoutMinutes = 8;
         pending.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes)); _operation = pending; Changed?.Invoke();
         try
         {
-            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, image, preparedTurn, AgentName, accepted, CurrentHistoryOrigin);
+            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, origin, image, preparedTurn, AgentName, accepted);
             Set(ConnectionState.Ready, "Response complete.");
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Recovery?.NeedsRecovery == true) { }

@@ -340,7 +340,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         if (request.BaselineIds == null) return; // Preparation cannot start before the baseline checkpoint.
         while (true) {
             token.ThrowIfCancellationRequested();
-            var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.Text,
+            var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.SubmittedText,
                 conversationId = request.ConversationId, imageName = request.ImageName, baselineIds = request.BaselineIds });
             var json = await ExecuteAsync(BrowserScripts.Service + "(" + payload + ")", token);
             var result = JsonSerializer.Deserialize<JsonElement>(json);

@@ -39,7 +39,7 @@ internal sealed partial class SetupController
         _drainingQueued = true;
         conversation.BindWaiting(Settings.ConversationId!, AgentName);
         conversation.RefreshPresentation();
-        try { await SendOrdinaryAsync(queued.Turn.Text, queued.Image, queued.Turn); }
+        try { await SendOrdinaryAsync(queued.Turn.Text, queued.Image, queued.Turn.Origin, queued.Turn); }
         finally
         {
             // A persisted ordinary receipt now owns recovery. A pre-journal failure

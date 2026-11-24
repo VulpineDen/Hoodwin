@@ -51,7 +51,7 @@ internal static class RecoveryChecks
 
         // Crash after the uncertain-send checkpoint but before receiving the message ID.
         fake.InterruptUser = true;
-        var send = conversation.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
+        var send = conversation.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => conversation.Pending?.MayHaveSent == true);
         var identity = conversation.Pending!.Id;
         fake.Fail();
@@ -86,7 +86,7 @@ internal static class RecoveryChecks
         await controller.RefreshAsync();
 
         fake.InterruptUser = true; fake.BeforeSend = true;
-        var unsent = conversation.SendAsync(Chat, "Preserve unsent", CancellationToken.None);
+        var unsent = conversation.SendAsync(Chat, "Preserve unsent", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => conversation.Pending != null);
         fake.Fail();
         try { await unsent; } catch (BrowserFailureException) { }
@@ -99,7 +99,7 @@ internal static class RecoveryChecks
 
         fake.InterruptUser = true;
         var image = new ImageSelection([1, 2, 3], "fixture.png", "image/png", "fixture");
-        var upload = conversation.SendAsync(Chat, "Preserve screenshot", CancellationToken.None, image);
+        var upload = conversation.SendAsync(Chat, "Preserve screenshot", CancellationToken.None, new(Game: "fixture-game"), image);
         await Until(() => conversation.Pending?.ImageName != null);
         fake.Fail();
         try { await upload; } catch (BrowserFailureException) { }
@@ -181,7 +181,7 @@ internal static class RecoveryChecks
 
         hold = true;
         await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.hold=true");
-        var receive = user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
+        var receive = user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => user.Pending?.MessageId != null && user.History.Last().Response.Length > 0);
         var request = user.Pending!;
         await Crash();
@@ -199,7 +199,7 @@ internal static class RecoveryChecks
         catch (IOException ex) { oldRefused = ex.Message.Contains("inactive_operation"); }
         check("the old native receipt cannot reopen its answer", oldRefused && sends == 1 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
-        await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
+        await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         check("subsequent explicitly sent repeated text is a fresh operation without old text reads", user.History.Count == 1 && user.History.Single().Complete && sends == 2 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
 

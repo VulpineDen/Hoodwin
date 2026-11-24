@@ -24,7 +24,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     internal sealed record Index(int Version, List<IndexEntry> Turns);
     internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height);
     internal sealed record Turn(int Version, string Id, string Chat, string Question, string Answer,
-        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin);
+        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin, string? GeneratedPrefix = null);
     static string Key(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
     static bool ValidKey(string key) => key != null && key.Length == SHA256.HashSizeInBytes * 2 && key.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static void CommitMove(Action move)
@@ -107,7 +107,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
             var received = new List<Media>();
             foreach (var image in turn.ResponseImages) received.Add(await Export(image));
-            var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown, turn.Origin);
+            var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown, turn.Origin, turn.GeneratedPrefix);
             long size = Cost(saved);
             await Task.Run(() => {
                 WriteJson(Path.Combine(staging, "turn.json"), saved);
@@ -138,7 +138,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         });
     }
     static long Cost(Turn turn) => HistoryLimits.TurnBytes(
-        turn.Question.Length, turn.Answer.Length, turn.Received.Length + (turn.Sent == null ? 0 : 1));
+        turn.Question.Length + (turn.GeneratedPrefix?.Length ?? 0), turn.Answer.Length, turn.Received.Length + (turn.Sent == null ? 0 : 1));
     public Task<List<ChatTurn>> RestoreAsync(int maximumTurns, int? preload = null) => Task.Run(() => {
         var entries = ReadIndex().Turns.TakeLast(maximumTurns).ToArray();
         var result = new List<ChatTurn>(entries.Length);
@@ -173,7 +173,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length };
             image.SetDimensions(media.Width, media.Height); return image;
         }
-        return new ChatTurn(saved.Id, saved.Chat, saved.Question) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Submitted = true,
+        return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Submitted = true,
             GenerationComplete = true, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
             SentImage = saved.Sent == null ? null : Import(saved.Sent), ResponseImages = saved.Received.Select(Import).ToArray() };
     }

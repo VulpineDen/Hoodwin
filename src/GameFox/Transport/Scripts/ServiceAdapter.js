@@ -113,7 +113,13 @@
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,text);
         editor.dispatchEvent(new Event('input',{bubbles:true}));
       } else {
-        editor.replaceChildren(Object.assign(document.createElement('p'),{textContent:text}));
+        const paragraph = document.createElement('p');
+        // Preserve literal spacing and DOM line breaks through the page's Send handler.
+        if (ordinary) {
+          paragraph.style.whiteSpace = 'pre-wrap';
+          paragraph.innerText = text;
+        } else paragraph.textContent = text;
+        editor.replaceChildren(paragraph);
         editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
       }
     };
