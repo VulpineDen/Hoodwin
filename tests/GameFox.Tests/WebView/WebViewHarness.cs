@@ -442,6 +442,9 @@ internal sealed class WebViewHarness : Form
             case "webview-transcript":
                 await HiddenTranscriptChecks.RunAsync(root, HiddenTranscriptCheck);
                 return;
+            case "webview-new-chat":
+                await NewChatChecks.RunAsync(root, results.Check);
+                return;
             case "webview-host":
                 await HiddenBrowserCheck();
                 return;

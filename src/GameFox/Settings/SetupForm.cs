@@ -35,7 +35,7 @@ internal class SetupForm : Form
         layout.Controls.Add(status, 0, 2);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
         signIn = Add(actions, "Sign in", (_, _) => controller.SignIn());
-        refresh = Add(actions, "Reconnect", async (_, _) => await controller.ReconnectAsync());
+        refresh = Add(actions, "Connect", async (_, _) => await controller.ReconnectAsync());
         cancel = Add(actions, "Cancel check", (_, _) => controller.Cancel());
         layout.Controls.Add(actions, 0, 3);
         layout.Controls.Add(new Label { Text = "Recent chats loaded by ChatGPT (paste a URL below if yours is not listed):", Dock = DockStyle.Fill }, 0, 4);

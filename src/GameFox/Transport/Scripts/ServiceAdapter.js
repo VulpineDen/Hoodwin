@@ -4,6 +4,7 @@
   if (location.origin !== 'https://chatgpt.com' || window.top !== window) return {state:'error', reason:'wrong_origin'};
   if (p.action === 'release') {
     if (p.operationId && window.__gameFoxActiveExchange?.token === p.operationId) {
+      window.__gameFoxActiveExchange.routeWatch?.abort();
       delete window.__gameFoxActiveExchange;
       releaseResponseMedia();
     }
@@ -11,12 +12,16 @@
   }
   const normalize = s => (s || '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
   const path = location.pathname.replace(/\/$/, '');
-  const route = /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(path)?.[1]?.toLowerCase();
-  if (p.conversationId ? route !== p.conversationId : (path !== '' && !route)) return {state:'error', reason:'wrong_chat'};
+  const currentChat = () => /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(location.pathname)?.[1]?.toLowerCase();
+  const route = currentChat();
+  const introduction = p.kind === 'introduction';
+  const creatingChat = !p.conversationId && (introduction || p.kind === 'connection');
+  const inspectingNewChat = creatingChat && p.action === 'inspect' && p.mayHaveSent;
+  if (p.conversationId ? route !== p.conversationId : (path !== '' && !route && !inspectingNewChat))
+    return {state:'error', reason:'wrong_chat'};
   if (Number.isFinite(p.deadlineUnixMs) && Date.now() >= p.deadlineUnixMs)
     return {state:'error', reason:'handshake_deadline_expired'};
   const visible = e => e && e.getClientRects().length > 0;
-  const stop = [...document.querySelectorAll('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="Остановить генерацию"]')].some(visible);
   const roles = role => [...document.querySelectorAll(`[data-message-author-role="${role}"], [data-chatgpt-search-unit-key$=":${role}"]`)];
   const key = e => e.getAttribute('data-chatgpt-search-message-ids') || e.getAttribute('data-message-id');
   const maxMessageDomNodes = 50_000;
@@ -33,12 +38,14 @@
       if (p.action !== 'inspect' || p.mayHaveSent || p.messageId)
         return {state:'error', reason:'inactive_operation'};
       const baseline = roles('user').map(key).filter(Boolean);
+      if (introduction && (path || baseline.length)) return {state:'error', reason:'wrong_chat'};
       // An existing chat with no mounted boundary cannot distinguish a new turn
       // from virtualized old history. Wait only for ID metadata, never read text
       // or scroll the transcript to manufacture a match.
       if (route && !baseline.length) return {
         state:p.kind === 'connection' || p.kind === 'game' ? 'not_ready' : 'error', reason:'history_boundary_missing'
       };
+      operation?.routeWatch?.abort();
       releaseResponseMedia();
       operation = window.__gameFoxActiveExchange = {
         token:p.operationId, requestId:p.id, kind:p.kind, text:p.text, imageName:p.imageName ?? null,
@@ -47,13 +54,21 @@
       };
       return {state:'baseline', ids:[...operation.baseline]};
     }
+    if (operation.leftNewChat) return {state:'error', reason:'wrong_chat'};
     if (operation.requestId !== p.id || operation.kind !== p.kind || operation.text !== p.text ||
         operation.imageName !== (p.imageName ?? null) || (operation.conversationId && operation.conversationId !== route))
       return {state:'error', reason:'operation_mismatch'};
     if (p.messageId && p.messageId !== operation.messageId)
       return {state:'error', reason:'unowned_message'};
+    if (inspectingNewChat) {
+      if (!operation.sent) return {state:'error', reason:'inactive_operation'};
+      // Chat creation may pass through a temporary URL after Send. Wait without
+      // reading its DOM. Only a permanent route can supply a receipt.
+      if (!route) return {state:'waiting'};
+    }
     if (p.action === 'send' && operation.sent) return {state:'error', reason:'send_already_dispatched'};
   }
+  const stop = [...document.querySelectorAll('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="Остановить генерацию"]')].some(visible);
   let fresh = [];
   if (p.action !== 'discard' && operation.sent && !operation.messageId) {
     const users = roles('user');
@@ -73,7 +88,7 @@
   const matches = p.action === 'discard' || !operation.sent ? [] : operation.messageId
     ? roles('user').filter(e => key(e) === operation.messageId)
     : fresh.filter(e => image ? !!e.querySelector('img[src]') && messageText(e) === normalize(p.text)
-      : ordinary ? normalize(plainText(e)) === normalize(p.text) : normalize(plainText(e)).includes(normalize(p.text)));
+      : ordinary || introduction ? normalize(plainText(e)) === normalize(p.text) : normalize(plainText(e)).includes(normalize(p.text)));
   // Nested role wrappers can describe one message; distinct IDs/turns are ambiguous.
   const own = matches.find(e => key(e));
   if (own) {
@@ -81,9 +96,8 @@
     operation.messageId = key(own);
     if (window.__gameFoxUpload?.id === operation.requestId) delete window.__gameFoxUpload;
     if (route) operation.conversationId = route;
-    // Session end is a one-way notice. Its anchored user turn is sufficient;
-    // never wait for an assistant reply or interact with its response controls.
-    if (p.kind === 'game_end' && route) return {state:'submitted', conversationId:route, messageId:key(own)};
+    // One-way service messages require only the anchored outgoing turn.
+    if ((introduction || p.kind === 'game_end') && route) return {state:'submitted', conversationId:route, messageId:key(own)};
     return observeResponse(own);
   }
   if (p.action === 'inspect') return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
@@ -92,12 +106,14 @@
 
   function updateComposer() {
     if (!p.conversationId && path !== '') return {state:'error', reason:'new_chat_route_changed'};
-    if (stop) return {state:'error', reason:'generation_in_progress'};
+    if (p.introductionMessageId && roles('user').map(key).filter(Boolean).at(-1) !== p.introductionMessageId)
+      return {state:'error', reason:'history_boundary_unavailable'};
+    if (stop) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'generation_in_progress'};
     const editor = [...document.querySelectorAll('form[data-composer-placement="home"] [role="textbox"][contenteditable="true"], form[data-composer-placement="thread"] [role="textbox"][contenteditable="true"], #prompt-textarea')]
       .find(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
-    if (!editor) return {state:'error', reason:'composer_missing'};
+    if (!editor) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_missing'};
     const form = editor.closest('form');
-    if (!form) return {state:'error', reason:'composer_form_missing'};
+    if (!form) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_form_missing'};
     const removeButtons = () => [...form.querySelectorAll('button')].filter(e => /^(Remove|Удалить).*(file|attachment|image|файл|вложение|изображение)/i.test(e.getAttribute('aria-label') || ''));
     const attached = () => [...form.querySelectorAll('input[type=file]')].some(e => e.files?.length) ||
         !!form.querySelector('img, [role="progressbar"], [aria-busy="true"]') || removeButtons().length > 0;
@@ -107,7 +123,12 @@
     if (attached() && !owned)
       return {state:'error', reason:'existing_attachment'};
     const draft = editor.innerText || editor.value || '';
-    if (draft.trim() && normalize(draft) !== normalize(p.text)) return {state:'error', reason:'existing_draft'};
+    const snapshot = window.__gameFoxHomeDraft;
+    const replaceDraft = p.action === 'prepare' && introduction && !path && !p.conversationId &&
+      p.replaceDraftKey && snapshot?.key === p.replaceDraftKey && snapshot.editor === editor && snapshot.text === draft;
+    if (replaceDraft && [...document.querySelectorAll('input[type=file]')].some(e => e.files?.length))
+      return {state:'error', reason:'existing_attachment'};
+    if (!replaceDraft && draft.trim() && normalize(draft) !== normalize(p.text)) return {state:'error', reason:'existing_draft'};
     const setText = text => {
       if (editor instanceof HTMLTextAreaElement) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,text);
@@ -115,7 +136,7 @@
       } else {
         const paragraph = document.createElement('p');
         // Preserve literal spacing and DOM line breaks through the page's Send handler.
-        if (ordinary) {
+        if (ordinary || introduction) {
           paragraph.style.whiteSpace = 'pre-wrap';
           paragraph.innerText = text;
         } else paragraph.textContent = text;
@@ -155,7 +176,10 @@
         upload = window.__gameFoxUpload = {id:p.id, form, editor, ready:0};
         input.dispatchEvent(new Event('change',{bubbles:true}));
       }
-      if (!draft.trim()) setText(p.text);
+      if (!draft.trim() || replaceDraft) {
+        setText(p.text);
+        delete window.__gameFoxHomeDraft;
+      }
     } else if (p.action !== 'send') return {state:'error', reason:'invalid_action'};
     const send = [...form.querySelectorAll('[data-testid="send-button"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Отправить сообщение"], button[aria-label="Отправить"]')].find(visible);
     const sendReady = send && !send.disabled && send.getAttribute('aria-disabled') !== 'true';
@@ -176,11 +200,26 @@
     // Exclude IDs that appeared during preparation before our own click. This is
     // metadata only; their text and answers are never inspected by this operation.
     const beforeSend = roles('user').map(key).filter(Boolean);
+    if (introduction && beforeSend.length) return {state:'error', reason:'unexpected_new_message'};
     if (route && !beforeSend.length) return {state:'error', reason:'history_boundary_unavailable'};
     beforeSend.forEach(id => operation.baseline.add(id));
     operation.boundaryId = beforeSend.at(-1) ?? operation.boundaryId;
     if (Number.isFinite(p.deadlineUnixMs) && Date.now() >= p.deadlineUnixMs)
       return {state:'error', reason:'handshake_deadline_expired'};
+    if (creatingChat) {
+      // A same-document navigation may change chats twice between host polls.
+      // Bind the first permanent route at navigation time, before reading any turn.
+      // The introduction is identical in every new GameFox chat. Reject a switch
+      // to a chat that was already listed before the click, even if its text matches.
+      const listedPaths = new Set([...document.querySelectorAll('nav a[href], aside a[href], [data-testid="sidebar"] a[href]')]
+        .filter(link => link.origin === location.origin).map(link => link.pathname.replace(/\/$/, '').toLowerCase()));
+      operation.routeWatch = new AbortController();
+      window.navigation.addEventListener('currententrychange', () => {
+        const chat = currentChat();
+        if ((chat && listedPaths.has('/c/' + chat)) || (operation.conversationId && operation.conversationId !== chat)) operation.leftNewChat = true;
+        else if (chat) operation.conversationId = chat;
+      }, {signal:operation.routeWatch.signal});
+    }
     operation.sent = true;
     send.click();
     return {state:'clicked'};

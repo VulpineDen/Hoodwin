@@ -147,7 +147,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         if (_shuttingDown || version != _generation || NeedsRecovery) return;
         _browserErrorCode = errorCode;
         NeedsRecovery = true;
-        _navigationError = "The ChatGPT browser stopped responding. Reconnect before attaching again.";
+        _navigationError = "The ChatGPT browser stopped responding. Use Connect before attaching again.";
         _browserLifetime.Cancel();
         Failed?.Invoke();
     }
@@ -321,7 +321,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
     {
-        if (deadline == null && request.Kind is ("connection" or "game"))
+        if (deadline == null && request.Kind is ("connection" or "game" or "introduction"))
         {
             return HandshakeDeadline.RunAsync(active => new BrowserExchange(this, request, checkpoint,
                 active.Token, active, serviceProgress: progress).RunAsync(), token);

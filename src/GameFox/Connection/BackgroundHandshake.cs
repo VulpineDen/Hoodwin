@@ -11,7 +11,7 @@ internal sealed partial class SetupController
     public bool HasQueuedMessage => conversation?.Waiting != null;
     public bool CanQueueMessage => manageLifecycle && GameReady && (_gameSetup != null || _connecting) &&
         _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.HistoryBusy != true;
-    bool HandshakeReady => _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
+    bool HandshakeReady => _connectionActive && _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
     public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? "Waiting for " + (turn.AgentName ?? AgentName) + "…";
 
     async Task DrainQueuedAsync()
@@ -30,7 +30,7 @@ internal sealed partial class SetupController
         {
             if (State is ConnectionState.ServiceError or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.SignInRequired or ConnectionState.SessionUnknown)
             {
-                conversation.SetWaitingError("Not sent. Connection setup failed. Reconnect before attaching again; your next draft is kept.");
+                conversation.SetWaitingError("Not sent. Connection setup failed. Use Connect before attaching again; your next draft is kept.");
                 conversation.RefreshPresentation();
                 Changed?.Invoke();
             }

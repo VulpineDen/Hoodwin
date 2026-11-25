@@ -27,9 +27,20 @@
   }
   const unavailable = hasVisible('[data-testid="conversation-not-found"], [data-testid="error-page"]') ||
     [...document.querySelectorAll('[role="alert"]')].some(e => visible(e) && /unable to load conversation|conversation not found|не удалось загрузить беседу/i.test(e.innerText));
-  const draft = !!(editor?.innerText || editor?.value || '').trim() ||
-    [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||
+  const text = editor?.innerText || editor?.value || '';
+  const attachment = [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||
     !!editor?.closest('form')?.querySelector('img');
+  const draft = !!text.trim() || attachment;
+  const id = !attachment && location.pathname === '/' && /^\[GameFox service ([a-f0-9]{32})\]/.exec(text.trim())?.[1];
+  let serviceDraft;
+  const possibleIntroduction = !attachment && location.pathname === '/' && text.trimStart().startsWith('This chat is dedicated to GameFox.');
+  if (id || possibleIntroduction) {
+    let snapshot = window.__gameFoxHomeDraft;
+    if (!snapshot || snapshot.editor !== editor || snapshot.text !== text) {
+      snapshot = window.__gameFoxHomeDraft = { key:crypto.randomUUID(), editor, text };
+    }
+    serviceDraft = { id:id || null, key:snapshot.key, text };
+  } else delete window.__gameFoxHomeDraft;
   return { state: verification ? 'verification' : login ? 'signIn' : unavailable ? 'unavailable' : account && composer ? 'signedIn' : 'loading',
-    chats, path: location.pathname, draft };
+    chats, path: location.pathname, draft, serviceDraft, pageTitle:document.title.trim().slice(0, maxChatTitleChars) };
 })();

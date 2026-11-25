@@ -15,7 +15,7 @@ $catalog = @(
     'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
     'attachment', 'region', 'capture', 'notification', 'setup', 'webview-recovery',
-    'webview-transcript', 'webview-host', 'webview-idle', 'webview-comparison',
+    'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
     'webview-exchange', 'webview-dom', 'runtime-assets'
 )
 $selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -eq $Group })

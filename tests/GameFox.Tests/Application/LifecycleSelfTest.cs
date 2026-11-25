@@ -84,8 +84,8 @@ internal static class LifecycleSelfTest
             await f.Controller.SendTextAsync("Keep through handshake failure");
             var turn = f.Conversation.History.Single(); f.Conversation.Draft = "New draft survives reconnect";
             f.Browser.HandshakeGate.SetResult(true); await Task.WhenAll(attach, connecting);
-            Check("handshake failure leaves a visible unsent row without ordinary Send", f.Controller.HasQueuedMessage && f.Controller.State == ConnectionState.ServiceError && turn.SubmissionError?.StartsWith("Not sent.") == true && f.Gameplay.User.Sends == 0);
-            await f.Controller.RefreshAsync();
+            Check("handshake failure leaves a visible unsent row and enables only Connect", f.Controller.HasQueuedMessage && f.Controller.State == ConnectionState.ServiceError && turn.SubmissionError?.StartsWith("Not sent.") == true && f.Gameplay.User.Sends == 0 && f.Controller.CanConnect && !f.Controller.CanDisconnect);
+            await f.Controller.ConnectAsync();
             Check("explicit reconnect retires the failed handshake and queued send without reading or resending", f.Controller.State == ConnectionState.Idle && f.Controller.Games?.Current == null && !f.Controller.HasQueuedMessage && f.Services.Pending == null && f.Browser.Requests.Count == 2 && f.Browser.RecoveredIds.Count == 0 && f.Gameplay.User.Sends == 0 && !turn.Complete && f.Conversation.Draft == "New draft survives reconnect");
             await f.Controller.AttachAsync(f.Processes.Process);
             Check("attachment reuses the fresh reconnect handshake", f.Controller.CanSend && f.Browser.Requests.Count == 2 && f.Browser.RecoveredIds.Count == 0 && f.Gameplay.User.Sends == 0 && f.Conversation.Draft == "New draft survives reconnect");
@@ -156,7 +156,8 @@ internal static class LifecycleSelfTest
             await f.Controller.OpenChatPickerAsync();
             Check("picker retains manual sign-in access", f.Controller.CanSignIn);
             f.Browser.State = "signedIn"; await f.Controller.OpenChatPickerAsync(); await f.Controller.NewChatAsync();
-            Check("manual setup completes with one new-chat connection handshake", f.Store.Load().ConversationId == Chat && f.Browser.Requests.Single().Kind == "connection");
+            Check("manual setup introduces the new chat before one connection handshake", f.Store.Load().ConversationId == Chat &&
+                f.Browser.Requests.Select(r => r.Kind).SequenceEqual(["introduction", "connection"]));
         }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync(); await f.Controller.AttachAsync(f.Processes.Process);
@@ -172,7 +173,7 @@ internal static class LifecycleSelfTest
             await f.Controller.StartAsync(); await f.Controller.AttachAsync(f.Processes.Process);
             f.Gameplay.User.Uncertain = true; await f.Controller.SendTextAsync("Uncertain local receipt");
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => !f.Controller.Busy);
-            Check("failed ordinary request is not automatically resent on exit", f.Conversation.Pending != null && f.Browser.Requests.Count == 1 && f.Browser.Releases == 1);
+            Check("failed ordinary request enables Connect and is not automatically resent on exit", f.Conversation.Pending != null && f.Browser.Requests.Count == 1 && f.Browser.Releases == 1 && f.Controller.CanConnect && !f.Controller.CanDisconnect);
             f.Browser.State = "signIn"; await f.Controller.RefreshAsync();
             Check("signed-out reconnect retires pending receipts locally and unlocks chat selection", f.Controller.State == ConnectionState.SignInRequired && f.Controller.CanSignIn && f.Conversation.Pending == null && !f.Services.HasEndings && f.Controller.CanOpenChatPicker && f.Gameplay.UserCalls == 1 && f.Gameplay.User.Sends == 1 && f.Browser.Requests.Count == 1);
             f.Browser.State = "signedIn";
@@ -186,11 +187,28 @@ internal static class LifecycleSelfTest
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => !f.Controller.Busy);
             Check("known-unsent attachment remains explicitly discardable without idle chat", f.Controller.CanDiscardIdleImage && !f.Controller.CanSend && f.Gameplay.User.Sends == 0);
             await f.Controller.DiscardIdleImageAsync();
-            Check("explicit discard clears owned draft and completes ending", f.Controller.State == ConnectionState.Idle && f.Gameplay.User.Discards == 1 && f.Conversation.Pending == null && f.Gameplay.User.Sends == 0);
+            Check("explicit discard clears owned draft and leaves the connection available to retry", f.Controller.State == ConnectionState.Disconnected && f.Controller.CanConnect && f.Gameplay.User.Discards == 1 && f.Conversation.Pending == null && f.Gameplay.User.Sends == 0);
         }
         using (var f = new Fixture(directory)) {
             f.Browser.Unavailable = true; await f.Controller.StartAsync();
             Check("unavailable saved chat is reported without handshake", f.Controller.State == ConnectionState.Unavailable && f.Browser.Requests.Count == 0 && f.Browser.Releases == 1);
+        }
+        using (var f = new Fixture(directory)) {
+            f.Browser.MissingBeforeSend = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startup = f.Controller.StartAsync();
+            await Wait(() => f.Services.Pending != null);
+            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            await Wait(() => f.Controller.CanSend);
+            await f.Controller.SendTextAsync("Only for the unavailable chat");
+            f.Browser.MissingBeforeSend.SetResult(true);
+            await Task.WhenAll(startup, attach);
+            await f.Controller.OpenChatPickerAsync();
+            Check("an unsent queued question allows selection after the saved chat disappears",
+                f.Controller.ChatPickerOpen && f.Controller.CanSelectChat && f.Controller.HasQueuedMessage);
+            await f.Controller.SelectAsync(Other);
+            Check("switching from a missing chat preserves attachment and never transfers its queued send",
+                f.Controller.Games?.Current != null && f.Store.Load().ConversationId == Other &&
+                f.Controller.CanSend && !f.Controller.HasQueuedMessage && f.Gameplay.UserCalls == 0);
         }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync(); await f.Controller.AttachAsync(f.Processes.Process);
@@ -256,12 +274,88 @@ internal static class LifecycleSelfTest
         }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync();
-            await f.Controller.ConnectAsync();
-            Check("explicit Connect checks a previously verified chat again", f.Browser.Requests.Count == 2 && f.Controller.HandshakeStatus == "Verified · Fixture");
             using var settings = new SettingsPreview(f.Controller);
+            settings.Show();
+            var actions = Descendants(settings).OfType<Button>().ToArray();
+            var connect = actions.Single(b => b.Text == "Connect");
+            var disconnect = actions.Single(b => b.Text == "Disconnect");
+            Check("verified chat offers only Disconnect", !connect.Enabled && disconnect.Enabled);
+            await f.Controller.ConnectAsync();
+            await f.Controller.AttachAsync(f.Processes.Process);
+            disconnect.PerformClick();
+            await Wait(() => connect.Enabled);
+            await f.Controller.MonitorAsync();
+            await f.Controller.SetHandshakeTimeoutSeconds(37);
+            Check("Disconnect closes gameplay and keeps the selected chat without reopening it", !disconnect.Enabled &&
+                f.Controller.State == ConnectionState.Disconnected && !f.Controller.CanAttach && f.Controller.Games?.Current == null &&
+                f.Gameplay.Releases == 1 && f.Store.Load().ConversationId == Chat && f.Browser.Requests.Count == 1);
+            await f.Controller.OpenChatPickerAsync();
+            await f.Controller.CloseChatPickerAsync();
+            Check("cancelling chat selection keeps a disconnected chat offline", connect.Enabled && !disconnect.Enabled &&
+                f.Controller.State == ConnectionState.Disconnected && f.Browser.Requests.Count == 1);
+            connect.PerformClick();
+            await Wait(() => f.Controller.State == ConnectionState.Idle);
+            Check("Connect verifies the saved chat exactly once and restores Disconnect", !connect.Enabled && disconnect.Enabled && f.Browser.Requests.Count == 2);
             Check("main settings exposes handshake state as read-only text", Descendants(settings).OfType<Label>().Single(l => l.AccessibleName == "Handshake status").Text.Contains("Verified · Fixture"));
         }
+        using (var f = new Fixture(directory)) {
+            f.Browser.DelayedReceipt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startup = f.Controller.StartAsync();
+            await Wait(() => f.Browser.Requests.Count == 1);
+            var attach = f.Controller.AttachAsync(f.Processes.Process);
+            await Wait(() => f.Controller.CanSend);
+            await f.Controller.SendTextAsync("Keep this queued message local");
+            Check("pending handshake offers only Disconnect", !f.Controller.CanConnect && f.Controller.CanDisconnect);
+            var stop = f.Controller.DisconnectAsync();
+            f.Browser.DelayedReceipt.SetResult(true);
+            await Task.WhenAll(startup, attach, stop);
+            await f.Controller.MonitorAsync();
+            Check("late handshake cannot reconnect or submit after Disconnect", f.Controller.CanConnect && !f.Controller.CanDisconnect &&
+                !f.Controller.HasQueuedMessage && !f.Controller.CanAttach && f.Controller.State == ConnectionState.Disconnected &&
+                f.Browser.Requests.Count == 1 && f.Gameplay.UserCalls == 0 && f.Services.Pending == null && f.Controller.Games?.Current == null);
+        }
+        using (var f = new Fixture(directory)) {
+            await f.Controller.StartAsync();
+            await f.Controller.AttachAsync(f.Processes.Process);
+            await f.Controller.OpenChatPickerAsync();
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.Gameplay.OnRelease = () => release.Task;
+            var switching = f.Controller.SelectAsync(Other);
+            await Wait(() => f.Gameplay.Releases == 1);
+            var stop = f.Controller.DisconnectAsync();
+            release.SetResult();
+            await Task.WhenAll(switching, stop);
+            Check("Disconnect during chat-switch cleanup suppresses the automatic handshake",
+                f.Controller.State == ConnectionState.Disconnected && f.Controller.Games?.Current == null &&
+                f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 1 && f.Controller.CanConnect);
+            await f.Controller.OpenChatPickerAsync();
+            await f.Controller.SelectAsync(Chat);
+            Check("confirming a chat from disconnected starts one connection", f.Controller.CanDisconnect &&
+                f.Store.Load().ConversationId == Chat && f.Browser.Requests.Count == 2);
+            f.Gameplay.Unavailable = true;
+            await f.Controller.AttachAsync(f.Processes.Process);
+            Check("gameplay navigation failure enables only a cold Connect", f.Controller.State == ConnectionState.Error &&
+                f.Controller.CanConnect && !f.Controller.CanDisconnect && !f.Controller.CanSend && !f.Controller.CanAttach);
+            await f.Controller.ConnectAsync();
+            Check("manual Connect after a gameplay failure detaches and verifies the selected chat",
+                f.Controller.Games?.Current == null && f.Controller.CanDisconnect && f.Browser.Requests.Count == 3);
+        }
         await CheckExitOrderingAsync(directory, Check);
+        await CheckPickerConfirmationAsync(directory, "Save selected chat", Check);
+        await CheckPickerConfirmationAsync(directory, "Use new chat", Check);
+        using (var f = new Fixture(directory)) {
+            f.Browser.SavedTitle = "New chat";
+            f.Store.Save(new() { ConversationId = Chat, ConversationTitle = "New chat", ConversationTitlePending = true });
+            await f.Controller.StartAsync();
+            await f.Controller.OpenChatPickerAsync();
+            await f.Controller.CloseChatPickerAsync();
+            await f.Controller.MonitorAsync();
+            f.Browser.SavedTitle = "GameFox Chat";
+            await f.Controller.MonitorAsync();
+            Check("cancelling the picker during title tracking preserves the connection and observes the assigned title",
+                f.Controller.CanDisconnect && f.Controller.State == ConnectionState.Idle &&
+                f.Store.Load().ConversationTitle == "GameFox Chat" && f.Browser.Requests.Count == 1);
+        }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync();
             using var settings = new SettingsPreview(f.Controller); settings.Show(); await Task.Delay(30);
@@ -280,6 +374,44 @@ internal static class LifecycleSelfTest
         } catch (Exception ex) when (lastIoFailure != null) { throw new IOException(lastIoFailure, ex); }
         finally { AppDomain.CurrentDomain.FirstChanceException -= ioTrace; }
     }
+    static async Task CheckPickerConfirmationAsync(string directory, string action, Action<string, bool> check)
+    {
+        using var f = new Fixture(directory);
+        await f.Controller.StartAsync();
+        using var settings = new SettingsPreview(f.Controller);
+        settings.Show();
+        using var picker = new PickerPreview(f.Controller);
+        f.Browser.HandshakeGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clicking = ClickWhenReadyAsync();
+        picker.ShowDialog(settings);
+        await clicking;
+        check(action + " returns to Settings while the handshake is pending",
+            settings.Visible && settings.Enabled && !picker.Visible && f.Controller.BackgroundHandshake && f.Controller.CanDisconnect);
+        f.Browser.HandshakeGate.SetResult(true);
+        await Wait(() => !f.Controller.Busy);
+        bool creating = action == "Use new chat";
+        string[] expected = creating ? ["connection", "introduction", "connection"] : ["connection", "connection"];
+        check(action + " completes its connection once after dismissal",
+            f.Controller.HandshakeStatus == "Verified · Fixture" && f.Store.Load().ConversationId == (creating ? Chat : Other) &&
+            f.Browser.Requests.Select(r => r.Kind).SequenceEqual(expected));
+
+        async Task ClickWhenReadyAsync()
+        {
+            try
+            {
+                await Wait(() => picker.Visible && f.Controller.State == ConnectionState.ChooseChat);
+                Descendants(picker).OfType<TextBox>().Single().Text = Other;
+                Descendants(picker).OfType<Button>().Single(b => b.Text == action).PerformClick();
+                await Wait(() => !picker.Visible);
+            }
+            finally
+            {
+                // Unblock the modal loop even when a regression keeps it open.
+                if (picker.Visible) picker.Close();
+            }
+        }
+    }
+
     static async Task CheckMessagePrefixesAsync(string directory, Action<string, bool> check)
     {
         const string prefix = "[GameFox | game=Cyberpunk2077]";
@@ -466,13 +598,14 @@ internal static class LifecycleSelfTest
         public readonly List<string> RecoveredIds = [], Events = [];
         public int Initializations, Releases, UserCalls;
         public string State = "signedIn";
+        public string SavedTitle = "Saved conversation";
         public bool Unavailable, FailHandshake, DelayAssignment;
-        public TaskCompletionSource<bool>? HandshakeGate, PageGate, DelayedReceipt;
+        public TaskCompletionSource<bool>? HandshakeGate, PageGate, DelayedReceipt, MissingBeforeSend;
         public Func<Task>? OnRelease;
         string path = "/";
         public Task InitializeAsync(CancellationToken token) { Initializations++; return Task.CompletedTask; }
         public async Task NavigateAsync(string url, CancellationToken token) { if (PageGate != null) await PageGate.Task.WaitAsync(token); path = Unavailable ? "/" : new Uri(url).AbsolutePath; }
-        public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot(State, [new(Chat, "Saved conversation"), new(Other, "Another conversation")], path));
+        public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot(State, [new(Chat, SavedTitle), new(Other, "Another conversation")], path));
         public void ShowSignIn() { }
         public void HideSignIn() { }
         public void Dispose() { }
@@ -484,9 +617,14 @@ internal static class LifecycleSelfTest
         }
         public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
         {
+            if (MissingBeforeSend != null && request.ConversationId == Chat)
+            {
+                await MissingBeforeSend.Task.WaitAsync(token);
+                throw new SavedChatUnavailableException();
+            }
             if (!request.MayHaveSent) { Requests.Add(request); Events.Add(request.Kind); } else RecoveredIds.Add(request.Id);
             if (DelayedReceipt != null) await DelayedReceipt.Task; // Deliberately deliver even after cancellation.
-            if (request.Kind == "connection" && DelayAssignment && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
+            if (request.Kind is ("connection" or "introduction") && DelayAssignment && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
             checkpoint(request with { MayHaveSent = true, MessageId = "message-" + request.Id, ConversationId = request.ConversationId ?? Chat });
             if (request.Kind == "connection" && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
             if (request.Kind == "connection" && FailHandshake) { FailHandshake = false; throw new IOException("Local handshake failure"); }

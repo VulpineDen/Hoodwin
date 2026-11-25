@@ -12,33 +12,35 @@ internal sealed partial class SetupController
     public string HandshakeStatus { get; private set; } = "Not checked";
     public bool ChatPickerOpen => PickerOpen;
 
-    public Task ConnectAsync() => RestartConnectionAsync(keepAttachment: true);
+    public Task ConnectAsync() => CanConnect ? RestartConnectionAsync() : Task.CompletedTask;
 
-    async Task StartConnectionAsync()
+    async Task StartConnectionAsync(bool explicitNewChat = false)
     {
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _connectionReady = ready;
         _connecting = true;
+        _connectionActive = true;
         services?.Invalidate();
         HandshakeStatus = Settings.HasSelection ? "Checking…" : "Select a chat";
         try
         {
-            await CheckAsync(Settings.SelectedChat, allowExchange: Settings.HasSelection);
+            await CheckAsync(Settings.SelectedChat, allowExchange: Settings.HasSelection, explicitNewChat: explicitNewChat);
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
-            var verified = services?.IsVerified(Settings.ConversationId) == true;
+            var verified = _connectionActive && services?.IsVerified(Settings.ConversationId) == true;
+            if (!verified) _connectionActive = false;
             HandshakeStatus = verified ? "Verified · " + services!.NameFor(Settings.ConversationId) : State switch
             {
                 ConnectionState.SignInRequired => "Sign-in required",
                 ConnectionState.ChooseChat => "Select a chat",
+                ConnectionState.Unavailable when Message == SavedChatUnavailableException.Guidance => "Chat not found",
                 _ => "Failed · " + Message
             };
             await ReleaseConnectionIfIdleAsync();
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
-            if (verified && State != ConnectionState.Error)
+            if (verified && _connectionActive)
             {
                 ready.TrySetResult(true);
-                if (_gameError != null && games?.Current != null) Set(ConnectionState.Error, _gameError);
-                else Set(games?.Current == null ? ConnectionState.Idle : ConnectionState.Connected,
+                Set(games?.Current == null ? ConnectionState.Idle : ConnectionState.Connected,
                     games?.Current == null ? "Connected. Ready for attachment." : "Connected. Opening the gameplay chat…");
             }
             else if (State == ConnectionState.Error) HandshakeStatus = "Failed · " + Message;
@@ -74,17 +76,16 @@ internal sealed partial class SetupController
             await Gameplay.NavigateAsync("https://chatgpt.com" + path, setup.Token);
             var page = await RecognizePageAsync(Gameplay, setup.Token);
             setup.Token.ThrowIfCancellationRequested();
-            if (attachment != _attachmentId) return;
+            if (attachment != _attachmentId || !_connectionActive) return;
             if (page?.State != "signedIn" || page.Path.TrimEnd('/') != path)
-                throw new IOException("The selected gameplay chat is unavailable. Open Settings and reconnect.");
+                throw new IOException("The selected gameplay chat is unavailable. Open Settings and use Connect.");
             _gamePageReady = true;
             Set(ConnectionState.Ready, "Ready. The gameplay chat is available.");
         }
-        catch (Exception) when (_preparingExit || _reconnecting || _lifetime.IsCancellationRequested || attachment != _attachmentId) { }
+        catch (Exception) when (_preparingExit || _reconnecting || !_connectionActive || _lifetime.IsCancellationRequested || attachment != _attachmentId) { }
         catch (Exception ex)
         {
-            _gameError = "Gameplay browser failed. " + ex.Message;
-            if (!_connecting) Set(ConnectionState.Error, _gameError);
+            ReportGameplayFailure("Gameplay browser failed. " + ex.Message);
         }
         finally
         {
@@ -108,14 +109,15 @@ internal sealed partial class SetupController
         finally { _releasingGame = false; Changed?.Invoke(); }
     }
 
-    void GameplayFailed()
+    void GameplayFailed() => ReportGameplayFailure("The gameplay browser stopped. Open Settings and use Connect.");
+
+    void ReportGameplayFailure(string reason)
     {
         if (_lifetime.IsCancellationRequested || _preparingExit || _reconnecting) return;
-        _gamePageReady = false;
-        _gameError = "The gameplay browser stopped. Open Settings and reconnect.";
+        _gameError = reason;
         _gameSetup?.Cancel();
-        if (conversation?.Pending != null) _operation?.Cancel();
+        _operation?.Cancel();
         conversation?.SetWaitingError("Not sent. The gameplay browser failed.");
-        Set(ConnectionState.Error, _gameError);
+        ConnectionFailed(ConnectionState.Error, _gameError);
     }
 }

@@ -15,6 +15,9 @@ internal sealed record EndedGame(string Context, string SessionId, string? Name,
 // Only service receipts are stored. Model replies and user chat history are never logged here.
 internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
 {
+    internal const string Introduction = "This chat is dedicated to GameFox.\nSuggested title: GameFox Chat.\nNo response required.";
+    internal static bool IsIntroductionPreview(string? title) => title != null &&
+        string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) == Introduction.Replace('\n', ' ');
     ServiceJournal journal = new();
     bool loaded;
     string? verifiedChat;
@@ -38,7 +41,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
                 (e.Chat != null && GameFoxSettings.ParseConversation(e.Chat) != e.Chat)))
                 throw new InvalidDataException("Invalid session-end journal. Preserve it for recovery.");
             if (journal.Pending is { } p && (!Guid.TryParseExact(p.Id, "N", out _) ||
-                (p.Kind != "connection" && p.Kind != "game" && p.Kind != "game_end") || string.IsNullOrWhiteSpace(p.Text) ||
+                p.Kind is not ("connection" or "game" or "game_end" or "introduction") || string.IsNullOrWhiteSpace(p.Text) ||
                 (p.ConversationId != null && GameFoxSettings.ParseConversation(p.ConversationId) != p.ConversationId)))
                 throw new InvalidDataException("Invalid service journal. Preserve it for recovery.");
         }
@@ -48,7 +51,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public async Task RecoverPendingAsync(CancellationToken token, Action<ServiceProgress>? progress = null)
     {
         Load();
-        if (Pending != null) throw new IOException("Previous service requests are not resumed. Use Reconnect before attaching again.");
+        if (Pending != null) throw new IOException("Previous service requests are not resumed. Use Connect before attaching again.");
         await Task.CompletedTask;
     }
 
@@ -79,14 +82,24 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
             Save(journal with { Pending = null });
     }
 
-    public async Task<string> VerifyAsync(string? chat, GameSession? game, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null, bool requireName = false)
+    public Task<ServiceReceipt> IntroduceAsync(HandshakeDeadline deadline, Action<ServiceProgress> progress, string? replaceDraftKey)
+    {
+        Load();
+        if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Use Connect.");
+        var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", Introduction, null)
+            { ReplaceDraftKey = replaceDraftKey };
+        Save(journal with { Pending = opening });
+        return RunAsync(opening, deadline.Token, progress, deadline);
+    }
+
+    public async Task<string> VerifyAsync(string? chat, GameSession? game, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null, bool requireName = false, string? introductionMessageId = null)
     {
         Load();
         var kind = game == null ? "connection" : "game";
         var context = game?.ContextKey ?? "connection";
         if (Pending != null)
         {
-            throw new InvalidOperationException("The previous service request was interrupted. Reconnect; it will not be read or resent.");
+            throw new InvalidOperationException("The previous service request was interrupted. Use Connect; it will not be read or resent.");
         }
         if (game == null && IsVerified(chat)) return chat!;
         if (game != null && !NeedsGame(chat, game)) return chat!;
@@ -99,7 +112,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         var text = "[GameFox service " + id + "]\n" + instruction +
             "\nReply with exactly two plain-text lines: GAMEFOX_OK " + id +
             " followed on the next line by GAMEFOX_NAME and the display name established in this chat as a JSON string. Example: GAMEFOX_NAME \"ChatGPT\".";
-        var request = new ServiceRequest(id, kind, context, text, chat);
+        var request = new ServiceRequest(id, kind, context, text, chat) { IntroductionMessageId = introductionMessageId };
         Save(journal with { Pending = request });
         return (await RunAsync(request, token, progress, deadline, requireName)).ConversationId;
     }
@@ -122,6 +135,12 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
                 if (update.ConversationId != null) ConversationAssigned?.Invoke(update.ConversationId);
             }, token, progress, deadline);
         }
+        catch (SavedChatUnavailableException) when (Pending is { MayHaveSent: false, MessageId: null } unsent && unsent.Id == request.Id)
+        {
+            token.ThrowIfCancellationRequested();
+            Save(journal with { Pending = null });
+            throw;
+        }
         catch (ServiceResponseException)
         {
             // The exact turn is complete, but did not acknowledge the check. A later
@@ -143,9 +162,10 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
             },
             _ => settled
         });
+        if (request.Kind == "introduction") return receipt;
         var name = AgentIdentity.Validate(receipt.AgentName);
         if (requireName && name == null)
-            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Use Reconnect.");
+            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Use Connect.");
         verifiedChat = receipt.ConversationId;
         if (request.Kind == "game") refreshGame = false;
         identityChat = receipt.ConversationId;

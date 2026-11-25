@@ -114,7 +114,7 @@ internal sealed class OverlayController : IDisposable
     {
         if (attaching || !controller.CanAttach)
         {
-            Notify("GameFox is busy or its last operation was interrupted. Use Reconnect before attaching again.");
+            Notify("GameFox is busy or its last operation was interrupted. Use Connect before attaching again.");
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);

@@ -7,8 +7,10 @@ internal sealed partial class SetupController
     bool _cleanupRequested;
     public bool SessionLifecycleEnabled => manageLifecycle;
     public bool CanDiscardIdleImage => manageLifecycle && !Busy && games?.Current == null && !GameplayNeedsRecovery && conversation?.Pending is { ImageName: not null, MayHaveSent: false };
+    bool OnlyWaitingForUnavailableChat => (State == ConnectionState.Unavailable || _beforePicker?.State == ConnectionState.Unavailable) &&
+        conversation?.Waiting != null && conversation.Pending == null && services?.Pending == null && services?.HasEndings != true;
     public bool CanOpenChatPicker => _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
-        (!_recoveryStopPending && (!HasUnresolvedWork || _connecting)) && (!Busy || _connecting || PickerOpen);
+        (!_recoveryStopPending && (!HasUnresolvedWork || _connecting || OnlyWaitingForUnavailableChat)) && (!Busy || _connecting || PickerOpen);
     public event Action? SessionResourcesReleased;
 
     public async Task OpenChatPickerAsync()
@@ -66,6 +68,7 @@ internal sealed partial class SetupController
             SessionResourcesReleased?.Invoke();
             _attachmentId = null;
             _gamePageReady = false;
+            _gameError = null;
             _sessionChatScope = null;
             _cleanupRequested = false;
             _beforePicker = null;
@@ -121,12 +124,12 @@ internal sealed partial class SetupController
         if (conversation?.ArchiveNotice is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
         if (conversation?.Pending != null)
         {
-            if (_operation == null) Set(ConnectionState.ServiceError, "The game ended with an interrupted operation. Use Reconnect.");
+            if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, "The game ended with an interrupted operation. Use Connect.");
             return;
         }
         _cleanupRequested = false;
         try { await ReleaseGameplayAsync(); }
-        catch (Exception ex) { Set(ConnectionState.Error, "Gameplay browser release failed. " + ex.Message); return; }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "Gameplay browser release failed. " + ex.Message); return; }
         if (HandshakeReady && !_connecting && !PickerOpen)
             Set(ConnectionState.Idle, _cancelledQueuedNotice ?? "Connected. Ready for attachment.");
     }
@@ -142,6 +145,7 @@ internal sealed partial class SetupController
     async Task ReleaseConnectionIfIdleAsync()
     {
         if (!manageLifecycle || !_browserTouched || PickerOpen || services?.Pending != null ||
+            (Settings.ConversationTitlePending && services?.IsVerified(Settings.ConversationId) == true) ||
             State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown) return;
         _releasingBrowser = true;
         try
@@ -152,7 +156,7 @@ internal sealed partial class SetupController
             _sessionAvailable = false;
             UpdateChats([]);
         }
-        catch (Exception ex) { Set(ConnectionState.Error, "Browser release needs attention. " + ex.Message); }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "Browser release needs attention. " + ex.Message); }
         finally { _releasingBrowser = false; Changed?.Invoke(); }
     }
 }

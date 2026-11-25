@@ -7,6 +7,8 @@ internal sealed record ServiceRequest(string Id, string Kind, string ContextKey,
     public string? GeneratedPrefix { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string SubmittedText => GameMessagePrefix.Combine(GeneratedPrefix, Text);
+    [System.Text.Json.Serialization.JsonIgnore] public string? ReplaceDraftKey { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? IntroductionMessageId { get; init; }
     // Image payloads never enter either application journal.
     [System.Text.Json.Serialization.JsonIgnore] public byte[]? ImageBytes { get; init; }
     // Ordinary receipt recovery must remember an explicit local-history deletion.
@@ -17,6 +19,10 @@ internal sealed record ServiceReceipt(string ConversationId, string MessageId, s
 internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
+internal sealed class SavedChatUnavailableException() : IOException(Guidance)
+{
+    internal const string Guidance = "The saved chat could not be found. Use Choose or create chat to create a new chat or select an existing one.";
+}
 internal interface IServiceBrowser
 {
     Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null);

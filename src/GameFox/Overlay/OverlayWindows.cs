@@ -140,7 +140,7 @@ internal sealed partial class ChatOverlay : W.Window
         autoScroll.Checked += (_, _) => SetAutoScroll(); autoScroll.Unchecked += (_, _) => SetAutoScroll();
         send.Content = "Send  ·  Ctrl+Enter"; send.Padding = ActionButtonPadding; send.Click += async (_, _) => await SendComposerAsync();
         C.DockPanel.SetDock(send, C.Dock.Right); actions.Children.Add(send);
-        retry.Content = "Reconnect"; retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
+        retry.Content = "Connect"; retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
         actions.Children.Add(retry); bottom.Children.Add(actions); C.Grid.SetRow(bottom, 3); root.Children.Add(bottom);
         historyRetry.Content = "Retry history storage"; historyRetry.Margin = HistoryRetryMargin;
         historyRetry.Click += async (_, _) => { if (controller.Conversation != null) await controller.Conversation.Buffer.TrimAsync(retry: true); Render(); };

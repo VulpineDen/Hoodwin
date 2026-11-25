@@ -29,6 +29,12 @@ internal static class ManualProbes
         var mode = args[1];
         ArtifactsRoot = Path.GetFullPath(args[2]);
         TestProgram.InitializeDesktop();
+        if (mode == "--deleted-chat-validation")
+        {
+            using var validation = new TestProgram.FixtureHost();
+            TestProgram.RunWindow(validation, () => SetupDiagnostics.ValidateDeletedChatAsync(ArtifactsRoot));
+            return 0;
+        }
         using Form? form = mode switch {
             "--lifecycle-measure" or "--handshake-measure" => new LifecycleDiagnostics(false),
             "--lifecycle-local" or "--handshake-local" or "--lifecycle-release-local" => new LifecycleDiagnostics(true),

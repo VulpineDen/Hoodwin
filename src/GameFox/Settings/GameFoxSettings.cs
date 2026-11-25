@@ -16,6 +16,7 @@ internal sealed record GameFoxSettings
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public bool ConversationTitlePending { get; init; }
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;

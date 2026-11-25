@@ -84,4 +84,44 @@ internal sealed class SetupDiagnostics : Form
             if (File.Exists(temporarySettings + ".tmp")) File.Delete(temporarySettings + ".tmp");
         }
     }
+
+    internal static async Task ValidateDeletedChatAsync(string root)
+    {
+        using var singleton = new Mutex(true, @"Local\GameFox.Stage1", out var exclusive);
+        if (!exclusive) throw new IOException("Exit GameFox before testing its browser profile.");
+        var privateDir = Path.Combine(root, "private");
+        var saved = new SettingsStore(Path.Combine(privateDir, "settings.json")).Load();
+        if (saved.ConversationId == null) throw new InvalidOperationException("Select an existing conversation first.");
+        var work = Path.Combine(privateDir, "deleted-chat-validation", Guid.NewGuid().ToString("N"));
+        var store = new SettingsStore(Path.Combine(work, "settings.json"));
+        store.Save(new() { ConversationId = saved.ConversationId });
+        var browser = new SetupBrowser(Path.Combine(privateDir, "browser-profile"));
+        using var guard = new CancellationTokenSource();
+        var services = new ServiceCoordinator(new NoSendBrowser(browser, guard), Path.Combine(work, "service.json"));
+        using var controller = new SetupController(browser, store, services: services, manageLifecycle: true);
+        await controller.StartAsync();
+        Console.WriteLine($"{controller.State}: {controller.Message} Handshake: {controller.HandshakeStatus}.");
+        if (guard.IsCancellationRequested || controller.State != ConnectionState.Unavailable ||
+            controller.HandshakeStatus != "Chat not found" || !controller.CanOpenChatPicker || services.Pending != null ||
+            !controller.CanConnect || controller.CanDisconnect)
+            throw new InvalidOperationException("The selected chat did not reach the expected pre-send recovery state.");
+        await controller.OpenChatPickerAsync();
+        if (!controller.CanSelectChat) throw new InvalidOperationException("The picker is not ready.");
+        await controller.CloseChatPickerAsync();
+        Console.WriteLine("Picker opened and cancelled. No Send dispatched.");
+    }
+
+    // A synchronous phase callback runs before the transport executes its Send script.
+    sealed class NoSendBrowser(SetupBrowser browser, CancellationTokenSource guard) : IServiceBrowser
+    {
+        public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
+            CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, guard.Token);
+            return await browser.ExchangeAsync(request, checkpoint, stop.Token, phase => {
+                if (phase.Phase == ServicePhase.Sending) guard.Cancel();
+                progress?.Invoke(phase);
+            }, deadline);
+        }
+    }
 }
