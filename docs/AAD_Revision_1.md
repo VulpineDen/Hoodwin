@@ -233,6 +233,8 @@ A Task Thread may encounter a feasibility barrier or substantial product risk du
 
 Research closure is appropriate when the requested outcome cannot be achieved with currently available methods, or the proposed viable approach presents substantial product risk that the human does not authorize. The agent presents the evidence, consequences, and practical alternatives. The human decides whether to continue with a revised approach, stop, or accept the investigation as the task's research outcome.
 
+The human may defer or cancel a task at any stage for reasons unrelated to technical feasibility. The Task Thread preserves relevant investigation findings and the reason for the decision in the task record.
+
 When work is stopped, the outcome is resolved explicitly:
 
 1. If implementation has begun, the Task Thread reports the partial changes, their verification status, unresolved dependencies, and remaining risks.
