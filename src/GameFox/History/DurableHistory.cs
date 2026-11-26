@@ -13,7 +13,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         return new(Path.Combine(parent, "feed"), parent);
     }
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    internal sealed record IndexEntry(string Id, string Folder, long TextBytes, string Chat);
+    internal sealed record IndexEntry(string Id, string Folder, long TextBytes, string Chat, OrdinaryTurnFailure? Failure = null);
     internal sealed record TextSource(DurableHistory Archive, IndexEntry Entry, int Page)
     {
         public ChatTurn Read() => Archive.ReadTurn(Entry);
@@ -24,7 +24,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     internal sealed record Index(int Version, List<IndexEntry> Turns);
     internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height);
     internal sealed record Turn(int Version, string Id, string Chat, string Question, string Answer,
-        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin, string? GeneratedPrefix = null);
+        string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin, string? GeneratedPrefix = null,
+        OrdinaryTurnFailure? Failure = null);
     static string Key(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
     static bool ValidKey(string key) => key != null && key.Length == SHA256.HashSizeInBytes * 2 && key.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static void CommitMove(Action move)
@@ -68,7 +69,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         if (!File.Exists(file)) return new(IndexFormatVersion, []);
         var index = ReadJson<Index>(file, MaxIndexBytes);
         if (index.Version != IndexFormatVersion || index.Turns == null ||
-            index.Turns.Any(t => t == null || t.Chat == null || string.IsNullOrEmpty(t.Id) || !ValidKey(t.Folder) || t.Folder != Key(t.Id) || t.TextBytes < HistoryLimits.TurnOverheadBytes) ||
+            index.Turns.Any(t => t == null || t.Chat == null || string.IsNullOrEmpty(t.Id) || !ValidKey(t.Folder) || t.Folder != Key(t.Id) ||
+                t.TextBytes < HistoryLimits.TurnOverheadBytes || (t.Failure is { } failure && !Enum.IsDefined(failure))) ||
             index.Turns.Select(t => t.Id).Distinct().Count() != index.Turns.Count)
             throw new InvalidDataException("Invalid saved-history index. Files have been preserved.");
         return index;
@@ -107,7 +109,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
             var received = new List<Media>();
             foreach (var image in turn.ResponseImages) received.Add(await Export(image));
-            var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown, turn.Origin, turn.GeneratedPrefix);
+            var saved = new Turn(TurnFormatVersion, turn.Id, turn.Chat, text.Question, text.Answer, turn.AgentName, turn.ImageName, sent, [..received], turn.ResponseMarkdown, turn.Origin, turn.GeneratedPrefix, turn.Failure);
             long size = Cost(saved);
             await Task.Run(() => {
                 WriteJson(Path.Combine(staging, "turn.json"), saved);
@@ -115,7 +117,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
                 // Replace only that deterministic owned folder before retrying the commit.
                 if (Directory.Exists(destination)) DeleteTree(destination);
                 CommitMove(() => Directory.Move(staging, destination));
-                index.Turns.Add(new(turn.Id, folder, size, turn.Chat));
+                index.Turns.Add(new(turn.Id, folder, size, turn.Chat, turn.Failure));
             });
             changed = true;
         }
@@ -146,7 +148,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             if (preload == null) { result.Add(ReadTurn(entry)); continue; }
             int fromTail = entries.Length - result.Count - 1;
             int page = fromTail < preload.Value ? 0 : 1 + (fromTail - preload.Value) / PageSize;
-            var turn = new ChatTurn(entry.Id, entry.Chat, "") { Complete = true, Submitted = true, GenerationComplete = true };
+            var turn = new ChatTurn(entry.Id, entry.Chat, "") { Complete = true, Failure = entry.Failure,
+                Submitted = entry.Failure == null, GenerationComplete = entry.Failure == null };
             turn.SetArchivePage(new(this, entry, page), loaded: false);
             result.Add(turn);
         }
@@ -157,7 +160,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         const int JsonExpansionFactor = 6, JsonMetadataAllowanceBytes = 65_536;
         var directory = Path.Combine(Root, entry.Folder);
         var saved = ReadJson<Turn>(Path.Combine(directory, "turn.json"), Math.Min(MaxTurnJsonBytes, entry.TextBytes * JsonExpansionFactor + JsonMetadataAllowanceBytes));
-        if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != entry.Chat || saved.Question == null || saved.Answer == null ||
+        if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != entry.Chat || saved.Failure != entry.Failure || saved.Question == null || saved.Answer == null ||
             saved.Received == null || saved.Received.Length > ResponseContent.MaxImageEntries || Cost(saved) != entry.TextBytes)
             throw new InvalidDataException("Invalid saved-history turn. Files have been preserved.");
         ResponseImage Import(Media media)
@@ -173,8 +176,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length };
             image.SetDimensions(media.Width, media.Height); return image;
         }
-        return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Submitted = true,
-            GenerationComplete = true, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
+        return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Failure = saved.Failure,
+            Submitted = saved.Failure == null, GenerationComplete = saved.Failure == null, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
             SentImage = saved.Sent == null ? null : Import(saved.Sent), ResponseImages = saved.Received.Select(Import).ToArray() };
     }
     public static byte[] ReadImage(string path)

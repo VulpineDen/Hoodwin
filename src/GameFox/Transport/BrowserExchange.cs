@@ -28,6 +28,7 @@ internal sealed partial class SetupBrowser
         private string? _adapterReason;
         private string? _completeKey;
         private bool _responseStarted;
+        private bool _preparationAttempted;
 
         public async Task<ServiceReceipt> RunAsync()
         {
@@ -286,9 +287,13 @@ internal sealed partial class SetupBrowser
             {
                 throw Failure("image_upload_timeout", $"Image upload was not confirmed within {s_imageUploadTimeout.TotalSeconds} seconds. The screenshot is retained; reconnect before trying again.");
             }
+            bool firstPreparation = !_preparationAttempted;
+            _preparationAttempted = true;
             await EvaluateAsync("prepare");
             if (_adapterState == "error")
             {
+                if (firstPreparation && _current.Kind == "user" && _adapterReason == "generation_in_progress")
+                    throw new OrdinaryTurnException(OrdinaryTurnFailure.GenerationInProgress);
                 throw Failure("adapter_error", "The request could not be prepared (" + ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Your draft was preserved.");
             }
             if (_adapterState != "prepared")
@@ -346,6 +351,9 @@ internal sealed partial class SetupBrowser
 
         private IOException AdapterFailure()
         {
+            if (_current is { Kind: "user", MayHaveSent: true, MessageId: null } &&
+                _adapterReason is "ambiguous_message" or "ambiguous_image_message" or "unexpected_new_message" or "history_boundary_unavailable")
+                return new OrdinaryTurnException(OrdinaryTurnFailure.ReplyUnconfirmed);
             if (_adapterReason == "unexpected_acknowledgement")
             {
                 _failureReason = "acknowledgement_missing";

@@ -395,6 +395,7 @@ internal sealed class TurnView : StackPanel, IDisposable
     }
     internal void EndTextPresentation() { HoldTextPresentation = false; if (!IsVisible) Release(); }
     readonly SelectableHistoryText question = new() { Margin = QuestionMargin, Foreground = new SolidColorBrush(QuestionColor) };
+    readonly TextBlock userLabel = new() { Margin = QuestionHeadingMargin };
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
         Foreground = new SolidColorBrush(OverlayChrome.AssistantColor), Margin = AnswerHeadingMargin };
     readonly RichResponseText answer = new() { Margin = AnswerMargin };
@@ -466,7 +467,8 @@ internal sealed class TurnView : StackPanel, IDisposable
         // Reuse the visual row during streaming. Rebuilding it would cancel every image request.
         if (Children.Count == 0 || !Children.Contains(question)) {
             Children.Clear();
-            Children.Add(new TextBlock { Text = "YOU", Foreground = question.Foreground, Margin = QuestionHeadingMargin });
+            userLabel.Foreground = question.Foreground;
+            Children.Add(userLabel);
             Children.Add(question); Children.Add(sent); Children.Add(label); Children.Add(answer); Children.Add(received);
         }
         MinHeight = _measurement.Height;
@@ -481,8 +483,9 @@ internal sealed class TurnView : StackPanel, IDisposable
             displayedUserText = turn.Text;
             displayedHidePrefix = hidePrefix;
         }
-        label.Text = turn.AgentName ?? controller.AgentName;
-        answer.UpdateText(turn.Response.Length == 0 ? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)) : turn.Response, turn.ResponseMarkdown && turn.Response.Length > 0);
+        userLabel.Text = turn.Failure != null ? "YOU · Failed" : "YOU";
+        label.Text = turn.Failure != null ? "GameFox" : turn.AgentName ?? controller.AgentName;
+        answer.UpdateText(turn.FailureText ?? (turn.Response.Length == 0 ? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)) : turn.Response), turn.ResponseMarkdown && turn.Response.Length > 0);
         // Completed local pages have no streaming debounce to preserve. Establish
         // their rich height in the realization pass, before WPF anchors this row.
         if (restoreBeforePaint || turn.Complete) { question.RestoreBeforePaint(); answer.RestoreBeforePaint(); }

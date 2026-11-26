@@ -167,16 +167,20 @@ internal sealed class UserConversation : IDisposable
         token.ThrowIfCancellationRequested();
         if (session != _sessionRevision) throw new IOException("The attachment ended before this message could be submitted. Attach again.");
         if (Buffer.Notice is { } storageError) throw new IOException(storageError);
-        await _browser.SendUserAsync(request, update => {
-            Save(update);
-            if (update.MessageId != null && !turn.Submitted) { turn.Submitted = true; Changed?.Invoke(); }
-        }, response => {
-            var images = response.Images.Select(image => Buffer.Images.Receive(turn, image)).ToArray();
-            if (!turn.ApplyResponse(response, images)) return;
-            Changed?.Invoke();
-            _ = Buffer.TrimAsync();
-        }, token);
+        OrdinaryTurnException? failure = null;
+        try {
+            await _browser.SendUserAsync(request, update => {
+                Save(update);
+                if (update.MessageId != null && !turn.Submitted) { turn.Submitted = true; Changed?.Invoke(); }
+            }, response => {
+                var images = response.Images.Select(image => Buffer.Images.Receive(turn, image)).ToArray();
+                if (!turn.ApplyResponse(response, images)) return;
+                Changed?.Invoke();
+                _ = Buffer.TrimAsync();
+            }, token);
+        } catch (OrdinaryTurnException ex) { failure = ex; }
         Save(null); turn.Complete = true;
+        turn.Failure = failure?.Failure;
         turn.SessionOnly = !SaveHistoryEnabled;
         try {
             await ArchiveOperationAsync(async () => {
@@ -188,6 +192,7 @@ internal sealed class UserConversation : IDisposable
             // The browser already completed this request. Retry only its local history write.
         }
         Changed?.Invoke(); await Buffer.TrimAsync();
+        if (failure != null) throw failure;
     }
     public async Task DiscardImageAsync(CancellationToken token)
     {

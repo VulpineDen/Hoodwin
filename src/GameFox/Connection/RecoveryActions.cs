@@ -42,7 +42,7 @@ internal sealed partial class SetupController
         _connectionReady.TrySetResult(false);
         services?.Invalidate();
         Cancel();
-        Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "");
+        Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
         try
         {
             var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;

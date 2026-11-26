@@ -19,6 +19,16 @@ internal sealed record ServiceReceipt(string ConversationId, string MessageId, s
 internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
+internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress }
+internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure) : IOException(Describe(failure))
+{
+    public OrdinaryTurnFailure Failure { get; } = failure;
+    internal static string Describe(OrdinaryTurnFailure failure) => failure switch {
+        OrdinaryTurnFailure.ReplyUnconfirmed => "Reply unconfirmed. ChatGPT may have received this message.",
+        OrdinaryTurnFailure.GenerationInProgress => "ChatGPT was still responding. This message was not sent.",
+        _ => throw new ArgumentOutOfRangeException(nameof(failure))
+    };
+}
 internal sealed class SavedChatUnavailableException() : IOException(Guidance)
 {
     internal const string Guidance = "The saved chat could not be found. Use Choose or create chat to create a new chat or select an existing one.";

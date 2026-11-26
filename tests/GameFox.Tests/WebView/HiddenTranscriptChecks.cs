@@ -104,6 +104,17 @@ internal static class HiddenTranscriptChecks
             await fixture.HistoryReads() == 0 && await fixture.SendCount() == 1);
 
         await fixture.Open(old, deadline.Token);
+        await fixture.BeginOperation(user);
+        await fixture.SetSubmission("<div data-turn-key='first'><div data-message-author-role='user' data-message-id='first'>External</div></div>" +
+            "<div data-turn-key='different'><div data-message-author-role='assistant'>Unrelated answer</div></div>" +
+            "<div data-turn-key='last'><div data-message-author-role='user' data-message-id='last'>Same text<br>second line</div></div>");
+        await fixture.Dispatch(user);
+        foreach (var id in new[] { "first", "different", "last" }) await fixture.PoisonHistory(id);
+        var unrelated = await fixture.Inspect(user);
+        check("conflicting turn containers cannot close a candidate by proximity",
+            unrelated.GetProperty("reason").GetString() == "ambiguous_message" && await fixture.HistoryReads() == 0);
+
+        await fixture.Open(old, deadline.Token);
         await fixture.PoisonHistory();
         await fixture.BeginOperation(user);
         await fixture.Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," +
@@ -205,6 +216,7 @@ internal static class HiddenTranscriptChecks
             check("the two controls share profile storage and only gameplay remains initialized",
                 (await gameplay.Eval("localStorage.getItem('fixture-profile')")).GetString() == "shared" &&
                 fixture.Host.BrowserControl.CoreWebView2 == null && gameplay.Host.BrowserControl.CoreWebView2 != null);
+            await ExternalTurnsAsync(gameplay, controller, conversation, check);
             var reconnect = controller.RefreshAsync();
             await Until(() => fixture.Sends.Count == 2);
             await fixture.Eval("window.finishHandshake()");
@@ -216,6 +228,62 @@ internal static class HiddenTranscriptChecks
             if (!attaching.IsCompleted) controller.Cancel();
             try { await attaching; } catch (OperationCanceledException) { }
         }
+    }
+
+    static async Task ExternalTurnsAsync(Fixture page, SetupController controller, UserConversation conversation, Action<string, bool> check)
+    {
+        const string question = "Message after phone exchanges";
+        const string submitted = "[GameFox | game=Fixture game] " + question;
+        string Phone(int n) => Turn("phone-" + n, submitted, new string('x', 4096));
+        string Open(string id) => "<div data-turn-key='" + id + "'><div data-message-author-role='user' data-message-id='" + id + "'>" + submitted + "</div></div>";
+        // Two phone turns are already mounted; three more and the open local turn
+        // arrive in one update after click. All five have identical user text.
+        await page.Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(Phone(1) + Phone(2)) + ")");
+        await page.PoisonHistory("phone-1");
+        await page.PoisonHistory("phone-2");
+        await page.SetSubmission(Phone(3) + Phone(4) + Phone(5) + Open("owned"));
+        await page.Eval("const dispatchPhoneBatch=document.querySelector('[data-testid=send-button]').onclick;" +
+            "document.querySelector('[data-testid=send-button]').onclick=()=>{dispatchPhoneBatch();for(const id of ['phone-3','phone-4','phone-5'])window.poisonTurn(id,false)}");
+        int initial = await page.SendCount();
+        var sending = controller.SendTextAsync(question);
+        await Until(() => conversation.Pending?.MessageId == "owned");
+        await page.Eval("document.querySelector('[data-turn-key=owned]').insertAdjacentHTML('beforeend',\"<div data-message-author-role='assistant'><div class='markdown'>Local reply</div></div><button data-testid='copy-turn-action-button'>Copy</button>\")");
+        await sending;
+        var own = conversation.History.Single(t => t.Text == question);
+        check("five external exchanges are skipped without payload reads or reconnect", controller.CanSend && own.Complete &&
+            own.Response == "Local reply" && await page.HistoryReads() == 0 && await page.SendCount() == initial + 1 &&
+            conversation.History.Count == 2);
+
+        await page.SetSubmission(Open("open-one") + Open("open-two"));
+        var uncertain = controller.SendTextAsync(question);
+        conversation.Draft = "Independent next draft";
+        await uncertain;
+        var failed = conversation.History.Last();
+        check("two open turns leave a failed row and the ordinary composer ready on the same connection",
+            failed.Failure == OrdinaryTurnFailure.ReplyUnconfirmed && failed.Response == "" && !failed.Submitted &&
+            controller.CanSend && !controller.CanConnect && conversation.Pending == null &&
+            conversation.Draft == "Independent next draft" && await page.SendCount() == initial + 2);
+        var archived = (await conversation.Archive.RestoreAsync(50)).Single(t => t.Id == failed.Id);
+        var paged = (await conversation.Archive.RestoreAsync(50, 1)).Single(t => t.Id == failed.Id);
+        check("failed row survives archive restore without claiming a delivered reply",
+            archived.Text == question && archived.Failure == failed.Failure && !archived.Submitted && !archived.GenerationComplete &&
+            !paged.TextResident && paged.Failure == failed.Failure && !paged.Submitted);
+
+        await page.Eval("document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')");
+        await controller.SendTextAsync(conversation.Draft);
+        check("a new message during ongoing generation stays unsent and leaves the connection usable",
+            controller.CanSend && conversation.History.Last().Failure == OrdinaryTurnFailure.GenerationInProgress &&
+            await page.SendCount() == initial + 2);
+        await page.Eval("document.querySelector('[data-testid=stop-button]').remove()");
+        const string nextText = "Continue chatting";
+        await page.SetSubmission(Turn("following", "[GameFox | game=Fixture game] " + nextText, "Next reply"));
+        var next = controller.SendTextAsync(nextText);
+        await controller.SendTextAsync(nextText);
+        await next;
+        var following = conversation.History.Last();
+        check("ordinary Send creates one fresh turn and retains the previous failed message",
+            controller.CanSend && following.Id != failed.Id && following.Text == nextText && following.Response == "Next reply" &&
+            following.Failure == null && conversation.History.Contains(failed) && await page.SendCount() == initial + 3);
     }
 
     static async Task Until(Func<bool> condition)
@@ -267,7 +335,7 @@ internal static class HiddenTranscriptChecks
         public async Task<int> HistoryReads() => (await Eval("window.historyReads")).GetInt32();
         public async Task SetSubmission(string added) => await Eval("document.querySelector('[data-testid=send-button]').onclick=()=>{window.sends++;document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(added) + ")}");
         public async Task PoisonHistory(string key = "old-user", bool assistantOnly = false) => await Eval("""
-            ((key,assistantOnly)=>{
+            (window.poisonTurn=(key,assistantOnly)=>{
               const turn=document.querySelector('[data-turn-key="'+key+'"]');
               const root=assistantOnly?turn.querySelector('[data-chatgpt-search-unit-key$=":assistant"],[data-message-author-role="assistant"]'):turn;
               const nodes=[root];for(let i=0;i<nodes.length;i++)nodes.push(...nodes[i].childNodes);

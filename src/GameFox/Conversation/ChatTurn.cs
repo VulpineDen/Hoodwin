@@ -24,6 +24,9 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     public ResponseImage[] ResponseImages { get; set; } = [];
     public bool GenerationComplete { get; set; }
     public bool Complete { get; set; }
+    // Complete ends the local row. Failure distinguishes it from a received reply.
+    public OrdinaryTurnFailure? Failure { get; set; }
+    public string? FailureText => Failure is { } failure ? OrdinaryTurnException.Describe(failure) : null;
     public bool Submitted { get; set; }
     public string? ImageName { get; set; }
     public bool TextResident { get; private set; } = true;
@@ -57,6 +60,9 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
         RestoreText(saved.Text, saved.Response);
         if (_archiveMetadataLoaded) return;
         GeneratedPrefix = saved.GeneratedPrefix;
+        Failure = saved.Failure;
+        Submitted = saved.Submitted;
+        GenerationComplete = saved.GenerationComplete;
         Origin = saved.Origin; ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
         ImageName = saved.ImageName; SentImage = saved.SentImage; ResponseImages = saved.ResponseImages;
         _archiveMetadataLoaded = true;

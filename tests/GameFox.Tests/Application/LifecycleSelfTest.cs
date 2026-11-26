@@ -12,7 +12,6 @@ internal static class LifecycleSelfTest
         AppDomain.CurrentDomain.FirstChanceException += ioTrace;
         void Check(string name, bool pass) => check("lifecycle: " + name + (!pass && lastIoFailure != null ? " | " + lastIoFailure : ""), pass);
         try {
-        await CheckSilentAttachAsync(directory, Check);
         await CheckMessagePrefixesAsync(directory, Check);
         using (var f = new Fixture(directory)) {
             f.Browser.HandshakeGate = new(); f.Gameplay.PageGate = new(); f.Gameplay.User.UploadReady = new();
@@ -313,8 +312,14 @@ internal static class LifecycleSelfTest
             await f.Controller.CloseChatPickerAsync();
             Check("cancelling chat selection keeps a disconnected chat offline", connect.Enabled && !disconnect.Enabled &&
                 f.Controller.State == ConnectionState.Disconnected && f.Browser.Requests.Count == 1);
+            var phases = new List<string>();
+            var status = ConnectionStatus(settings);
+            status.TextChanged += (_, _) => phases.Add(status.Text);
             connect.PerformClick();
             await Wait(() => f.Controller.State == ConnectionState.Idle);
+            Check("manual Connect reports setup and exchange phases in the Settings label",
+                phases.Contains("Connecting…") && ShowsConnectionPhases(phases) && phases.Contains("Connection check complete.") &&
+                status.Text == "Connected. Ready for attachment.");
             Check("Connect verifies the saved chat exactly once and restores Disconnect", !connect.Enabled && disconnect.Enabled && f.Browser.Requests.Count == 2);
             Check("Settings keeps the timeout preference without a handshake result",
                 Descendants(settings).OfType<NumericUpDown>().Any(n => n.AccessibleName == "Handshake timeout in seconds") &&
@@ -393,6 +398,7 @@ internal static class LifecycleSelfTest
             picker.Close(); await Wait(() => picker.IsDisposed);
             Check("closing picker window releases its browser and returns to idle", f.Controller.State == ConnectionState.Idle && f.Browser.Releases == 2);
         }
+        await CheckSilentAttachAsync(directory, Check);
         } catch (Exception ex) when (lastIoFailure != null) { throw new IOException(lastIoFailure, ex); }
         finally { AppDomain.CurrentDomain.FirstChanceException -= ioTrace; }
     }
@@ -432,8 +438,9 @@ internal static class LifecycleSelfTest
             f.Gameplay.PageGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var connecting = f.Controller.StartAsync();
             await Wait(() => f.Controller.State == ConnectionState.CheckingExchange);
-            check("Settings identifies the selected chat without exposing background progress",
-                settingsStatus.Text == "Chat selected." && !cancel.Visible && !cancel.Enabled);
+            check("Settings shows the current background handshake phase without enabling Cancel",
+                ShowsConnectionPhases(messages) && settingsStatus.Text == "The connection check was received. Waiting for ChatGPT's completed response…" &&
+                !cancel.Visible && !cancel.Enabled);
             Native.SetForegroundWindow(handle);
             hotkey.Invoke(overlay, [OverlayHotkeys.AttachId, handle]);
             await Wait(() => VisualText(toast).Contains("GameFox attached · fixture-game"));
@@ -458,7 +465,6 @@ internal static class LifecycleSelfTest
             await connecting;
             check("silent connection acknowledgement still waits for the gameplay page",
                 f.Gameplay.UserCalls == 0 && settingsStatus.Text == "Message queued." && !cancel.Visible &&
-                messages.All(m => m is "Starting GameFox…" or "Chat selected." or "Message queued.") &&
                 pickerMessages.All(m => m is "" or "Starting GameFox…"));
             f.Gameplay.User.UploadReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
             f.Gameplay.User.Pause = true;
@@ -672,6 +678,20 @@ internal static class LifecycleSelfTest
 
     static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
     static Label ConnectionStatus(Form form) => Descendants(form).OfType<Label>().Single(l => l.AccessibleName == "Connection status");
+    static bool ShowsConnectionPhases(List<string> messages)
+    {
+        string[] expected = ["Checking the ChatGPT session…", "Initializing the ChatGPT browser…", "Opening the selected ChatGPT page…",
+            "Waiting for the ChatGPT session and message composer…", "Preparing the connection check…",
+            "Preparing the connection check: waiting for ChatGPT's Send button…", "Sending the connection check…",
+            "Confirming that ChatGPT received the connection check…", "The connection check was received. Waiting for ChatGPT's completed response…"];
+        int next = 0;
+        foreach (var message in messages) {
+            if (message != expected[next]) continue;
+            next++;
+            if (next == expected.Length) return true;
+        }
+        return false;
+    }
     static IEnumerable<string> VisualText(System.Windows.DependencyObject parent)
     {
         if (parent is System.Windows.Controls.TextBlock block) yield return block.Text;
@@ -753,7 +773,9 @@ internal static class LifecycleSelfTest
                 throw new SavedChatUnavailableException();
             }
             if (!request.MayHaveSent) { Requests.Add(request); Events.Add(request.Kind); } else RecoveredIds.Add(request.Id);
-            progress?.Invoke(new(request.Kind, ServicePhase.WaitingForResponse));
+            foreach (var phase in new[] { ServicePhase.Preparing, ServicePhase.WaitingForSend, ServicePhase.Sending,
+                ServicePhase.ConfirmingSubmission, ServicePhase.WaitingForResponse })
+                progress?.Invoke(new(request.Kind, phase));
             if (DelayedReceipt != null) await DelayedReceipt.Task; // Deliberately deliver even after cancellation.
             if (request.Kind is ("connection" or "introduction") && DelayAssignment && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
             checkpoint(request with { MayHaveSent = true, MessageId = "message-" + request.Id, ConversationId = request.ConversationId ?? Chat });

@@ -46,6 +46,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     public GameFoxSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
     public string Message { get; private set; } = "Starting GameFox…";
+    string? _settingsProgress;
     public bool ConnectionNeedsAttention => State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown
         or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError;
     public string SettingsStatus
@@ -62,6 +63,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
                     ? "Receiving response…" : "Waiting for response…";
             }
             if (Message.Length > 0) return Message;
+            if (_settingsProgress != null) return _settingsProgress;
             if (conversation?.Waiting?.Turn is { Submitted: false, Complete: false }) return "Message queued.";
             if (HandshakeReady)
                 return games?.Current is { } game ? "Connected · " + game.Name : "Connected. Ready for attachment.";
@@ -110,10 +112,10 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     public event Action? TextRenderChanging;
     public event Action? BrowserRecoveryStarted;
 
-    void Set(ConnectionState state, string message = "")
+    void Set(ConnectionState state, string message = "", string? settingsProgress = null)
     {
         Timing.Mark("connection_state", state.ToString());
-        State = state; Message = message; Changed?.Invoke();
+        State = state; Message = message; _settingsProgress = settingsProgress; Changed?.Invoke();
     }
 
     void ConnectionFailed(ConnectionState state, string message)
@@ -407,7 +409,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         }
         AssignConversation(await RunHandshakeAsync(null, token, introduction?.MessageId));
         token.ThrowIfCancellationRequested();
-        Set(ConnectionState.Connected);
+        Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
     }
 
     // The external compatibility fixtures still exercise the original two-exchange sequence.
@@ -465,7 +467,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     }
 
     void SetCheckProgress(ConnectionState state, string detail) =>
-        Set(state, _connecting ? "" : detail);
+        Set(state, _connecting ? "" : detail, settingsProgress: detail);
 
     public async Task<bool> AttachAsync(GameProcess process, Action? onAttached = null)
     {
@@ -557,6 +559,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             Set(ConnectionState.Ready);
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Recovery?.NeedsRecovery == true || GameplayNeedsRecovery || (manageLifecycle && !_connectionActive)) { }
+        catch (OrdinaryTurnException ex) { Set(ConnectionState.Ready, ex.Message); }
         catch (Exception ex)
         {
             ConnectionFailed(ConnectionState.ServiceError, "Response interrupted. Use Connect. The message will not be resent and its old response will not be read. " + ex.Message);

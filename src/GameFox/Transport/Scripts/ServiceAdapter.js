@@ -78,8 +78,12 @@
       (!boundary.contains(e) && (boundary.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))));
   }
   // A foreign or concurrent new turn cannot be resolved by scanning its history.
-  if (new Set(fresh.map(key)).size > 1)
-    return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+  const multiple = new Set(fresh.map(key)).size > 1;
+  if (multiple) {
+    const tail = ordinary && unansweredTail(fresh);
+    if (!tail) return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+    fresh = [tail];
+  }
   const messageText = e => {
     // Use rendered line breaks from the original for ordinary text; image cards
     // sometimes render their filename in addition to the user's comment.
@@ -100,9 +104,42 @@
     if ((introduction || p.kind === 'game_end') && route) return {state:'submitted', conversationId:route, messageId:key(own)};
     return observeResponse(own);
   }
-  if (p.action === 'inspect') return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
+  if (p.action === 'inspect') {
+    if (multiple) return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+    return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
+  }
 
   return updateComposer();
+
+  // A stale thread can mount several answered turns and the local send together.
+  // Require an unbroken user/assistant sequence ending in exactly one open user.
+  // Role and turn metadata suffice to skip all preceding payloads.
+  function unansweredTail(candidates) {
+    const userRole = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]';
+    const assistantRole = '[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
+    const nodes = [...document.querySelectorAll(userRole + ',' + assistantRole + ',[data-testid="generated-image-gallery"]')];
+    const first = nodes.indexOf(candidates[0]);
+    if (first < 0) return null;
+    const expected = new Set(candidates.map(key));
+    let open = null, previous = null;
+    for (const node of nodes.slice(first)) {
+      // Nested role wrappers for the same message (including an assistant gallery).
+      if (previous?.contains(node)) {
+        if (node.matches('[data-testid="generated-image-gallery"]') && previous.matches(assistantRole)) continue;
+        if (key(node) === key(previous) && node.matches(userRole) === previous.matches(userRole)) continue;
+        return null;
+      }
+      if (node.matches(userRole)) {
+        if (open || !expected.delete(key(node))) return null;
+        open = node;
+      } else {
+        if (!open || open.closest('[data-turn-key]') !== node.closest('[data-turn-key]')) return null;
+        open = null;
+      }
+      previous = node;
+    }
+    return expected.size === 0 ? open : null;
+  }
 
   function updateComposer() {
     if (!p.conversationId && path !== '') return {state:'error', reason:'new_chat_route_changed'};
