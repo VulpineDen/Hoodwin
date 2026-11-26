@@ -40,8 +40,7 @@ internal sealed partial class SetupController
             if (verified && _connectionActive)
             {
                 ready.TrySetResult(true);
-                Set(games?.Current == null ? ConnectionState.Idle : ConnectionState.Connected,
-                    games?.Current == null ? "Connected. Ready for attachment." : "Connected. Opening the gameplay chat…");
+                Set(games?.Current == null ? ConnectionState.Idle : ConnectionState.Connected);
             }
             else if (State == ConnectionState.Error) HandshakeStatus = "Failed · " + Message;
         }
@@ -63,6 +62,8 @@ internal sealed partial class SetupController
         try
         {
             _gameTouched = true;
+            // The composer can accept its first Send while the page or connection is pending.
+            Changed?.Invoke();
             using (var opening = CancellationTokenSource.CreateLinkedTokenSource(setup.Token))
             {
                 opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
@@ -80,7 +81,7 @@ internal sealed partial class SetupController
             if (page?.State != "signedIn" || page.Path.TrimEnd('/') != path)
                 throw new IOException("The selected gameplay chat is unavailable. Open Settings and use Connect.");
             _gamePageReady = true;
-            Set(ConnectionState.Ready, "Ready. The gameplay chat is available.");
+            Set(ConnectionState.Ready);
         }
         catch (Exception) when (_preparingExit || _reconnecting || !_connectionActive || _lifetime.IsCancellationRequested || attachment != _attachmentId) { }
         catch (Exception ex)

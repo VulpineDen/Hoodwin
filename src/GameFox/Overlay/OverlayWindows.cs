@@ -305,11 +305,13 @@ internal sealed partial class ChatOverlay : W.Window
         history.AutoScroll = controller.Settings.ChatAutoScrollEnabled;
         history.Refresh();
         if (composer.Text != conversation?.Draft) composer.Text = conversation?.Draft ?? "";
-        if (conversation?.Waiting is { } waiting && conversation.Pending == null)
-            status.Text = waiting.Turn.SubmissionError ?? "Message waiting for connection and gameplay chat…";
-        else if (controller.State != ConnectionState.Ready)
+        if (controller.ConnectionNeedsAttention)
             status.Text = controller.Message;
-        else if (controller.Busy && !controller.BackgroundHandshake)
+        else if (conversation?.Waiting is { } waiting && conversation.Pending == null)
+            status.Text = waiting.Turn.SubmissionError ?? "Message queued.";
+        else if (controller.State != ConnectionState.Ready && controller.Message.Length > 0)
+            status.Text = controller.Message;
+        else if (conversation?.Pending != null && controller.Busy)
             status.Text = "Receiving response… You can close chat and return later.";
         else
             status.Text = controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach to a game to open its chat.";

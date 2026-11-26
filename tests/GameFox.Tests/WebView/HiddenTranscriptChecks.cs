@@ -196,7 +196,8 @@ internal static class HiddenTranscriptChecks
             check("hidden handshake acknowledgement drains the queued message exactly once", !controller.HasQueuedMessage &&
                 controller.State == ConnectionState.Ready && conversation.Pending == null && conversation.History.Single().Complete &&
                 conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 1 && gameplay.Sends.Count == 1 &&
-                gameplay.Sends[0] == "Immediate fixture message" && conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
+                gameplay.Sends[0] == "[GameFox | game=Fixture game] Immediate fixture message" &&
+                conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
             var saved = await conversation.Archive.RestoreAsync(50);
             check("unified feed persists only the ordinary local WebView exchange with its source",
                 saved.Count == 1 && saved[0].Id == conversation.History.Single().Id && saved[0].Text == "Immediate fixture message" &&

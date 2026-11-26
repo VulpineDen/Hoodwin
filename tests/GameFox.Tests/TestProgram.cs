@@ -5,6 +5,13 @@ internal static class TestProgram
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is ["attachment-window"]) {
+            InitializeDesktop();
+            using var target = new Form { Text = "GameFox attachment fixture", ClientSize = new(800, 600) };
+            target.Shown += (_, _) => Console.WriteLine(target.Handle.ToInt64());
+            Application.Run(target);
+            return 0;
+        }
         if (args.Length >= 3 && args[0] == "probe") return ManualProbes.Run(args);
         if (args.Length != (args.FirstOrDefault() == "runtime-assets" ? 3 : 2)) {
             Console.Error.WriteLine("Usage: GameFox.Tests <group> <new group directory> [source root for runtime-assets]");

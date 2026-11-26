@@ -50,10 +50,7 @@ internal sealed class GameFoxApplication : ApplicationContext
             monitor.Start();
             await controller.StartAsync();
             if (exiting || controller.Games?.Current != null) return;
-            if (controller.CanContinue) {
-                const int readyNotificationDurationMs = 5_000;
-                tray.ShowBalloonTip(readyNotificationDurationMs, "GameFox ready", "Connection verified. Use the attachment hotkey in your game.", ToolTipIcon.Info);
-            } else ShowSettings();
+            if (controller.ConnectionNeedsAttention || controller.State == ConnectionState.ChooseChat) ShowSettings();
         });
     }
 
@@ -64,10 +61,10 @@ internal sealed class GameFoxApplication : ApplicationContext
         overlayItem.Checked = controller.Settings.OverlayEnabled;
         overlayItem.Text = controller.Settings.OverlayEnabled ? "Overlay On" : "Overlay Off";
         overlayItem.Enabled = true;
-        tray.Text = "GameFox — " + controller.State;
+        tray.Text = controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
+            ? "GameFox — " + controller.State : "GameFox";
         const int connectionWarningDurationMs = 7_000;
-        if (controller.State != lastState &&
-            controller.State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError)
+        if (controller.State != lastState && controller.ConnectionNeedsAttention)
             tray.ShowBalloonTip(connectionWarningDurationMs, "GameFox — connection needs attention", controller.Message, ToolTipIcon.Warning);
         lastState = controller.State;
     }

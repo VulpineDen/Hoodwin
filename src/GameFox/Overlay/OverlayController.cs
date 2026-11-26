@@ -126,20 +126,16 @@ internal sealed class OverlayController : IDisposable
         attaching = true;
         try
         {
-            const int AttachedNoticeSeconds = 2;
-            const int AttachmentSettleMs = 450;
-            Notify("GameFox attached · " + selected.Process.Executable, AttachedNoticeSeconds);
-            await Task.Delay(AttachmentSettleMs);
-            if (disposed || target != selected) return;
-            if (!controller.Settings.OverlayEnabled || !selected.Valid(processes))
+            void ConfirmAttachment()
             {
-                target = previous?.Valid(processes) == true ? previous : null;
-                return;
+                const int attachedNoticeSeconds = 2;
+                if (target == selected && selected.Valid(processes) && controller.Settings.OverlayEnabled)
+                    Notify("GameFox attached · " + selected.Process.Executable, attachedNoticeSeconds);
             }
-            if (!await controller.AttachAsync(selected.Process) && target == selected)
+            if (!await controller.AttachAsync(selected.Process, ConfirmAttachment) && target == selected)
             {
                 target = previous?.Valid(processes) == true ? previous : null;
-                Notify(controller.Message);
+                Notify(controller.Message.Length > 0 ? controller.Message : "Could not attach. Focus the game and try again.");
             }
             Render();
         }
@@ -447,16 +443,10 @@ internal sealed class OverlayController : IDisposable
         if (!settings.OverlayEnabled) { activeCapture?.Cancel(); CloseChat(); HidePreview(); toast.Hide(); response.Hide(); return; }
         TrackVisibility();
         if (target == null || controller.Games?.Current?.ProcessKey != target.Process.Key) return;
-        var state = controller.State == ConnectionState.CheckingExchange
-            ? "GameFox · handshake in progress…"
-            : controller.GameReady ? "GameFox ready · " + target.Process.Executable
-            : controller.State is ConnectionState.Checking or ConnectionState.Starting ? "GameFox · checking connection…"
-            : controller.State == ConnectionState.Ready ? "GameFox attached · opening chat…"
-            : "GameFox needs attention · " + controller.Message;
-        if (state == lastStatus) return;
-        lastStatus = state;
-        const int checkingNoticeSeconds = 600;
-        Notify(state, controller.State is ConnectionState.Checking or ConnectionState.CheckingExchange ? checkingNoticeSeconds : StatusNoticeSeconds);
+        var connectionError = controller.ConnectionNeedsAttention ? controller.Message : "";
+        if (connectionError == lastStatus) return;
+        lastStatus = connectionError;
+        if (connectionError.Length > 0) Notify("GameFox needs attention · " + connectionError);
     }
     void TrackTarget()
     {

@@ -28,6 +28,8 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     internal StartupTiming Timing { get; } = startupTiming ?? new();
     readonly CancellationTokenSource _lifetime = new();
     CancellationTokenSource? _operation;
+    enum MessageOperation { None, Send, DiscardImage }
+    MessageOperation _messageOperation;
     bool _initialized;
     bool _browserTouched;
     bool _sessionAvailable;
@@ -44,6 +46,31 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     public GameFoxSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
     public string Message { get; private set; } = "Starting GameFox…";
+    public bool ConnectionNeedsAttention => State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown
+        or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError;
+    public string SettingsStatus
+    {
+        get
+        {
+            if (_messageOperation == MessageOperation.Send && !_reconnecting && !_preparingExit &&
+                !ConnectionNeedsAttention && conversation?.Pending is { } request)
+            {
+                if (_operation?.IsCancellationRequested == true) return "Cancelling message operation…";
+                if (request.MessageId == null) return "Sending message…";
+                var turn = conversation.History.LastOrDefault(t => t.Id == request.Id);
+                return turn != null && (turn.Response.Length > 0 || turn.ResponseImages.Length > 0)
+                    ? "Receiving response…" : "Waiting for response…";
+            }
+            if (Message.Length > 0) return Message;
+            if (conversation?.Waiting?.Turn is { Submitted: false, Complete: false }) return "Message queued.";
+            if (HandshakeReady)
+                return games?.Current is { } game ? "Connected · " + game.Name : "Connected. Ready for attachment.";
+            return Settings.HasSelection ? "Chat selected." : "Select a chat.";
+        }
+    }
+    public bool CanCancelMessageOperation => CanReconnect && _operation is { IsCancellationRequested: false } &&
+        conversation?.Pending != null && (_messageOperation == MessageOperation.DiscardImage ||
+        _messageOperation == MessageOperation.Send && !ConnectionNeedsAttention);
     public ReadOnlyCollection<ChatChoice> Chats { get; private set; } = Array.AsReadOnly(Array.Empty<ChatChoice>());
     bool HasActiveWork => _releasingGame || _gameSetup != null || _connecting || _operation != null || _resettingHistory || _releasingBrowser || conversation?.HistoryBusy == true;
     public bool Busy => HasActiveWork || _preparingExit;
@@ -83,7 +110,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     public event Action? TextRenderChanging;
     public event Action? BrowserRecoveryStarted;
 
-    void Set(ConnectionState state, string message)
+    void Set(ConnectionState state, string message = "")
     {
         Timing.Mark("connection_state", state.ToString());
         State = state; Message = message; Changed?.Invoke();
@@ -160,7 +187,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         _connectionCommandsReady = true;
         if (manageLifecycle) await StartConnectionAsync();
         else await CheckAsync(Settings.SelectedChat);
-        if (conversation?.RestartNotice is { } notice) Set(State, Message + " " + notice);
+        if (conversation?.RestartNotice is { } notice) Set(State, Message.Length == 0 ? notice : Message + " " + notice);
     }
 
     public Task RefreshAsync() => ReconnectAsync();
@@ -194,6 +221,13 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (!Busy && !_reconnecting && Recovery?.NeedsRecovery == true) ReportBrowserFailure();
     }
 
+    public void CancelMessageOperation()
+    {
+        if (!CanCancelMessageOperation) return;
+        _operation!.Cancel();
+        Changed?.Invoke();
+    }
+
     void BrowserFailed()
     {
         if (_lifetime.IsCancellationRequested || _reconnecting) return;
@@ -209,6 +243,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
 
     void FinishOperation()
     {
+        _messageOperation = MessageOperation.None;
         _operation = null;
         if (_lifetime.IsCancellationRequested) return;
         if (!_reconnecting && Recovery?.NeedsRecovery == true && State != ConnectionState.Error) ReportBrowserFailure();
@@ -372,7 +407,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         }
         AssignConversation(await RunHandshakeAsync(null, token, introduction?.MessageId));
         token.ThrowIfCancellationRequested();
-        Set(ConnectionState.Connected, "Connection verified.");
+        Set(ConnectionState.Connected);
     }
 
     // The external compatibility fixtures still exercise the original two-exchange sequence.
@@ -426,10 +461,13 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             ServicePhase.WaitingForResponse => "The " + check + " was received. Waiting for ChatGPT's completed response…",
             _ => "Observing the current " + check + "…"
         };
-        Set(ConnectionState.CheckingExchange, message);
+        SetCheckProgress(ConnectionState.CheckingExchange, message);
     }
 
-    public async Task<bool> AttachAsync(GameProcess process)
+    void SetCheckProgress(ConnectionState state, string detail) =>
+        Set(state, _connecting ? "" : detail);
+
+    public async Task<bool> AttachAsync(GameProcess process, Action? onAttached = null)
     {
         if (manageLifecycle) await PollGameAsync();
         if (!CanAttach || games == null || !Settings.OverlayEnabled) return false;
@@ -458,6 +496,8 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             Set(ConnectionState.ServiceError, "Attachment failed: " + ex.Message); return false;
         }
         finally { _resettingHistory = false; }
+        if (_attachmentId != attachment || _reconnecting || _preparingExit) return false;
+        onAttached?.Invoke();
         if (manageLifecycle)
         {
             await PrepareGameplayAsync(attachment);
@@ -490,7 +530,10 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (Busy || GameplayNeedsRecovery || conversation?.Pending is not { ImageName: not null, MayHaveSent: false }) return false;
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int DiscardDraftTimeoutSeconds = 10;
-        pending.CancelAfter(TimeSpan.FromSeconds(DiscardDraftTimeoutSeconds)); _operation = pending; Changed?.Invoke();
+        pending.CancelAfter(TimeSpan.FromSeconds(DiscardDraftTimeoutSeconds));
+        _operation = pending;
+        _messageOperation = MessageOperation.DiscardImage;
+        Changed?.Invoke();
         try
         {
             await conversation.DiscardImageAsync(pending.Token);
@@ -504,11 +547,14 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int OrdinaryExchangeTimeoutMinutes = 8;
-        pending.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes)); _operation = pending; Changed?.Invoke();
+        pending.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes));
+        _operation = pending;
+        _messageOperation = MessageOperation.Send;
+        Set(ConnectionState.Ready);
         try
         {
             await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, origin, image, preparedTurn, AgentName, accepted);
-            Set(ConnectionState.Ready, "Response complete.");
+            Set(ConnectionState.Ready);
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Recovery?.NeedsRecovery == true || GameplayNeedsRecovery || (manageLifecycle && !_connectionActive)) { }
         catch (Exception ex)
@@ -523,15 +569,15 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     {
         if (!_initialized)
         {
-            Set(ConnectionState.Checking, "Initializing the ChatGPT browser…");
+            SetCheckProgress(ConnectionState.Checking, "Initializing the ChatGPT browser…");
             _browserTouched = true;
             await browser.InitializeAsync(token);
             _initialized = true;
         }
         browser.HideSignIn();
-        Set(ConnectionState.Checking, "Opening the selected ChatGPT page…");
+        SetCheckProgress(ConnectionState.Checking, "Opening the selected ChatGPT page…");
         await browser.NavigateAsync("https://chatgpt.com" + path, token);
-        Set(ConnectionState.Checking, "Waiting for the ChatGPT session and message composer…");
+        SetCheckProgress(ConnectionState.Checking, "Waiting for the ChatGPT session and message composer…");
         return await RecognizePageAsync(browser, token);
     }
 
@@ -560,7 +606,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (PickerOpen && !allowExchange) _pickerOperation = pending;
         _cancelledByUser = false;
         _sessionAvailable = false;
-        Set(ConnectionState.Checking, "Checking the ChatGPT session…");
+        SetCheckProgress(ConnectionState.Checking, "Checking the ChatGPT session…");
         try
         {
             // The sidebar is also available on the selected thread. Keep the title

@@ -157,7 +157,11 @@ internal sealed class UserConversation : IDisposable
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
         var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, origin, agentName, accepted);
-        if (preparedTurn != null) Save(ReceiptFor(preparedTurn, image));
+        if (preparedTurn != null)
+        {
+            Save(ReceiptFor(preparedTurn, image));
+            Notify();
+        }
         var request = Pending!;
         await Buffer.TrimAsync();
         token.ThrowIfCancellationRequested();

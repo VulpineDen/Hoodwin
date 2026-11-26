@@ -51,8 +51,8 @@ internal sealed partial class SetupController
         while (_pickerOperation != null) await Task.Delay(OperationDrainPollIntervalMs);
         if (interruptedPicker || State == ConnectionState.ChooseChat)
         {
-            if (_gamePageReady) Set(ConnectionState.Ready, "Ready. The gameplay chat is available.");
-            else if (HandshakeReady) Set(ConnectionState.Idle, "Connected. Ready for attachment.");
+            if (_gamePageReady) Set(ConnectionState.Ready);
+            else if (HandshakeReady) Set(ConnectionState.Idle);
             else Set(previous.State, previous.Message);
         }
         await ReleaseConnectionIfIdleAsync();
@@ -131,7 +131,7 @@ internal sealed partial class SetupController
         try { await ReleaseGameplayAsync(); }
         catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "Gameplay browser release failed. " + ex.Message); return; }
         if (HandshakeReady && !_connecting && !PickerOpen)
-            Set(ConnectionState.Idle, _cancelledQueuedNotice ?? "Connected. Ready for attachment.");
+            Set(ConnectionState.Idle, _cancelledQueuedNotice ?? "");
     }
 
     public async Task DiscardIdleImageAsync()

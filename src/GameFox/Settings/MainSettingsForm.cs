@@ -11,8 +11,7 @@ internal class MainSettingsForm : Form
 
     readonly SetupController controller;
     readonly Label active = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, ActiveChatFontSizePoints, FontStyle.Bold) };
-    readonly Label status = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, Margin = SectionMargin };
-    readonly Label handshake = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, AccessibleName = "Handshake status" };
+    readonly Label status = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, Margin = SectionMargin, AccessibleName = "Connection status" };
     readonly Button connect = new() { Text = "Connect", AutoSize = true };
     readonly Button applyTimeout = new() { Text = "Apply", AccessibleName = "Apply handshake timeout", AutoSize = true };
     readonly Button choose = new() { Text = "Choose or create chat", AutoSize = true };
@@ -39,7 +38,7 @@ internal class MainSettingsForm : Form
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = SettingsLayout.PagePadding, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         panel.Controls.Add(new Label { Text = "GameFox", Font = new(Font.FontFamily, SettingsLayout.WindowTitleFontSizePoints, FontStyle.Bold), AutoSize = true });
         panel.Controls.Add(new Label { Text = "Active ChatGPT conversation", AutoSize = true, Margin = activeChatHeadingMargin });
-        panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(status); panel.Controls.Add(handshake);
+        panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(status);
         var actions = new FlowLayoutPanel { AutoSize = true }; actions.Controls.Add(connect); actions.Controls.Add(disconnect); actions.Controls.Add(signIn); actions.Controls.Add(cancel); actions.Controls.Add(discard); panel.Controls.Add(actions);
         var recoveryActions = new FlowLayoutPanel { AutoSize = true }; recoveryActions.Controls.Add(openRecovery); recoveryActions.Controls.Add(stopWaiting); panel.Controls.Add(recoveryActions);
         var timeoutRow = new FlowLayoutPanel { AutoSize = true, Margin = timeoutRowMargin };
@@ -56,7 +55,7 @@ internal class MainSettingsForm : Form
         connect.Click += async (_, _) => await controller.ConnectAsync();
         disconnect.Click += async (_, _) => await controller.DisconnectAsync();
         signIn.Click += (_, _) => controller.SignIn();
-        cancel.Click += (_, _) => controller.Cancel();
+        cancel.Click += (_, _) => controller.CancelMessageOperation();
         discard.Click += async (_, _) => await controller.DiscardIdleImageAsync();
         openRecovery.Click += (_, _) => controller.OpenRecoveryBrowser();
         stopWaiting.Click += async (_, _) => {
@@ -87,13 +86,12 @@ internal class MainSettingsForm : Form
         if (IsDisposed) return;
         rendering = true;
         active.Text = controller.Settings.NewChatPending ? "New chat — created on connection" : controller.Settings.ConversationId == null ? "No chat selected" : controller.Settings.ConversationTitle ?? controller.Settings.ConversationId;
-        status.Text = controller.Message;
-        handshake.Text = "Handshake status: " + controller.HandshakeStatus;
+        status.Text = controller.SettingsStatus;
         connect.Enabled = controller.CanConnect;
         choose.Enabled = controller.CanOpenChatPicker;
         disconnect.Enabled = controller.CanDisconnect;
         signIn.Visible = controller.CanSignIn; signIn.Enabled = controller.CanSignIn;
-        cancel.Visible = controller.Busy && !controller.BackgroundHandshake && controller.CanReconnect;
+        cancel.Visible = cancel.Enabled = controller.CanCancelMessageOperation;
         discard.Visible = controller.CanDiscardIdleImage; discard.Enabled = controller.CanDiscardIdleImage;
         openRecovery.Visible = controller.CanOpenRecoveryBrowser; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
         stopWaiting.Visible = controller.CanStopWaiting; stopWaiting.Enabled = controller.CanStopWaiting;
@@ -120,7 +118,7 @@ internal class ChatPickerForm : Form
     static readonly int[] RowHeights = [66, 40, SettingsLayout.FillRemainingHeight, 34, 42, 42];
 
     readonly SetupController controller;
-    readonly Label status = new() { Dock = DockStyle.Fill };
+    readonly Label status = new() { Dock = DockStyle.Fill, AccessibleName = "Connection status" };
     readonly ListBox chats = new() { Dock = DockStyle.Fill, DisplayMember = nameof(ChatChoice.Title), IntegralHeight = false };
     readonly TextBox conversation = new() { Dock = DockStyle.Fill, PlaceholderText = "Conversation URL or ID", AccessibleName = "Conversation URL or ID" };
     readonly Button signIn = new() { Text = "Sign in", AutoSize = true };
