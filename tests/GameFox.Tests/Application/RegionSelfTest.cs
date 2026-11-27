@@ -41,7 +41,7 @@ internal static class RegionSelfTest
         var store = new SettingsStore(Path.Combine(directory, "region-settings.json"));
         store.Save(new() { ConversationId = chatId });
         var conversation = new UserConversation(browser, Path.Combine(directory, "region-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "region-service.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "region-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "region-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));

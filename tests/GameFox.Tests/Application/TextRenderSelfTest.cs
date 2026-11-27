@@ -133,7 +133,7 @@ internal static class TextRenderSelfTest
         var oldPath = Path.Combine(directory, "old-render-settings.json"); File.WriteAllText(oldPath, "{}");
         check("text render: upgraded settings without the field default off", !new SettingsStore(oldPath).Load().ExperimentalTextRender);
         var conversation = new UserConversation(browser, Path.Combine(directory, "render-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "render-services.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "render-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "render-games.json")), conversation: conversation, manageLifecycle: true);
         using var settings = new MainSettingsForm(controller);
         var mainOption = Controls(settings).OfType<System.Windows.Forms.CheckBox>().Single(c => c.Text == "Experimental Text Render");
@@ -250,7 +250,7 @@ internal static class TextRenderSelfTest
         var browser = new Stage3SelfTest.FakeBrowser(); var source = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "focus-settings.json")); store.Save(new() { ConversationId = chat });
         using var conversation = new UserConversation(browser, Path.Combine(directory, "focus-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "focus-services.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "focus-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "focus-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(source.Process);
         conversation.Buffer.Add(new("focus-turn", chat, "Synthetic question 🦊") { Response = "**Synthetic answer** 🦊", ResponseMarkdown = true, Complete = true });
@@ -298,7 +298,7 @@ internal static class TextRenderSelfTest
         var store = new SettingsStore(Path.Combine(directory, "replay-settings.json"));
         store.Save(new() { ConversationId = selected.ConversationId, ChatAutoScrollEnabled = false });
         using var conversation = new UserConversation(browser, Path.Combine(directory, "replay-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "replay-services.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "replay-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "replay-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(source.Process);
         // Keep exact source text/format; saved image pixels are unrelated to this diagnosis.

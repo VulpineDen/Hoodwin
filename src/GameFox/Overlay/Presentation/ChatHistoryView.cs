@@ -484,8 +484,9 @@ internal sealed class TurnView : StackPanel, IDisposable
             displayedHidePrefix = hidePrefix;
         }
         userLabel.Text = turn.Failure != null ? "YOU · Failed" : "YOU";
-        label.Text = turn.Failure != null ? "GameFox" : turn.AgentName ?? controller.AgentName;
-        answer.UpdateText(turn.FailureText ?? (turn.Response.Length == 0 ? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)) : turn.Response), turn.ResponseMarkdown && turn.Response.Length > 0);
+        label.Text = turn.Failure != null && turn.Response.Length > 0 ? turn.FailureText :
+            turn.Failure != null ? "GameFox" : turn.AgentName ?? controller.AgentName;
+        answer.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)), turn.ResponseMarkdown && turn.Response.Length > 0);
         // Completed local pages have no streaming debounce to preserve. Establish
         // their rich height in the realization pass, before WPF anchors this row.
         if (restoreBeforePaint || turn.Complete) { question.RestoreBeforePaint(); answer.RestoreBeforePaint(); }

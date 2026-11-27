@@ -11,6 +11,7 @@ internal sealed record QueuedMessage(ChatTurn Turn, ImageSelection? Image, strin
 
 internal sealed class UserConversation : IDisposable
 {
+    public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
     readonly IUserBrowser _browser;
     readonly string _path;
     readonly string _historyRoot;
@@ -56,7 +57,7 @@ internal sealed class UserConversation : IDisposable
         if (!File.Exists(_path)) return;
         Pending = JsonSerializer.Deserialize<ServiceRequest>(File.ReadAllText(_path));
         if (Pending != null && (Pending.Kind != "user" || !Guid.TryParseExact(Pending.Id, "N", out _) ||
-            GameFoxSettings.ParseConversation(Pending.ConversationId ?? "") != Pending.ConversationId || Pending.ConversationId == null ||
+            Pending.ConversationId == null || Pending.Scope?.AcceptsConversationId(Pending.ConversationId) != true ||
             (string.IsNullOrWhiteSpace(Pending.Text) && Pending.ImageName == null)))
             throw new InvalidDataException("Invalid ordinary-message journal. Preserve it for recovery.");
         if (Pending is { ImageName: not null, MayHaveSent: false })
@@ -109,9 +110,10 @@ internal sealed class UserConversation : IDisposable
         return turn;
     }
 
-    static ServiceRequest ReceiptFor(ChatTurn turn, ImageSelection? image) =>
+    ServiceRequest ReceiptFor(ChatTurn turn, ImageSelection? image) =>
         new(turn.Id, "user", "user", turn.Text, turn.Chat, ImageName: image?.Name, ImageMime: image?.Mime)
         {
+            Scope = Scope,
             ImageBytes = image?.Bytes,
             GeneratedPrefix = turn.GeneratedPrefix,
             ExcludeFromHistory = turn.ArchiveExcluded
@@ -154,6 +156,9 @@ internal sealed class UserConversation : IDisposable
         if (preparedTurn != null && preparedTurn.Chat != chat)
             throw new InvalidOperationException("The waiting message belongs to a different conversation.");
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
+        const int OrdinaryExchangeTimeoutMinutes = 8;
+        using var observation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        observation.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes));
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
         var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, origin, agentName, accepted);
@@ -170,15 +175,23 @@ internal sealed class UserConversation : IDisposable
         OrdinaryTurnException? failure = null;
         try {
             await _browser.SendUserAsync(request, update => {
+                if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
                 Save(update);
                 if (update.MessageId != null && !turn.Submitted) { turn.Submitted = true; Changed?.Invoke(); }
             }, response => {
+                if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
                 var images = response.Images.Select(image => Buffer.Images.Receive(turn, image)).ToArray();
                 if (!turn.ApplyResponse(response, images)) return;
                 Changed?.Invoke();
                 _ = Buffer.TrimAsync();
-            }, token);
+            }, observation.Token);
+            observation.Token.ThrowIfCancellationRequested();
         } catch (OrdinaryTurnException ex) { failure = ex; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && observation.IsCancellationRequested && Pending?.MayHaveSent == true)
+        {
+            failure = new(turn.Submitted ? OrdinaryTurnFailure.ReplyInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed);
+        }
+        token.ThrowIfCancellationRequested();
         Save(null); turn.Complete = true;
         turn.Failure = failure?.Failure;
         turn.SessionOnly = !SaveHistoryEnabled;
@@ -201,16 +214,24 @@ internal sealed class UserConversation : IDisposable
         await _browser.DiscardUserDraftAsync(request, token);
         Save(null); foreach (var turn in History.Where(t => t.Id == request.Id).ToArray()) await Buffer.RemoveAsync(turn); Changed?.Invoke();
     }
-    internal void StopWaiting()
+    internal void StopWaiting(bool changingDestination = false)
     {
         if (Pending is not { } request) return;
         // This is an explicit end to receipt observation, never delivery evidence.
         // Save first: a failed journal replacement must keep the active blocker.
         Save(null);
         if (History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
+        {
+            if (changingDestination && (request.MayHaveSent || turn.Submitted))
+            {
+                turn.Failure = turn.Submitted ? OrdinaryTurnFailure.ObservationInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed;
+                turn.Complete = true;
+                turn.SessionOnly = !SaveHistoryEnabled;
+            }
             turn.SubmissionError = request.MayHaveSent
                 ? "Waiting stopped. Delivery or completion is unconfirmed; this message was not resent."
                 : "Waiting stopped. This message was not sent.";
+        }
         Changed?.Invoke();
     }
     async Task ArchiveOperationAsync(Func<Task> action)

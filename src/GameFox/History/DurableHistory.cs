@@ -149,7 +149,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             int fromTail = entries.Length - result.Count - 1;
             int page = fromTail < preload.Value ? 0 : 1 + (fromTail - preload.Value) / PageSize;
             var turn = new ChatTurn(entry.Id, entry.Chat, "") { Complete = true, Failure = entry.Failure,
-                Submitted = entry.Failure == null, GenerationComplete = entry.Failure == null };
+                Submitted = entry.Failure is null or OrdinaryTurnFailure.ObservationInterrupted or OrdinaryTurnFailure.ReplyInterrupted, GenerationComplete = entry.Failure == null };
             turn.SetArchivePage(new(this, entry, page), loaded: false);
             result.Add(turn);
         }
@@ -177,7 +177,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             image.SetDimensions(media.Width, media.Height); return image;
         }
         return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Failure = saved.Failure,
-            Submitted = saved.Failure == null, GenerationComplete = saved.Failure == null, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
+            Submitted = saved.Failure is null or OrdinaryTurnFailure.ObservationInterrupted or OrdinaryTurnFailure.ReplyInterrupted, GenerationComplete = saved.Failure == null, Origin = saved.Origin, AgentName = saved.AgentName, ImageName = saved.ImageName,
             SentImage = saved.Sent == null ? null : Import(saved.Sent), ResponseImages = saved.Received.Select(Import).ToArray() };
     }
     public static byte[] ReadImage(string path)

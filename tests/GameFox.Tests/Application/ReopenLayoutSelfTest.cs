@@ -14,7 +14,7 @@ internal static class ReopenLayoutSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "reopen-settings.json")); store.Save(new() { ConversationId = chatId });
         using var conversation = new UserConversation(browser, Path.Combine(directory, "reopen-user.json"));
-        using var controller = new SetupController(browser, store, conversation: conversation);
+        using var controller = ControllerFixture.Create(browser, store, conversation: conversation);
         await controller.StartAsync();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "reopen-fixture") };
         using var game = new Form { Text = "GameFox reopen layout fixture", FormBorderStyle = FormBorderStyle.None,
@@ -123,7 +123,7 @@ internal static class ReopenLayoutSelfTest
         bool autoScroll = Environment.GetCommandLineArgs().Contains("--follow-enabled");
         store.Save(new() { ConversationId = selected.ConversationId, ChatAutoScrollEnabled = autoScroll });
         var conversation = new UserConversation(browser, Path.Combine(directory, "paging-user.json"));
-        using var controller = new SetupController(browser, store, conversation: conversation);
+        using var controller = ControllerFixture.Create(browser, store, conversation: conversation);
         await controller.StartAsync();
         foreach (var turn in turns) conversation.Buffer.Add(turn);
         conversation.Buffer.ShowRecent(selected.HistoryPreload);

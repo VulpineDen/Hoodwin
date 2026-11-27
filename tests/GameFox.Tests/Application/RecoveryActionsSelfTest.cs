@@ -218,7 +218,7 @@ internal static class RecoveryActionsSelfTest
             Services = new(Browser, Path.Combine(folder, "service.json"));
             Conversation = new(Browser, Path.Combine(folder, "user.json"));
             var games = new GameSessions(Processes, Path.Combine(folder, "games.json"));
-            Controller = new(Browser, store, services: Services, games: games, conversation: Conversation, manageLifecycle: true);
+            Controller = ControllerFixture.Create(Browser, store, services: Services, games: games, conversation: Conversation, manageLifecycle: true);
         }
         public void Dispose() => Controller.Dispose();
     }

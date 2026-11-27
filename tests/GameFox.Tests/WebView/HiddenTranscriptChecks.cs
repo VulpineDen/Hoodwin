@@ -186,13 +186,37 @@ internal static class HiddenTranscriptChecks
         using var gameplay = new Fixture(Path.Combine(folder, "gameplay"), interactive: true, profile);
         var local = Path.Combine(folder, "queue-state");
         var store = new SettingsStore(Path.Combine(local, "settings.json"));
-        store.Save(new() { ConversationId = Chat });
-        var services = new ServiceCoordinator(fixture.Host, Path.Combine(local, "service.json"));
-        var conversation = new UserConversation(gameplay.Host, Path.Combine(local, "user.json"));
+        var providers = new ProviderCatalog(new ChatGptProvider(fixture.Host, gameplay.Host, fixture.Host.CreateSibling));
+        var services = new ServiceCoordinator(providers, Path.Combine(local, "service.json"));
+        var conversation = new UserConversation(providers, Path.Combine(local, "user.json"));
         var processes = new FixtureGame();
         var games = new GameSessions(processes, Path.Combine(local, "games.json"));
-        using var controller = new SetupController(fixture.Host, store, services: services, games: games, conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay.Host);
-        var startup = controller.StartAsync();
+        using var controller = new SetupController(providers, store, services: services, games: games, conversation: conversation, manageLifecycle: true);
+        await controller.StartAsync();
+        using var settings = new MainSettingsForm(controller);
+        settings.Show();
+        var clicking = SelectListedChatAsync();
+        Buttons(settings).Single(b => b.Text == "Choose or create chat").PerformClick();
+        await clicking;
+        static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
+        static IEnumerable<Button> Buttons(Control parent) => Descendants(parent).OfType<Button>();
+        async Task SelectListedChatAsync()
+        {
+            await Task.Yield();
+            ChatPickerForm? picker = null;
+            try
+            {
+                await Until(() => (picker = Application.OpenForms.OfType<ChatPickerForm>().FirstOrDefault()) != null && controller.PickerReady);
+                var provider = Descendants(picker!).OfType<ComboBox>().Single(c => c.AccessibleName == "Provider");
+                check("Settings opens the registered ChatGPT provider directly at its conversations",
+                    provider.Items.Count == 1 && provider.Text == "ChatGPT" && !Descendants(picker!).OfType<ComboBox>().Single(c => c.AccessibleName == "Agent or profile").Visible &&
+                    fixture.Sends.Count == 0);
+                Descendants(picker!).OfType<ListBox>().Single().SelectedIndex = 0;
+                Buttons(picker!).Single(b => b.Text == "Save selected chat").PerformClick();
+            }
+            finally { if (picker?.Visible == true) picker.Close(); }
+        }
+        var startup = Until(() => !controller.Busy);
         await Until(() => fixture.Sends.Count == 1);
         await fixture.Eval("localStorage.setItem('fixture-profile','shared')");
         var attaching = controller.AttachAsync(processes.Process);
@@ -217,12 +241,33 @@ internal static class HiddenTranscriptChecks
                 (await gameplay.Eval("localStorage.getItem('fixture-profile')")).GetString() == "shared" &&
                 fixture.Host.BrowserControl.CoreWebView2 == null && gameplay.Host.BrowserControl.CoreWebView2 != null);
             await ExternalTurnsAsync(gameplay, controller, conversation, check);
+            // Restore the fixture's native send handler after the competing-turn scenarios.
+            await gameplay.Eval("document.querySelector('[data-testid=send-button]').onclick=window.submitFixture");
+            using var bitmap = new Bitmap(4, 5);
+            using var bytes = new MemoryStream();
+            bitmap.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
+            var image = new ImageSelection(bytes.ToArray(), "fixture.png", "image/png", "fixture");
+            foreach (var caption in new[] { "Check the picture", "" })
+            {
+                var count = conversation.History.Count;
+                var sends = gameplay.Sends.Count;
+                await controller.SendImageAsync(Chat, caption, image);
+                var turn = conversation.History.Last();
+                const string prefix = "[GameFox | game=Fixture game]";
+                var expected = caption.Length == 0 ? prefix : prefix + " " + caption;
+                var uploaded = await gameplay.Eval("window.uploadedImage");
+                check("picker-selected destination receives one owned image turn, caption=" + (caption.Length > 0),
+                    gameplay.Sends.Count == sends + 1 && gameplay.Sends.Last() == expected &&
+                    uploaded.GetString() == Convert.ToBase64String(image.Bytes) &&
+                    conversation.History.Count == count + 1 && turn.Complete && turn.Failure == null &&
+                    turn.Text == caption && turn.Response == "Queued response" && turn.DisplayText(true) == caption && turn.DisplayText(false) == expected);
+            }
             var reconnect = controller.RefreshAsync();
             await Until(() => fixture.Sends.Count == 2);
             await fixture.Eval("window.finishHandshake()");
             await reconnect;
             check("reconnect detaches gameplay and sends only its own fresh handshake", controller.CanContinue &&
-                games.Current == null && gameplay.Sends.Count == 1 && conversation.Pending == null && controller.Settings.ConversationId == Chat &&
+                games.Current == null && gameplay.Sends.Count == 3 && conversation.Pending == null && controller.Settings.ConversationId == Chat &&
                 gameplay.Host.BrowserControl.CoreWebView2 == null && fixture.Host.BrowserControl.CoreWebView2 == null);
         } finally {
             if (!attaching.IsCompleted) controller.Cancel();
@@ -284,6 +329,18 @@ internal static class HiddenTranscriptChecks
         check("ordinary Send creates one fresh turn and retains the previous failed message",
             controller.CanSend && following.Id != failed.Id && following.Text == nextText && following.Response == "Next reply" &&
             following.Failure == null && conversation.History.Contains(failed) && await page.SendCount() == initial + 3);
+
+        await page.SetSubmission(Open("lost"));
+        var interrupted = controller.SendTextAsync(question);
+        await Until(() => conversation.Pending?.MessageId == "lost");
+        await page.Eval("document.querySelector('[data-turn-key=lost]').insertAdjacentHTML('beforeend',\"<div data-message-author-role='assistant'><div class='markdown'>Owned fragment</div></div>\")");
+        await Until(() => conversation.History.Last().Response == "Owned fragment");
+        await page.Eval("document.querySelector('[data-turn-key=lost]').remove()");
+        await interrupted;
+        var partial = conversation.History.Last();
+        check("loss of the submitted anchor retains only the observed fragment and ends observation",
+            partial.Submitted && partial.Failure == OrdinaryTurnFailure.ReplyInterrupted && partial.Response == "Owned fragment" &&
+            conversation.Pending == null && controller.CanSend && await page.HistoryReads() == 0 && await page.SendCount() == initial + 4);
     }
 
     static async Task Until(Func<bool> condition)
@@ -315,8 +372,8 @@ internal static class HiddenTranscriptChecks
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
                 core.WebResourceRequested += (_, e) => {
                     var html = "<!doctype html><style>.sr-only{position:absolute;width:1px;height:1px;overflow:hidden}</style>" +
-                        "<button data-testid='accounts-profile-button'>Account</button><main style='visibility:hidden'>" + transcript + "</main>" +
-                        "<form><div id='prompt-textarea' contenteditable='true'></div><button type='button' data-testid='send-button'>Send</button></form>" +
+                        "<nav><a href='/c/" + Chat + "'>Fixture conversation</a></nav><button data-testid='accounts-profile-button'>Account</button><main style='visibility:hidden'>" + transcript + "</main>" +
+                        "<form><div id='prompt-textarea' contenteditable='true'></div><input type='file' accept='image/png'><button type='button' data-testid='send-button'>Send</button></form>" +
                         "<script>window.sends=0;window.historyReads=0;document.querySelector('[data-testid=send-button]').onclick=()=>window.sends++;</script>" +
                         (interactive ? SubmissionScript : "");
                     e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)), 200, "OK", "Content-Type: text/html");
@@ -373,13 +430,23 @@ internal static class HiddenTranscriptChecks
 
         const string SubmissionScript = """
             <script>
-            document.querySelector('[data-testid=send-button]').onclick=()=>{
+            const input=document.querySelector('input[type=file]');
+            input.onchange=()=>{
+              if(!input.files.length)return;
+              const reader=new FileReader();
+              reader.onload=()=>{
+                window.uploadedImage=reader.result.split(',')[1];
+                const preview=document.createElement('img');preview.src=reader.result;input.form.append(preview);
+              };
+              reader.readAsDataURL(input.files[0]);
+            };
+            document.querySelector('[data-testid=send-button]').onclick=window.submitFixture=()=>{
               window.sends++;
               const editor=document.querySelector('#prompt-textarea'), text=editor.innerText;
               editor.replaceChildren();
               const id='u'+window.sends, turn=document.createElement('div');turn.dataset.turnKey=id;
               const user=document.createElement('div');user.dataset.messageAuthorRole='user';user.dataset.messageId=id;
-              user.append(document.createTextNode(text));turn.append(user);
+              user.append(document.createTextNode(text));const preview=input.form.querySelector('img');if(preview){user.append(preview);input.value='';}turn.append(user);
               const assistant=document.createElement('div');assistant.dataset.messageAuthorRole='assistant';assistant.dataset.messageId='a'+id;
               const content=document.createElement('div');content.className='markdown';assistant.append(content);turn.append(assistant);
               document.querySelector('main').append(turn);

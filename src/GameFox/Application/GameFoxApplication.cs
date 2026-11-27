@@ -19,12 +19,13 @@ internal sealed class GameFoxApplication : ApplicationContext
         var timing = new StartupTiming();
         var profile = new BrowserProfile(Path.Combine(privateDir, "browser-profile"));
         var browser = new SetupBrowser(profile, startupTiming: timing);
-        var gameplay = new SetupBrowser(profile, startupTiming: timing);
+        var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
+        var providers = new ProviderCatalog(provider);
         var processes = new WindowsGameProcesses();
-        controller = new(browser, new SettingsStore(Path.Combine(privateDir, "settings.json")),
-            services: new ServiceCoordinator(browser, Path.Combine(privateDir, "service-journal.json")),
+        controller = new(providers, new SettingsStore(Path.Combine(privateDir, "settings.json")),
+            services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
             games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
-            conversation: new UserConversation(gameplay, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing, gameplayBrowser: gameplay);
+            conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
         settings = new MainSettingsForm(controller);
         var menu = new ContextMenuStrip();
         menu.Items.Add("Settings", null, (_, _) => ShowSettings());

@@ -89,7 +89,7 @@ internal static class Stage2SelfTest
         var store = new SettingsStore(Path.Combine(directory, "stage2-settings.json"));
         var coordinator = new ServiceCoordinator(setupBrowser, Path.Combine(directory, "integrated-service.json"));
         var integratedProcesses = new FakeProcesses();
-        using var controller = new SetupController(setupBrowser, store, services: coordinator,
+        using var controller = ControllerFixture.Create(setupBrowser, store, services: coordinator,
             games: new GameSessions(integratedProcesses, Path.Combine(directory, "integrated-games.json")));
         await controller.StartAsync(); await controller.NewChatAsync();
         check("stage 2: choosing a new chat saves intent without a handshake", controller.State == ConnectionState.Connected && store.Load().ConversationId == null && store.Load().NewChatPending && setupBrowser.Sends == 0);
@@ -130,7 +130,7 @@ internal static class Stage2SelfTest
         check("debug: old settings default off without creating a timing log", !toggle.Checked && !controller.Timing.Enabled && !File.Exists(tracePath));
         toggle.Checked = true;
         await controller.RefreshAsync();
-        using (var restarted = new SetupController(new ServiceSetupBrowser(), store)) {
+        using (var restarted = ControllerFixture.Create(new ServiceSetupBrowser(), store)) {
             await restarted.StartAsync();
             check("debug: explicit toggle persists through selection and restart", restarted.Settings.DebugStartupTimingEnabled && restarted.Timing.Enabled && File.Exists(tracePath));
         }

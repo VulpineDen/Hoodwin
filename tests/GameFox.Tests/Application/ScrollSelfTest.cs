@@ -15,7 +15,7 @@ internal static class ScrollSelfTest
         var store = new SettingsStore(Path.Combine(directory, "scroll-settings.json")); store.Save(new() { ConversationId = chatId });
         var user = new UserConversation(transport, Path.Combine(directory, "scroll-user.json"));
         var processes = new Stage3SelfTest.FakeProcesses();
-        using var controller = new SetupController(setup, store, conversation: user,
+        using var controller = ControllerFixture.Create(setup, store, conversation: user,
             services: new ServiceCoordinator(setup, Path.Combine(directory, "scroll-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "scroll-games.json")));
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -111,7 +111,7 @@ internal static class ScrollSelfTest
             store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = enabled });
             var user = new UserConversation(browser, Path.Combine(root, "user.json"));
             var processes = new Stage3SelfTest.FakeProcesses();
-            using var controller = new SetupController(browser, store, conversation: user,
+            using var controller = ControllerFixture.Create(browser, store, conversation: user,
                 services: new ServiceCoordinator(browser, Path.Combine(root, "service.json")),
                 games: new GameSessions(processes, Path.Combine(root, "games.json")));
             await controller.StartAsync();
@@ -263,7 +263,7 @@ internal static class ScrollSelfTest
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = false });
         var user = new UserConversation(browser, Path.Combine(root, "user.json"));
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 40; i++) user.Buffer.Add(new("short-" + i, chatId, "Q " + i) { Complete = true, Response = "A " + i });
         await user.EndSessionAsync(); await user.BeginSessionAsync();

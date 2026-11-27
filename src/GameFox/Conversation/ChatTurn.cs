@@ -1,4 +1,7 @@
-internal sealed record HistoryOrigin(string? Provider = null, string? User = null, string? Game = null);
+internal sealed record HistoryOrigin(string? Provider = null, string? User = null, string? Game = null)
+{
+    public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+}
 
 internal static class GameMessagePrefix
 {

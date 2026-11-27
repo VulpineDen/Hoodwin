@@ -15,7 +15,7 @@ internal static class SetupSelfTest
                 "https://user@chatgpt.com/c/" + ChatId, "https://chatgpt.com/c/" + ChatId + "?x=1", "garbage" }
                 .All(x => GameFoxSettings.ParseConversation(x) == null));
         var browser = new FakeBrowser();
-        using var controller = new SetupController(browser, store);
+        using var controller = ControllerFixture.Create(browser, store);
         await controller.StartAsync();
         check("signed out startup does not open authentication automatically", controller.State == ConnectionState.SignInRequired && !browser.Visible);
         controller.SignIn();
@@ -37,7 +37,7 @@ internal static class SetupSelfTest
         check("selection saved only after target validation", controller.State == ConnectionState.Connected && store.Load().ConversationId == ChatId);
         controller.SetOverlay(false);
         check("overlay off retains selected conversation and browser", !store.Load().OverlayEnabled && store.Load().ConversationId == ChatId && !browser.Disposed);
-        using (var restart = new SetupController(new FakeBrowser { State = "signedIn" }, store)) {
+        using (var restart = ControllerFixture.Create(new FakeBrowser { State = "signedIn" }, store)) {
             await restart.StartAsync();
             check("restart restores saved conversation without setup", restart.State == ConnectionState.Connected && restart.Settings.ConversationId == ChatId && !restart.Settings.OverlayEnabled);
         }
@@ -62,7 +62,7 @@ internal static class SetupSelfTest
         await controller.MonitorAsync();
         check("session expiry has explicit recovery and retains settings", controller.State == ConnectionState.SignInRequired && !browser.Visible && store.Load().NewChatPending);
         var unknownBrowser = new FakeBrowser { State = "loading" };
-        using (var unknown = new SetupController(unknownBrowser, store, TimeSpan.Zero)) {
+        using (var unknown = ControllerFixture.Create(unknownBrowser, store, TimeSpan.Zero)) {
             await unknown.StartAsync();
             check("unknown page exits recognition wait with manual recovery", unknown.State == ConnectionState.SessionUnknown && unknown.CanSignIn && !unknown.CanSelectChat && !unknownBrowser.Visible);
             using (var recoveryForm = new PreviewForm(unknown)) {
@@ -75,7 +75,7 @@ internal static class SetupSelfTest
             await unknown.MonitorAsync();
             check("manual recovery hides browser and enables chat selection", !unknownBrowser.Visible && unknown.CanSelectChat && unknown.State == ConnectionState.ChooseChat);
         }
-        using (var verification = new SetupController(new FakeBrowser { State = "verification" }, store)) {
+        using (var verification = ControllerFixture.Create(new FakeBrowser { State = "verification" }, store)) {
             await verification.StartAsync();
             check("website verification requires explicit user action", verification.State == ConnectionState.SignInRequired && verification.CanSignIn && !verification.CanSelectChat);
         }
@@ -114,13 +114,13 @@ internal static class SetupSelfTest
             }
         }
         File.WriteAllText(file, "{broken");
-        using (var invalid = new SetupController(new FakeBrowser(), store)) {
+        using (var invalid = ControllerFixture.Create(new FakeBrowser(), store)) {
             await invalid.StartAsync();
             check("corrupt settings are reported and preserved", invalid.State == ConnectionState.Error && File.ReadAllText(file) == "{broken");
         }
         File.Delete(file);
         var closingBrowser = new FakeBrowser { State = "loading" };
-        var closing = new SetupController(closingBrowser, store);
+        var closing = ControllerFixture.Create(closingBrowser, store);
         var active = closing.StartAsync(); closing.Dispose(); await active;
         check("exit cancels pending work and disposes browser", closingBrowser.Disposed);
     }

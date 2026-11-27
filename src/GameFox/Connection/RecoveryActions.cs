@@ -8,13 +8,13 @@ internal sealed partial class SetupController
         conversation?.Pending != null || conversation?.Waiting != null || _recoveryStopPending;
     public bool CanStopWaiting => !Busy && !_drainingQueued && HasUnresolvedWork;
     bool InspectGameplay => conversation?.Pending != null && _gameTouched;
-    public bool CanOpenRecoveryBrowser => !Busy && (InspectGameplay ? !GameplayNeedsRecovery : _initialized && Recovery?.NeedsRecovery != true) && HasUnresolvedWork;
+    public bool CanOpenRecoveryBrowser => !Busy && (InspectGameplay ? !GameplayNeedsRecovery : _initialized && !Connection.NeedsRecovery) && HasUnresolvedWork;
     public string? LastRecoveryRecord { get; private set; }
 
     public void OpenRecoveryBrowser()
     {
         if (!CanOpenRecoveryBrowser) return;
-        try { (InspectGameplay ? Gameplay : browser).ShowSignIn(); }
+        try { (InspectGameplay ? Gameplay : Connection).ShowSignIn(); }
         catch (Exception ex) { ConnectionFailed(ConnectionState.ServiceError, "The ChatGPT page could not be opened. " + ex.Message); }
     }
 
@@ -45,6 +45,8 @@ internal sealed partial class SetupController
         Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
         try
         {
+            if (replacement != null) ReleaseGameAttachment();
+            await CloseChatPickerAsync();
             var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;
             while (!_preparingExit && (HasActiveWork || _drainingQueued))
             {
@@ -55,7 +57,7 @@ internal sealed partial class SetupController
             if (_preparingExit) return;
             if (HasUnresolvedWork)
             {
-                await StopWaitingAsync(_disconnectRequested ? "disconnect" : "reconnect");
+                await StopWaitingAsync(replacement != null ? "destination_change" : _disconnectRequested ? "disconnect" : "reconnect");
                 if (HasUnresolvedWork || _preparingExit)
                 {
                     HandshakeStatus = "Failed · " + Message;
@@ -63,14 +65,13 @@ internal sealed partial class SetupController
                     return;
                 }
             }
-            bool detach = _disconnectRequested || (!keepAttachment && replacement == null);
-            if (detach) await ResetGameSessionAsync();
+            bool detach = _disconnectRequested || !keepAttachment;
+            if (detach) await ResetGameSessionAsync(attachmentReleased: replacement != null);
             else
             {
                 _attachmentId = null;
                 _gamePageReady = false;
                 _gameError = null;
-                _beforePicker = null;
             }
             if (_preparingExit) return;
             using (var reset = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
@@ -81,10 +82,9 @@ internal sealed partial class SetupController
                 {
                     if (detach) BrowserRecoveryStarted?.Invoke();
                     await ReleaseGameplayAsync();
-                    if (_initialized || _browserTouched || Recovery?.NeedsRecovery == true)
+                    if (_initialized || _browserTouched || Connection.NeedsRecovery)
                     {
-                        if (browser is IIdleBrowser idle) await idle.ReleaseAsync(reset.Token);
-                        else if (Recovery != null) await Recovery.RecreateAsync(reset.Token);
+                        await Connection.ReleaseAsync(reset.Token);
                     }
                     _initialized = false;
                     _browserTouched = false;
@@ -92,7 +92,11 @@ internal sealed partial class SetupController
                 }
                 finally { FinishOperation(); }
             }
-            if (replacement != null) SaveSelection(replacement);
+            if (replacement != null)
+            {
+                SaveSelection(replacement);
+                ActivateScope(Settings.Scope);
+            }
             if (_disconnectRequested)
             {
                 if (!detach) await ResetGameSessionAsync();
@@ -146,14 +150,14 @@ internal sealed partial class SetupController
             // Both owners retain their own blocker if their atomic replacement
             // fails. The preserved combined record also covers a partial commit.
             services?.StopWaiting();
-            conversation?.StopWaiting();
+            conversation?.StopWaiting(changingDestination: reason == "destination_change");
             _recoveryStopPending = false;
             _attachmentId = null;
             _gamePageReady = false;
             _cleanupRequested = false;
             conversation?.RefreshPresentation();
             if (_gameTouched) Gameplay.HideSignIn();
-            browser.HideSignIn();
+            Connection.HideSignIn();
             if (!_reconnecting)
             {
                 _connectionActive = false;
@@ -169,10 +173,10 @@ internal sealed partial class SetupController
         finally { _resettingHistory = false; Changed?.Invoke(); }
         if (State == ConnectionState.Connected && !_reconnecting && games?.Current != null)
             await ReleaseConnectionIfIdleAsync();
-        if (State == ConnectionState.Connected && games?.Current == null)
+        if (!_reconnecting && State == ConnectionState.Connected && games?.Current == null)
         {
             var message = Message;
-            if (!_reconnecting && _gameTouched)
+            if (_gameTouched)
             {
                 _cleanupRequested = true;
                 await ContinueLifecycleAsync();

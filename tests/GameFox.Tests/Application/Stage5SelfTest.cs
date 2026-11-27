@@ -43,7 +43,7 @@ internal static class Stage5SelfTest
         File.WriteAllText(settingsPath, JsonSerializer.Serialize(new { ConversationId = Chat, AttachHotkey = new HotkeySpec(3, (int)Keys.F10), BlockGameInput = true }));
         Check("old settings migrate without conflicting with an existing F10 binding", store.Load().ScreenshotHotkey == new HotkeySpec(3, (int)Keys.F11));
         store.Save(new() { ConversationId = Chat });
-        using var controller = new SetupController(browser, store,
+        using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "stage5-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "stage5-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);

@@ -105,6 +105,7 @@
     return observeResponse(own);
   }
   if (p.action === 'inspect') {
+    if (operation.messageId) return {state:'error', reason:'unowned_message'};
     if (multiple) return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
     return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
   }

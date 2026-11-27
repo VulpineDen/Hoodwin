@@ -36,7 +36,7 @@ internal static class RecoveryChecks
         var fake = new FakeBrowser();
         var conversation = new UserConversation(fake, Path.Combine(folder, "user.json"));
         var services = new ServiceCoordinator(fake, Path.Combine(folder, "service.json"));
-        using var controller = new SetupController(fake, Store(folder), services: services, conversation: conversation);
+        using var controller = ControllerFixture.Create(fake, Store(folder), services: services, conversation: conversation);
         int recoveryNotifications = 0;
         controller.BrowserRecoveryStarted += () => recoveryNotifications++;
         await controller.StartAsync();
@@ -162,7 +162,7 @@ internal static class RecoveryChecks
         var local = Path.Combine(folder, "native");
         var user = new UserConversation(host, Path.Combine(local, "user.json"));
         var services = new ServiceCoordinator(host, Path.Combine(local, "service.json"));
-        using var controller = new SetupController(host, Store(local), services: services, conversation: user);
+        using var controller = ControllerFixture.Create(host, Store(local), services: services, conversation: user);
         await controller.StartAsync();
         check("native fixture checks selection in a hidden host without a send", controller.CanContinue && !host.Visible && sends == 0);
         async Task Crash() {

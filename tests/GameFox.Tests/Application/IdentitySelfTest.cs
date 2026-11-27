@@ -24,7 +24,7 @@ internal static class IdentitySelfTest
         store.Save(new() { ConversationId = Chat });
         var user = new UserConversation(browser, Path.Combine(directory, "identity-user.json"));
         var processes = new Stage3SelfTest.FakeProcesses();
-        using var controller = new SetupController(browser, store, services: services, conversation: user,
+        using var controller = ControllerFixture.Create(browser, store, services: services, conversation: user,
             games: new GameSessions(processes, Path.Combine(directory, "identity-games.json")), manageLifecycle: true);
         await controller.StartAsync();
         Check("startup obtains identity through one connection check", controller.CanContinue && !controller.GameReady &&

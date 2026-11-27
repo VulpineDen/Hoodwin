@@ -34,7 +34,8 @@ internal sealed class WebViewHarness : Form
         results.Add(new {name,pass}); if(!pass) throw new Exception(name+": "+result);
     }
     async Task SetupChecks() {
-        var script = BrowserScripts.Setup.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        var setup = BrowserScripts.Setup.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        var script = setup + "(false)";
         const string id = "12345678-1234-1234-1234-123456789abc";
         const string account = "<button data-testid='accounts-profile-button'>Account</button>";
         const string editor = "<form><div id='prompt-textarea' contenteditable='true'></div></form>";
@@ -66,6 +67,15 @@ internal sealed class WebViewHarness : Form
         await Test("setup: unavailable conversation is not connected", account + editor + "<div role='alert'>Unable to load conversation</div>", "unavailable");
         await Test("setup: existing new-chat draft is detected", account + "<div id='prompt-textarea' contenteditable='true'>Keep my draft</div>", "signedIn", draft: true);
         await Test("setup: existing attachment preview is detected", account + "<form><div id='prompt-textarea' contenteditable='true'></div><img src='data:image/png;base64,iVBORw0KGgo='></form>", "signedIn", draft: true);
+        var pickerHtml = account + editor + $"<nav><a href='/c/{id}'>Listed chat</a></nav>" +
+            "<article data-message-author-role='assistant'><aside><a href='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'>Private text</a></aside></article>";
+        await Eval("document.body.innerHTML=" + JsonSerializer.Serialize(pickerHtml) +
+            ";for(const e of [document.querySelector('#prompt-textarea'),document.querySelector('article a')])" +
+            "for(const key of ['innerText','textContent'])Object.defineProperty(e,key,{get(){throw Error('payload_read')}})");
+        using var metadata = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
+        var list = metadata.RootElement.GetProperty("chats");
+        results.Check("picker reads only sidebar metadata, skipping the composer and conversation links inside earlier replies",
+            list.GetArrayLength() == 1 && list[0].GetProperty("id").GetString() == id && !metadata.RootElement.TryGetProperty("serviceDraft", out _));
     }
     async Task HiddenBrowserCheck() {
         var fixture = Path.Combine(root, "hidden-fixture");

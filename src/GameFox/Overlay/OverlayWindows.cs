@@ -457,7 +457,7 @@ internal sealed class ResponseToast : PassiveOverlay
         if (pinnedTurn != turn) { ReleaseContent(); historyPin = buffer?.Pin(turn); pinnedTurn = turn; }
         refreshContent = null;
         text.SetExperimentalRender(experimentalTextRender);
-        text.UpdateText(turn.FailureText ?? (turn.Response.Length > 0 ? turn.Response : turn.ResponseImages.Length > 0 ? "" : turn.SubmissionError ?? "Waiting for " + agentName + "…"), turn.ResponseMarkdown && turn.Response.Length > 0);
+        text.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.SubmissionError ?? "Waiting for " + agentName + "…"), turn.ResponseMarkdown && turn.Response.Length > 0);
         refreshContent = () => Present(turn, receiving, hotkey, screenWidth, screenHeight, agentName, buffer, experimentalTextRender);
         media.Present(turn.ResponseImages, buffer?.Images);
         heading.Text = turn.Failure != null ? "GameFox · Failed" : agentName + (turn.Complete ? " · response complete" : receiving ? " · receiving response…" : " · response interrupted");

@@ -39,7 +39,7 @@ internal static class HdrSelfTest
         Check("SDR correction bypass preserves every original channel", Enumerable.Range(0, 16).All(y => Enumerable.Range(0, 16).All(x => sdrPixels.GetPixel(x, y) == sdrOn.GetPixel(x, y) && sdrOn.GetPixel(x, y) == sdrOff.GetPixel(x, y))));
         var store = new SettingsStore(Path.Combine(directory, "hdr-settings.json"));
         Check("old or missing settings default to correction off", !store.Load().HdrCorrectionEnabled);
-        using var controller = new SetupController(new Stage3SelfTest.FakeBrowser(), store);
+        using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
         await controller.StartAsync();
         using var panel = new GameSessionPanel(controller);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -79,7 +79,7 @@ internal static class HdrSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "hdr-native-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "hdr-native-settings.json"));
         store.Save(new() { ConversationId = chat });
-        using var controller = new SetupController(browser, store,
+        using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "hdr-native-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "hdr-native-game.json")),
             conversation: new UserConversation(browser, Path.Combine(directory, "hdr-native-user.json")));

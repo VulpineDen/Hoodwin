@@ -14,6 +14,7 @@ internal static class ReconnectSelfTest
         var settingsStore = new SettingsStore(settingsFile);
         File.WriteAllText(settingsFile, JsonSerializer.Serialize(new { Version = 1, ConversationId = Chat }));
         Check("older settings default the handshake deadline to fifteen seconds", settingsStore.Load().HandshakeTimeoutSeconds == 15);
+        Check("legacy selection restores the signed-in ChatGPT destination", settingsStore.Load().SelectedChat is { Id: Chat, Scope: var scope } && scope == ChatGptProvider.SignedInAccount);
         using (var f = new Fixture(settingsFolder)) {
             await f.Controller.StartAsync();
             using (var form = new MainSettingsForm(f.Controller) { Opacity = 0, ShowInTaskbar = false }) {
@@ -315,7 +316,7 @@ internal static class ReconnectSelfTest
             Services = new(Browser, Path.Combine(folder, "service.json"));
             Conversation = new(Browser, Path.Combine(folder, "user.json"));
             var games = new GameSessions(Processes, Path.Combine(folder, "games.json"));
-            Controller = new(Browser, store, services: Services, games: games, conversation: Conversation, manageLifecycle: true,
+            Controller = ControllerFixture.Create(Browser, store, picker: () => new FakeBrowser(), services: Services, games: games, conversation: Conversation, manageLifecycle: true,
                 handshakeTimeout: handshakeTimeout);
             Controller.SessionResourcesReleased += () => ResourceReleases++;
         }

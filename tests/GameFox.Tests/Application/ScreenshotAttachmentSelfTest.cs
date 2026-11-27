@@ -23,7 +23,7 @@ internal static class ScreenshotAttachmentSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "preview-settings.json")); store.Save(new() { NewChatPending = true });
         var conversation = new UserConversation(browser, Path.Combine(directory, "preview-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "preview-game.json")), conversation: conversation, manageLifecycle: true);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
@@ -377,7 +377,7 @@ internal static class ScreenshotAttachmentSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "native-preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "native-preview-settings.json")); store.Save(new() { ConversationId = chatId });
         using var conversation = new UserConversation(browser, Path.Combine(directory, "native-preview-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "native-preview-service.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "native-preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "native-preview-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));

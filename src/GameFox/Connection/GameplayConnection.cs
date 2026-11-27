@@ -3,8 +3,8 @@
 internal sealed partial class SetupController
 {
     const int GameplayPageTimeoutSeconds = 45;
-    ISetupBrowser Gameplay => gameplayBrowser ?? browser;
-    bool GameplayNeedsRecovery => (Gameplay as IRecoverableBrowser)?.NeedsRecovery == true;
+    IDestinationChannel Gameplay => provider.Gameplay;
+    bool GameplayNeedsRecovery => Gameplay.NeedsRecovery;
     TaskCompletionSource<bool> _connectionReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     CancellationTokenSource? _gameSetup;
     bool _connecting, _gameTouched, _gamePageReady, _releasingGame;
@@ -71,14 +71,11 @@ internal sealed partial class SetupController
             }
             if (!await connection.WaitAsync(setup.Token)) return;
             setup.Token.ThrowIfCancellationRequested();
-            var path = "/c/" + Settings.ConversationId;
             setup.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
-            Gameplay.HideSignIn();
-            await Gameplay.NavigateAsync("https://chatgpt.com" + path, setup.Token);
-            var page = await RecognizePageAsync(Gameplay, setup.Token);
+            var page = await Gameplay.OpenAsync(Settings.Scope, Settings.ConversationId, setup.Token);
             setup.Token.ThrowIfCancellationRequested();
             if (attachment != _attachmentId || !_connectionActive) return;
-            if (page?.State != "signedIn" || page.Path.TrimEnd('/') != path)
+            if (page?.State != "signedIn" || !page.Matches(Settings.ConversationId))
                 throw new IOException("The selected gameplay chat is unavailable. Open Settings and use Connect.");
             _gamePageReady = true;
             Set(ConnectionState.Ready);
@@ -104,7 +101,7 @@ internal sealed partial class SetupController
         _releasingGame = true;
         try
         {
-            if (Gameplay is IIdleBrowser idle) await idle.ReleaseAsync(_lifetime.Token);
+            await Gameplay.ReleaseAsync(_lifetime.Token);
             _gameTouched = false;
         }
         finally { _releasingGame = false; Changed?.Invoke(); }

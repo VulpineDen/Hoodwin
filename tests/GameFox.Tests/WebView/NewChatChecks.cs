@@ -48,7 +48,7 @@ internal static class NewChatChecks
         var store = new SettingsStore(Path.Combine(folder, "settings.json"));
         store.Save(new() { ConversationId = Chat, ConversationTitle = "Deleted fixture" });
         var services = new ServiceCoordinator(browser, Path.Combine(folder, "service.json"));
-        using var controller = new SetupController(browser, store, services: services, manageLifecycle: true);
+        using var controller = ControllerFixture.Create(browser, store, services: services, manageLifecycle: true);
         var startup = controller.StartAsync();
         if (fallback is MissingChatPage.LateHome or MissingChatPage.LateErrorPage or MissingChatPage.DifferentThread)
         {
@@ -116,6 +116,7 @@ internal static class NewChatChecks
         var connection = new SetupBrowser(profile, configure: Configure, startupTiming: timing);
         var gameplay = new SetupBrowser(profile, configure: Configure);
         var store = new SettingsStore(Path.Combine(folder, "settings.json"));
+        store.Save(new() { SaveHistoryEnabled = false });
         if (HasRestoredDraft(outcome))
         {
             store.Save(new() { NewChatPending = true });
@@ -128,7 +129,7 @@ internal static class NewChatChecks
         var games = new GameSessions(processes, Path.Combine(folder, "games.json"));
         var services = new ServiceCoordinator(connection, Path.Combine(folder, "service.json"));
         var conversation = new UserConversation(gameplay, Path.Combine(folder, "user.json"));
-        using var controller = new SetupController(connection, store, services: services, games: games,
+        using var controller = ControllerFixture.Create(connection, store, services: services, games: games,
             conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay,
             handshakeTimeout: TimeSpan.FromSeconds(outcome == Outcome.Timeout ? 3 : 15));
 
@@ -207,6 +208,9 @@ internal static class NewChatChecks
                 controller.State == ConnectionState.ServiceError && controller.Message.Contains(reason) &&
                 !controller.CanAttach && !services.IsVerified(Chat) && !services.IsVerified(OtherChat) &&
                 store.Load().ConversationId != OtherChat);
+            if (outcome == Outcome.SwitchChat)
+                check("confirmed creation survives its failed handshake with local history disabled",
+                    !store.Load().SaveHistoryEnabled && store.Load().ConversationId == Chat && !store.Load().NewChatPending);
             if (outcome == Outcome.Timeout)
             {
                 await controller.ReconnectAsync();

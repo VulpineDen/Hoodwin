@@ -21,6 +21,8 @@ internal sealed partial class SetupBrowser
         private readonly Stopwatch _stable = Stopwatch.StartNew();
         private Stopwatch? _comparisonWait;
         private ServiceRequest _current = request;
+        // Missing-chat recovery applies only to a connection opened on a saved thread.
+        private readonly string? _checkedChat = request is { Kind: "connection", IntroductionMessageId: null } ? request.ConversationId : null;
         private readonly string _submittedText = request.SubmittedText;
         private ServicePhase? _phase;
         private string _failureReason = "transport_error";
@@ -47,6 +49,11 @@ internal sealed partial class SetupBrowser
                 }
                 token.ThrowIfCancellationRequested();
                 return receipt;
+            }
+            catch (IOException error) when (error is not OrdinaryTurnException && _current.Kind == "user" &&
+                _current.MayHaveSent && _failureReason != "checkpoint_failed" && !token.IsCancellationRequested)
+            {
+                throw new OrdinaryTurnException(_current.MessageId == null ? OrdinaryTurnFailure.ReplyUnconfirmed : OrdinaryTurnFailure.ReplyInterrupted);
             }
             catch (Exception error) when (_current.Kind is "connection" or "game" or "introduction")
             {
@@ -159,14 +166,14 @@ internal sealed partial class SetupBrowser
             _adapterReason = result.TryGetProperty("reason", out var reason) ? reason.GetString() : null;
             // The thread shell and composer can mount before ChatGPT discovers a
             // deleted conversation. Confirm the fallback page before retiring a check.
-            if (request is { Kind: "connection", ConversationId: not null, IntroductionMessageId: null } &&
+            if (_checkedChat != null &&
                 (_adapterReason is "wrong_chat" or "history_boundary_missing") &&
                 (!_current.MayHaveSent || action == "send"))
             {
                 var page = await host.ReadAsync(token);
                 var path = page.Path.TrimEnd('/');
                 bool returnedHome = path == "" && page.State is "signedIn" or "loading" or "unavailable";
-                if (returnedHome || (path == "/c/" + request.ConversationId && page.State == "unavailable"))
+                if (returnedHome || (path == "/c/" + _checkedChat && page.State == "unavailable"))
                 {
                     // A synchronous rejection of the Send action precedes its click.
                     if (action == "send")

@@ -7,12 +7,13 @@ internal sealed record ChatPosition(double X, double Y)
     [JsonIgnore] public bool Valid => double.IsFinite(X) && double.IsFinite(Y) && X is >= 0 and <= 1 && Y is >= 0 and <= 1;
 }
 
-internal sealed record ChatSelection(string? Id, string? Title);
+internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null);
 
 internal sealed record GameFoxSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
+    public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
@@ -39,20 +40,9 @@ internal sealed record GameFoxSettings
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
-    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle) : null;
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope) : null;
 
-    public static string? ParseConversation(string value)
-    {
-        value = value.Trim();
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-        {
-            if (uri.Scheme != "https" || uri.Host != "chatgpt.com" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0) return null;
-            var parts = uri.AbsolutePath.TrimEnd('/').Split('/');
-            if (parts.Length != 3 || parts[1] != "c") return null;
-            value = parts[2];
-        }
-        return Guid.TryParseExact(value, "D", out var id) ? id.ToString("D") : null;
-    }
+    public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
 
     public void Validate()
     {
@@ -71,7 +61,7 @@ internal sealed record GameFoxSettings
         HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
         if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
-        if (Version != CurrentVersion || (ConversationId != null && ParseConversation(ConversationId) != ConversationId) || (ConversationId != null && NewChatPending))
+        if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
             throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
     }
 }

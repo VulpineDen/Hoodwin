@@ -48,7 +48,7 @@ internal sealed partial class SetupController
             if (!keepUnsentImage && (conversation.Pending?.Id == queued.Turn.Id || queued.Turn.Submitted || queued.Turn.Complete)) conversation.RetireWaiting();
             else conversation.SetWaitingError("Not sent. " + Message);
             _drainingQueued = false;
-            if (_attachmentId != queued.Context && conversation.Pending == null) CancelQueuedAtGameExit();
+            if (!_reconnecting && _attachmentId != queued.Context && conversation.Pending == null) CancelQueuedAtGameExit();
             conversation.RefreshPresentation();
             Changed?.Invoke();
         }

@@ -60,7 +60,7 @@ internal sealed class SetupDiagnostics : Form
     {
         // Exercise actual selection without replacing the user's saved selection or sending.
         var temporarySettings = Path.Combine(root, "private", "validation-" + Guid.NewGuid().ToString("N") + ".json");
-        using var controller = new SetupController(browser, new SettingsStore(temporarySettings));
+        using var controller = ControllerFixture.Create(browser, new SettingsStore(temporarySettings));
         using var cancellation = token.Register(controller.Cancel);
         void Record(string name, bool pass) {
             results.Add(new { name, pass, state = controller.State.ToString(), chatCount = controller.Chats.Count, browserHidden = !browser.Visible });
@@ -98,7 +98,7 @@ internal sealed class SetupDiagnostics : Form
         var browser = new SetupBrowser(Path.Combine(privateDir, "browser-profile"));
         using var guard = new CancellationTokenSource();
         var services = new ServiceCoordinator(new NoSendBrowser(browser, guard), Path.Combine(work, "service.json"));
-        using var controller = new SetupController(browser, store, services: services, manageLifecycle: true);
+        using var controller = ControllerFixture.Create(browser, store, services: services, manageLifecycle: true);
         await controller.StartAsync();
         Console.WriteLine($"{controller.State}: {controller.Message} Handshake: {controller.HandshakeStatus}.");
         if (guard.IsCancellationRequested || controller.State != ConnectionState.Unavailable ||

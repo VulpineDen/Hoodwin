@@ -1,5 +1,3 @@
-using System.Collections.ObjectModel;
-
 // The idle shell shows only the saved active chat. Browsing chats has an explicit,
 // temporary browser lifetime in ChatPickerForm, separate from a game attachment.
 internal class MainSettingsForm : Form
@@ -11,6 +9,7 @@ internal class MainSettingsForm : Form
 
     readonly SetupController controller;
     readonly Label active = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, Font = new Font(SystemFonts.MessageBoxFont!.FontFamily, ActiveChatFontSizePoints, FontStyle.Bold) };
+    readonly Label providerName = new() { AutoSize = true };
     readonly Label status = new() { AutoSize = true, MaximumSize = ConnectionLabelMaximumSize, Margin = SectionMargin, AccessibleName = "Connection status" };
     readonly Button connect = new() { Text = "Connect", AutoSize = true };
     readonly Button applyTimeout = new() { Text = "Apply", AccessibleName = "Apply handshake timeout", AutoSize = true };
@@ -37,8 +36,8 @@ internal class MainSettingsForm : Form
         Text = "GameFox — Welcome and settings"; Size = SettingsLayout.WindowSize; MinimumSize = SettingsLayout.MinimumWindowSize; StartPosition = FormStartPosition.CenterScreen;
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = SettingsLayout.PagePadding, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         panel.Controls.Add(new Label { Text = "GameFox", Font = new(Font.FontFamily, SettingsLayout.WindowTitleFontSizePoints, FontStyle.Bold), AutoSize = true });
-        panel.Controls.Add(new Label { Text = "Active ChatGPT conversation", AutoSize = true, Margin = activeChatHeadingMargin });
-        panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(status);
+        panel.Controls.Add(new Label { Text = "Active conversation", AutoSize = true, Margin = activeChatHeadingMargin });
+        panel.Controls.Add(providerName); panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(status);
         var actions = new FlowLayoutPanel { AutoSize = true }; actions.Controls.Add(connect); actions.Controls.Add(disconnect); actions.Controls.Add(signIn); actions.Controls.Add(cancel); actions.Controls.Add(discard); panel.Controls.Add(actions);
         var recoveryActions = new FlowLayoutPanel { AutoSize = true }; recoveryActions.Controls.Add(openRecovery); recoveryActions.Controls.Add(stopWaiting); panel.Controls.Add(recoveryActions);
         var timeoutRow = new FlowLayoutPanel { AutoSize = true, Margin = timeoutRowMargin };
@@ -60,7 +59,7 @@ internal class MainSettingsForm : Form
         openRecovery.Click += (_, _) => controller.OpenRecoveryBrowser();
         stopWaiting.Click += async (_, _) => {
             if (controller.CanStopWaiting && MessageBox.Show(this,
-                "Stop waiting for the unresolved exchange? It may already exist in ChatGPT. GameFox will not resend it or mark it successful. Any queued message will remain unsent. A private recovery record will preserve the available receipt and payload, except content you cleared from history.",
+                $"Stop waiting for the unresolved exchange? It may already exist in {controller.ProviderName}. GameFox will not resend it or mark it successful. Any queued message will remain unsent. A private recovery record will preserve the available receipt and payload, except content you cleared from history.",
                 "Stop waiting", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
                 await controller.StopWaitingAsync();
         };
@@ -85,6 +84,7 @@ internal class MainSettingsForm : Form
     {
         if (IsDisposed) return;
         rendering = true;
+        providerName.Text = controller.ProviderName + (controller.Settings.Scope.AgentId is { } agent ? " · " + agent : "");
         active.Text = controller.Settings.NewChatPending ? "New chat — created on connection" : controller.Settings.ConversationId == null ? "No chat selected" : controller.Settings.ConversationTitle ?? controller.Settings.ConversationId;
         status.Text = controller.SettingsStatus;
         connect.Enabled = controller.CanConnect;
@@ -93,6 +93,7 @@ internal class MainSettingsForm : Form
         signIn.Visible = controller.CanSignIn; signIn.Enabled = controller.CanSignIn;
         cancel.Visible = cancel.Enabled = controller.CanCancelMessageOperation;
         discard.Visible = controller.CanDiscardIdleImage; discard.Enabled = controller.CanDiscardIdleImage;
+        openRecovery.Text = "Open " + controller.ProviderName;
         openRecovery.Visible = controller.CanOpenRecoveryBrowser; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
         stopWaiting.Visible = controller.CanStopWaiting; stopWaiting.Enabled = controller.CanStopWaiting;
         if (displayedTimeout != controller.Settings.HandshakeTimeoutSeconds)
@@ -115,7 +116,7 @@ internal class ChatPickerForm : Form
     static readonly Padding PickerPadding = new(20);
     static readonly Size PickerSize = new(720, 540);
     static readonly Size MinimumPickerSize = new(620, 460);
-    static readonly int[] RowHeights = [66, 40, SettingsLayout.FillRemainingHeight, 34, 42, 42];
+    static readonly int[] RowHeights = [42, 42, 44, 40, SettingsLayout.FillRemainingHeight, 34, 42, 42];
 
     readonly SetupController controller;
     readonly Label status = new() { Dock = DockStyle.Fill, AccessibleName = "Connection status" };
@@ -125,7 +126,11 @@ internal class ChatPickerForm : Form
     readonly Button refresh = new() { Text = "Refresh", AutoSize = true };
     readonly Button save = new() { Text = "Save selected chat", AutoSize = true };
     readonly Button create = new() { Text = "Use new chat", AutoSize = true };
-    ReadOnlyCollection<ChatChoice>? listed;
+    readonly ComboBox providers = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ITransportProvider.DisplayName), AccessibleName = "Provider" };
+    readonly ComboBox agents = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ProviderAgent.Title), AccessibleName = "Agent or profile" };
+    readonly FlowLayoutPanel agentRow = new() { Dock = DockStyle.Fill };
+    IReadOnlyList<ProviderAgent>? listedAgents;
+    IReadOnlyList<ChatChoice>? listed;
     bool rendering, closing;
     public ChatPickerForm(SetupController controller)
     {
@@ -135,15 +140,37 @@ internal class ChatPickerForm : Form
         foreach (var height in RowHeights)
             layout.RowStyles.Add(height == SettingsLayout.FillRemainingHeight
                 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.Absolute, height));
-        layout.ColumnStyles.Add(new(SizeType.Percent, 100)); layout.Controls.Add(status, 0, 0);
-        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(refresh); layout.Controls.Add(auth, 0, 1);
-        layout.Controls.Add(chats, 0, 2); layout.Controls.Add(conversation, 0, 3);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill }; actions.Controls.Add(save); actions.Controls.Add(create); layout.Controls.Add(actions, 0, 4);
-        var done = new Button { Text = "Cancel", AutoSize = true }; done.Click += (_, _) => Close(); layout.Controls.Add(done, 0, 5); Controls.Add(layout);
+        layout.ColumnStyles.Add(new(SizeType.Percent, 100));
+        var providerRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
+        providerRow.Controls.Add(new Label { Text = "Provider", AutoSize = true }); providerRow.Controls.Add(providers);
+        layout.Controls.Add(providerRow, 0, 0);
+        agentRow.Controls.Add(new Label { Text = "Agent or profile", AutoSize = true }); agentRow.Controls.Add(agents);
+        layout.Controls.Add(agentRow, 0, 1);
+        providers.Items.AddRange(controller.Providers.ToArray());
+        providers.SelectedItem = controller.Providers.FirstOrDefault(p => p.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId);
+        providers.SelectedIndexChanged += async (_, _) => {
+            if (!rendering && providers.SelectedItem is ITransportProvider selected)
+            {
+                conversation.Clear();
+                await controller.BrowseAsync(selected.DefaultScope);
+            }
+        };
+        agents.SelectedIndexChanged += async (_, _) => {
+            if (!rendering && agents.SelectedItem is ProviderAgent agent)
+            {
+                conversation.Clear();
+                await controller.BrowseAsync(controller.PickerScope with { AgentId = agent.Id });
+            }
+        };
+        layout.Controls.Add(status, 0, 2);
+        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(refresh); layout.Controls.Add(auth, 0, 3);
+        layout.Controls.Add(chats, 0, 4); layout.Controls.Add(conversation, 0, 5);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill }; actions.Controls.Add(save); actions.Controls.Add(create); layout.Controls.Add(actions, 0, 6);
+        var done = new Button { Text = "Cancel", AutoSize = true }; done.Click += (_, _) => Close(); layout.Controls.Add(done, 0, 7); Controls.Add(layout);
         conversation.Text = controller.Settings.ConversationId ?? "";
         chats.SelectedIndexChanged += (_, _) => { if (!rendering && chats.SelectedItem is ChatChoice chat) conversation.Text = chat.Id; };
         conversation.TextChanged += (_, _) => { if (!rendering) Render(); };
-        signIn.Click += (_, _) => controller.SignIn();
+        signIn.Click += (_, _) => controller.SignInToPicker();
         refresh.Click += async (_, _) => await controller.OpenChatPickerAsync();
         save.Click += async (_, _) => { var selecting = controller.SelectAsync(conversation.Text); if (!controller.ChatPickerOpen) Close(); await selecting; };
         create.Click += async (_, _) => { var selecting = controller.NewChatAsync(); if (!controller.ChatPickerOpen) Close(); await selecting; };
@@ -167,13 +194,23 @@ internal class ChatPickerForm : Form
     void Render()
     {
         if (IsDisposed) return;
-        rendering = true; status.Text = controller.Message;
-        var id = GameFoxSettings.ParseConversation(conversation.Text);
-        if (!ReferenceEquals(listed, controller.Chats)) { listed = controller.Chats; chats.BeginUpdate(); chats.Items.Clear(); chats.Items.AddRange(listed.ToArray()); chats.EndUpdate(); }
-        chats.SelectedItem = controller.Chats.FirstOrDefault(chat => chat.Id == id);
-        signIn.Enabled = controller.CanSignIn; refresh.Enabled = !controller.Busy;
+        rendering = true; status.Text = controller.PickerMessage;
+        var id = controller.ParsePickerInput(conversation.Text);
+        if (!ReferenceEquals(listed, controller.PickerChats)) { listed = controller.PickerChats; chats.BeginUpdate(); chats.Items.Clear(); chats.Items.AddRange(listed.ToArray()); chats.EndUpdate(); }
+        chats.SelectedItem = controller.PickerChats.FirstOrDefault(chat => chat.Id == id);
+        if (!ReferenceEquals(listedAgents, controller.PickerAgents))
+        {
+            listedAgents = controller.PickerAgents;
+            agents.Items.Clear(); agents.Items.AddRange(listedAgents.ToArray());
+        }
+        agents.SelectedItem = controller.PickerAgents.FirstOrDefault(agent => agent.Id == controller.PickerScope.AgentId);
+        agentRow.Visible = agents.Items.Count != 0;
+        var layout = (TableLayoutPanel)agentRow.Parent!;
+        layout.RowStyles[1].Height = agents.Items.Count != 0 ? RowHeights[1] : 0;
+        providers.Enabled = agents.Enabled = refresh.Enabled = !controller.PickerBusy;
+        signIn.Enabled = controller.PickerSignInRequired;
         save.Enabled = controller.CanSelectChat && id != null; create.Enabled = controller.CanSelectChat;
-        chats.Enabled = conversation.Enabled = !controller.Busy || controller.BackgroundHandshake;
+        chats.Enabled = conversation.Enabled = controller.PickerReady;
         rendering = false;
     }
 }

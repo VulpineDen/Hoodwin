@@ -83,7 +83,7 @@ internal static class ComposerSelfTest
         var browser = new Stage3SelfTest.FakeBrowser(); var processes = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "composer-settings.json")); store.Save(new() { ConversationId = chat, ExperimentalTextRender = true });
         var conversation = new UserConversation(browser, Path.Combine(directory, "composer-user.json"));
-        using var controller = new SetupController(browser, store,
+        using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "composer-services.json")),
             games: new GameSessions(processes, Path.Combine(directory, "composer-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);

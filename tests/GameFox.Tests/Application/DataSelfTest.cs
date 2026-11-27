@@ -142,7 +142,7 @@ internal static class DataSelfTest
         var store = new SettingsStore(Path.Combine(directory, "settings.json"));
         store.Save(new() { ConversationId = Other });
         var user = new UserConversation(browser, path);
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync(); await user.BeginSessionAsync();
         var chat = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         var viewer = new ScreenshotPreview { ShowActivated = false, Left = -2000 };
@@ -216,7 +216,7 @@ internal static class DataSelfTest
         var store = new SettingsStore(Path.Combine(directory, "settings.json")); store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = true });
         var user = new UserConversation(browser, Path.Combine(directory, "user.json"));
         var games = new GameSessions(processes, Path.Combine(directory, "games.json"));
-        using var controller = new SetupController(browser, store, conversation: user, games: games,
+        using var controller = ControllerFixture.Create(browser, store, conversation: user, games: games,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "services.json")));
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         user.Buffer.Add(Turn(100)); await controller.AttachAsync(processes.Process);
@@ -293,7 +293,7 @@ internal static class DataSelfTest
         var exitBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
         var store = new SettingsStore(Path.Combine(exitDirectory, "settings.json")); store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = true });
         var exiting = new UserConversation(exitBrowser, Path.Combine(exitDirectory, "user.json"));
-        using var controller = new SetupController(exitBrowser, store, conversation: exiting,
+        using var controller = ControllerFixture.Create(exitBrowser, store, conversation: exiting,
             games: new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(exitDirectory, "games.json")),
             services: new ServiceCoordinator(exitBrowser, Path.Combine(exitDirectory, "service.json")));
         await controller.StartAsync(); await controller.AttachAsync(new Stage3SelfTest.FakeProcesses().Process);

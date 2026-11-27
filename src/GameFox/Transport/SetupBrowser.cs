@@ -28,6 +28,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
 
     public bool NeedsRecovery { get; private set; }
     public event Action? Failed;
+    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
     internal WebView2 BrowserControl => _web;
 
     public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
@@ -290,12 +291,15 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         }
     }
 
-    public async Task<PageSnapshot> ReadAsync(CancellationToken token)
+    public Task<PageSnapshot> ReadAsync(CancellationToken token) => ReadPageAsync(false, token);
+    public Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadPageAsync(true, token);
+
+    async Task<PageSnapshot> ReadPageAsync(bool metadataOnly, CancellationToken token)
     {
         CheckBrowser();
         if (_signInNavigationBlocked) return new("signIn", [], "");
         if (_navigationError != null) throw new IOException(_navigationError);
-        var json = await ExecuteAsync(BrowserScripts.Setup, token);
+        var json = await ExecuteAsync(BrowserScripts.Setup + (metadataOnly ? "(true)" : "(false)"), token);
         var snapshot = JsonSerializer.Deserialize<PageSnapshot>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             ?? throw new IOException("The ChatGPT page could not be inspected.");
         _timing.Mark("session_snapshot", snapshot.State);

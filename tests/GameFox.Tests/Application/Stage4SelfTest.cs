@@ -57,7 +57,7 @@ internal static class Stage4SelfTest
         File.WriteAllText(Path.Combine(directory, "stage4-settings.json"), "{\"ConversationId\":\"" + Chat + "\"}");
         Check("legacy settings default to twelve seconds", store.Load().ResponseNotificationSeconds == 12);
         var conversation = new UserConversation(browser, Path.Combine(directory, "stage4-user.json"));
-        using var controller = new SetupController(browser, store,
+        using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "stage4-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "stage4-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);

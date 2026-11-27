@@ -18,6 +18,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     internal const string Introduction = "This chat is dedicated to GameFox.\nSuggested title: GameFox Chat.\nNo response required.";
     internal static bool IsIntroductionPreview(string? title) => title != null &&
         string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) == Introduction.Replace('\n', ' ');
+    public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
     ServiceJournal journal = new();
     bool loaded;
     string? verifiedChat;
@@ -42,7 +43,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
                 throw new InvalidDataException("Invalid session-end journal. Preserve it for recovery.");
             if (journal.Pending is { } p && (!Guid.TryParseExact(p.Id, "N", out _) ||
                 p.Kind is not ("connection" or "game" or "game_end" or "introduction") || string.IsNullOrWhiteSpace(p.Text) ||
-                (p.ConversationId != null && GameFoxSettings.ParseConversation(p.ConversationId) != p.ConversationId)))
+                p.Scope?.AcceptsConversationId(p.ConversationId) != true))
                 throw new InvalidDataException("Invalid service journal. Preserve it for recovery.");
         }
         loaded = true;
@@ -87,7 +88,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         Load();
         if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Use Connect.");
         var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", Introduction, null)
-            { ReplaceDraftKey = replaceDraftKey };
+            { Scope = Scope, ReplaceDraftKey = replaceDraftKey };
         Save(journal with { Pending = opening });
         return RunAsync(opening, deadline.Token, progress, deadline);
     }
@@ -112,7 +113,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         var text = "[GameFox service " + id + "]\n" + instruction +
             "\nReply with exactly two plain-text lines: GAMEFOX_OK " + id +
             " followed on the next line by GAMEFOX_NAME and the display name established in this chat as a JSON string. Example: GAMEFOX_NAME \"ChatGPT\".";
-        var request = new ServiceRequest(id, kind, context, text, chat) { IntroductionMessageId = introductionMessageId };
+        var request = new ServiceRequest(id, kind, context, text, chat) { Scope = Scope, IntroductionMessageId = introductionMessageId };
         Save(journal with { Pending = request });
         return (await RunAsync(request, token, progress, deadline, requireName)).ConversationId;
     }
@@ -124,7 +125,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         {
             receipt = await browser.ExchangeAsync(request, update =>
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested || Pending?.Id != request.Id) return;
                 Save(journal with
                 {
                     Pending = update,
@@ -133,7 +134,10 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
                         : journal.Endings
                 });
                 if (update.ConversationId != null) ConversationAssigned?.Invoke(update.ConversationId);
-            }, token, progress, deadline);
+            }, token, phase =>
+            {
+                if (!token.IsCancellationRequested && Pending?.Id == request.Id) progress?.Invoke(phase);
+            }, deadline);
         }
         catch (SavedChatUnavailableException) when (Pending is { MayHaveSent: false, MessageId: null } unsent && unsent.Id == request.Id)
         {
