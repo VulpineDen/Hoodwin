@@ -29,7 +29,8 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     public bool Complete { get; set; }
     // Complete ends the local row. Failure distinguishes it from a received reply.
     public OrdinaryTurnFailure? Failure { get; set; }
-    public string? FailureText => Failure is { } failure ? OrdinaryTurnException.Describe(failure) : null;
+    public string ProviderDisplayName => Origin?.Scope.ProviderId == CodexProvider.Id ? "Codex" : "ChatGPT";
+    public string? FailureText => Failure is { } failure ? OrdinaryTurnException.Describe(failure, ProviderDisplayName) : null;
     public bool Submitted { get; set; }
     public string? ImageName { get; set; }
     public bool TextResident { get; private set; } = true;

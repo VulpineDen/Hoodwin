@@ -7,7 +7,8 @@ internal sealed record ChatPosition(double X, double Y)
     [JsonIgnore] public bool Valid => double.IsFinite(X) && double.IsFinite(Y) && X is >= 0 and <= 1 && Y is >= 0 and <= 1;
 }
 
-internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null);
+internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
+    CodexModelChoice? ModelChoice = null);
 
 internal sealed record GameFoxSettings
 {
@@ -17,6 +18,11 @@ internal sealed record GameFoxSettings
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public string? CodexExecutable { get; init; }
+    public Dictionary<string, CodexModelChoice> CodexChatModels { get; init; } = [];
+    public Dictionary<string, CodexModelChoice> CodexModelDefaults { get; init; } = [];
+    public string? WorkingDirectory { get; init; }
+    public string? ProvisionalCodexThread { get; init; }
     public bool ConversationTitlePending { get; init; }
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
@@ -40,9 +46,15 @@ internal sealed record GameFoxSettings
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
-    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope) : null;
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory) : null;
 
     public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
+
+    internal GameFoxSettings WithCodexChoice(string account, string? chat, CodexModelChoice choice)
+    {
+        var next = this with { CodexModelDefaults = new(CodexModelDefaults) { [account] = choice } };
+        return chat == null ? next : next with { CodexChatModels = new(CodexChatModels) { [account + "/" + chat] = choice } };
+    }
 
     public void Validate()
     {
@@ -63,6 +75,8 @@ internal sealed record GameFoxSettings
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
         if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
             throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
+        if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
+            throw new InvalidDataException("Invalid provisional Codex chat. Choose a conversation again.");
     }
 }
 

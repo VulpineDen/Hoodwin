@@ -160,6 +160,13 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         try
         {
             Settings = store.Load();
+            if (InstalledCodex is { } local)
+            {
+                local.Cli.ManualPath = Settings.CodexExecutable;
+                local.SavedChoice = (account, chat) => Settings.CodexChatModels.GetValueOrDefault(account + "/" + chat);
+                local.NewChatChoice = account => Settings.CodexModelDefaults.GetValueOrDefault(account);
+                local.Cli.Changed += CliChanged;
+            }
             ActivateScope(Settings.Scope);
             _settingsLoaded = true;
             if (conversation != null) {
@@ -197,9 +204,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     }
 
     public Task RefreshAsync() => ReconnectAsync();
-    public Task SelectAsync(string input)
+    public Task SelectAsync(string input, CodexModelChoice? choice = null)
     {
-        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input);
+        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice);
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
         var id = GameFoxSettings.ParseConversation(input);
@@ -210,9 +217,23 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         }
         return CheckAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
     }
-    public Task NewChatAsync()
+    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null)
     {
-        if (manageLifecycle && PickerOpen) return ReplaceSelectionAsync(new(null, "New chat"));
+        if (manageLifecycle && PickerOpen)
+        {
+            if (!CanSelectChat) return Task.CompletedTask;
+            if (workingDirectory == null && _pickerProvider is CodexProvider local)
+            {
+                try { workingDirectory = local.EnsureDefaultWorkingDirectory(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    PickerMessage = "Could not open the default Codex working folder. " + ex.Message;
+                    Changed?.Invoke();
+                    return Task.CompletedTask;
+                }
+            }
+            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null)));
+        }
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask; }
         if (services?.Pending?.MayHaveSent == true)
@@ -230,7 +251,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public void CancelMessageOperation()
     {
         if (!CanCancelMessageOperation) return;
-        _operation!.Cancel();
+        if (provider is not CodexProvider local || !local.CancelOrdinary()) _operation!.Cancel();
         Changed?.Invoke();
     }
 
@@ -269,14 +290,20 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
 
     void SaveSelection(ChatSelection selection, bool awaitingTitle = false)
     {
-        Settings = store.Save(Settings with
+        var next = Settings with
         {
             Scope = selection.Scope ?? Settings.Scope,
             ConversationId = selection.Id,
             ConversationTitle = selection.Title,
+            WorkingDirectory = selection.Scope?.ProviderId == CodexProvider.Id || selection.Scope == null && provider is CodexProvider
+                ? selection.WorkingDirectory ?? Settings.WorkingDirectory : null,
+            ProvisionalCodexThread = null,
             NewChatPending = selection.Id == null,
             ConversationTitlePending = awaitingTitle
-        });
+        };
+        if (next.Scope.ProviderId == CodexProvider.Id && selection.ModelChoice is { } choice)
+            next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, selection.Id, choice);
+        Settings = store.Save(next);
     }
 
     void ApplySettings(GameFoxSettings settings)
@@ -378,6 +405,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     void AssignConversation(string id)
     {
         if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
+        if (provider is CodexProvider && Settings.NewChatPending) return;
         if (Settings.ConversationId == id && !Settings.NewChatPending) return;
         var title = Chats.FirstOrDefault(c => c.Id == id)?.Title;
         SaveSelection(new ChatSelection(id, title ?? (Settings.NewChatPending ? "New chat" : id)),
@@ -401,6 +429,27 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
                 handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
             token.ThrowIfCancellationRequested();
+            if (created.RequiresPersistenceCheck)
+            {
+                var next = Settings with { ProvisionalCodexThread = created.ConversationId };
+                if (next.CodexModelDefaults.TryGetValue(next.Scope.AccountOrEndpoint, out var choice))
+                    next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, created.ConversationId, choice);
+                ApplySettings(next);
+                try
+                {
+                    await HandshakeDeadline.RunAsync(deadline => services.IntroduceAsync(deadline, ReportServiceProgress,
+                        replaceDraftKey: null, chat: created.ConversationId), token, handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
+                }
+                finally
+                {
+                    if (!token.IsCancellationRequested && !_reconnecting && !_preparingExit)
+                        await ConfirmCodexCreationAsync(created.ConversationId, token);
+                }
+                await RunHandshakeAsync(null, token);
+                token.ThrowIfCancellationRequested();
+                Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
+                return;
+            }
             AssignConversation(created.ConversationId);
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
             opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
@@ -430,13 +479,13 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         Set(ConnectionState.Ready, "Ready. The service exchange completed in the selected chat.");
     }
 
-    async Task<string> RunHandshakeAsync(GameSession? game, CancellationToken token, string? introductionMessageId = null)
+    async Task<string> RunHandshakeAsync(GameSession? game, CancellationToken token, string? introductionMessageId = null, string? targetChat = null)
     {
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         ServicePhase phase = ServicePhase.Preparing;
         try
         {
-            return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(Settings.ConversationId, game, deadline.Token,
+            return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(targetChat ?? Settings.ConversationId, game, deadline.Token,
                 progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline, requireName: manageLifecycle,
                 introductionMessageId: introductionMessageId), token,
                 handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
@@ -562,7 +611,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (!_initialized)
         {
-            SetCheckProgress(ConnectionState.Checking, $"Initializing the {provider.DisplayName} browser…");
+            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : $"Initializing the {provider.DisplayName} browser…");
             _browserTouched = true;
             await Connection.InitializeAsync(token);
             _initialized = true;
@@ -582,6 +631,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         SetCheckProgress(ConnectionState.Checking, $"Checking the {ProviderName} session…");
         try
         {
+            if (provider is CodexProvider && Settings.ProvisionalCodexThread is { } provisional)
+            {
+                await ConfirmCodexCreationAsync(provisional, pending.Token);
+                ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Use Connect to run a fresh connection check.");
+                return;
+            }
             var page = await OpenDestinationAsync(selection?.Id, pending.Token);
             if (page == null)
             {
@@ -591,7 +646,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             pending.Token.ThrowIfCancellationRequested();
             UpdateChats(page.Chats, page);
             if (page.State != "signedIn") services?.Invalidate();
-            if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
+            if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, provider is CodexProvider
+                ? "Sign in using the local Codex client, then use Connect." : "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
             if (page.State == "verification") { ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually."); return; }
             if (page.State != "signedIn" || !page.Matches(selection?.Id))
             {
@@ -605,7 +661,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             _sessionAvailable = true;
             if (selection == null) { Set(ConnectionState.ChooseChat, "Signed in. Select an existing chat or start a new chat."); return; }
             var preparation = selection.Id == null && services?.Pending == null
-                ? await provider.PrepareCreationAsync(explicitNewChat, store.DataDirectory, pending.Token) : null;
+                ? await provider.PrepareCreationAsync(selection, explicitNewChat, store.DataDirectory, pending.Token) : null;
             pending.Token.ThrowIfCancellationRequested();
             services?.ChangeSelection(selection.Id);
             var sameChat = manageLifecycle && selection.Id != null && selection.Id == Settings.ConversationId;
@@ -743,12 +799,14 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 Set(State, "Saving local history before Exit…");
                 await conversation.SaveHistoryAsync();
             }
+            if (CodexSelected) await Connection.ReleaseAsync(_lifetime.Token);
         }
         catch { _preparingExit = false; Changed?.Invoke(); throw; }
     }
     public void Dispose()
     {
         _lifetime.Cancel();
+        if (InstalledCodex is { } local) local.Cli.Changed -= CliChanged;
         _operation?.Cancel();
         if (!manageLifecycle && games != null) games.Detached -= LegacySessionDetached;
         Connection.Failed -= BrowserFailed;

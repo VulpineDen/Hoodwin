@@ -150,7 +150,7 @@ internal sealed class WebViewHarness : Form
         bool oldOrdinaryRefused = false;
         await control.CoreWebView2.ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const name of ['innerText','textContent'])Object.defineProperty(e,name,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
         try { await host.SendUserAsync(ordinarySaved!, _ => { }, _ => { }, timeout.Token); }
-        catch (IOException ex) { oldOrdinaryRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldOrdinaryRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         pass = oldOrdinaryRefused && await control.CoreWebView2.ExecuteScriptAsync("window.userSends===2&&window.oldReads===0") == "true";
         results.Add(new { name = "stage 3: old ordinary receipt is refused without reading transcript text or sending", pass });
         if (!pass) throw new Exception("old ordinary receipt was not refused");
@@ -184,7 +184,7 @@ internal sealed class WebViewHarness : Form
         }
         bool oldMediaRefused = false;
         try { await host.SendUserAsync(saved!, _ => { }, _ => { }, token); }
-        catch (IOException ex) { oldMediaRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldMediaRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         Check("old receipt cannot reload remote media or send again", oldMediaRefused && await control.CoreWebView2.ExecuteScriptAsync("window.incomingSends") == "3");
         // Structure observed in the user's live page: generated media has an ID,
         // but no assistant role/search-unit marker. Its final action is Copy image.
@@ -236,7 +236,7 @@ internal sealed class WebViewHarness : Form
         }
         bool oldImageRefused = false;
         try { await host.SendUserAsync(saved! with { ImageBytes = null }, _ => { }, _ => { }, token); }
-        catch (IOException ex) { oldImageRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldImageRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         Check("old image receipt is refused without upload or duplicate send", oldImageRefused && await control.CoreWebView2.ExecuteScriptAsync("[window.imageSends,window.uploads]") == "[3,3]");
 
         var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png")
@@ -257,7 +257,8 @@ internal sealed class WebViewHarness : Form
             uncertain = value; if (value.MayHaveSent) throw new IOException("Simulated interruption before dispatch");
         }, _ => { }, token); } catch (IOException) { }
         bool refused = false;
-        try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); } catch (IOException ex) { refused = ex.Message.Contains("inactive_operation"); }
+        try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); }
+        catch (OrdinaryTurnException ex) { refused = ex.Failure == OrdinaryTurnFailure.ReplyUnconfirmed; }
         Check("uncertain missing image refuses history lookup and resend after restart", refused && await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
     }
 

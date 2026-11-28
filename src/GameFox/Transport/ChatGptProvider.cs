@@ -67,7 +67,7 @@ internal sealed class ChatGptProvider : ITransportProvider
         return Guid.TryParseExact(value, "D", out var id) ? id.ToString("D") : null;
     }
 
-    public async Task<string?> PrepareCreationAsync(bool explicitCreation, string dataDirectory, CancellationToken token)
+    public async Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string dataDirectory, CancellationToken token)
     {
         string? replaceDraftKey = null;
         if (connection.LastPage is { Draft: true } page)

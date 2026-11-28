@@ -491,8 +491,8 @@ internal sealed class TurnView : StackPanel, IDisposable
         // their rich height in the realization pass, before WPF anchors this row.
         if (restoreBeforePaint || turn.Complete) { question.RestoreBeforePaint(); answer.RestoreBeforePaint(); }
         if (!HasPendingContent) MinHeight = 0;
-        sent.Present(turn.SentImage != null ? [turn.SentImage] : turn.ImageName != null ? [new("sent", "unavailable")] : [], conversation.Buffer.Images);
-        received.Present(turn.ResponseImages, conversation.Buffer.Images);
+        sent.Present(turn.SentImage != null ? [turn.SentImage] : turn.ImageName != null ? [new("sent", "unavailable")] : [], conversation.Buffer.Images, turn.ProviderDisplayName);
+        received.Present(turn.ResponseImages, conversation.Buffer.Images, turn.ProviderDisplayName);
         TextInteractionChanged?.Invoke();
         _ = conversation.Buffer.TrimAsync();
     }

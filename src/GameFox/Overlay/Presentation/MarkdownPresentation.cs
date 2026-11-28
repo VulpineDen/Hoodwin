@@ -19,6 +19,8 @@ internal static class MarkdownPresentation
     static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder { MaximumNestingDepth = MaxNestingDepth }.DisableHtml()
         .UsePipeTables(new PipeTableOptions { UseGfmRules = true }).Build();
     static readonly SemaphoreSlim Workers = new(MaxConcurrentParses);
+    internal static int CountImageReferences(string source, int limit) => source.Length > MaxSource ? 0 :
+        Markdown.Parse(source, Pipeline).Descendants<LinkInline>().Where(link => link.IsImage).Take(limit).Count();
     public static async Task<RichMessage> ParseAsync(string source, bool markdown, bool light, CancellationToken token)
     {
         await Workers.WaitAsync(token);

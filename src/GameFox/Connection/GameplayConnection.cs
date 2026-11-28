@@ -40,7 +40,7 @@ internal sealed partial class SetupController
             if (verified && _connectionActive)
             {
                 ready.TrySetResult(true);
-                Set(games?.Current == null ? ConnectionState.Idle : ConnectionState.Connected);
+                Set(games?.Current == null ? ConnectionState.Idle : _gamePageReady ? ConnectionState.Ready : ConnectionState.Connected);
             }
             else if (State == ConnectionState.Error) HandshakeStatus = "Failed · " + Message;
         }
@@ -64,6 +64,7 @@ internal sealed partial class SetupController
             _gameTouched = true;
             // The composer can accept its first Send while the page or connection is pending.
             Changed?.Invoke();
+            if (CodexSelected && !await connection.WaitAsync(setup.Token)) return;
             using (var opening = CancellationTokenSource.CreateLinkedTokenSource(setup.Token))
             {
                 opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
@@ -101,7 +102,7 @@ internal sealed partial class SetupController
         _releasingGame = true;
         try
         {
-            await Gameplay.ReleaseAsync(_lifetime.Token);
+            if (!CodexSelected) await Gameplay.ReleaseAsync(_lifetime.Token);
             _gameTouched = false;
         }
         finally { _releasingGame = false; Changed?.Invoke(); }

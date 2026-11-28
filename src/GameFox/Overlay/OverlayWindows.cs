@@ -459,7 +459,7 @@ internal sealed class ResponseToast : PassiveOverlay
         text.SetExperimentalRender(experimentalTextRender);
         text.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.SubmissionError ?? "Waiting for " + agentName + "…"), turn.ResponseMarkdown && turn.Response.Length > 0);
         refreshContent = () => Present(turn, receiving, hotkey, screenWidth, screenHeight, agentName, buffer, experimentalTextRender);
-        media.Present(turn.ResponseImages, buffer?.Images);
+        media.Present(turn.ResponseImages, buffer?.Images, turn.ProviderDisplayName);
         heading.Text = turn.Failure != null ? "GameFox · Failed" : agentName + (turn.Complete ? " · response complete" : receiving ? " · receiving response…" : " · response interrupted");
         const int minHeightDip = 120;
         const int maxHeightDip = 480;

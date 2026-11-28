@@ -784,7 +784,7 @@ internal static class LifecycleSelfTest
         }
         public void Dispose() => Controller.Dispose();
     }
-    sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser, IIdleBrowser
+    internal sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser, IIdleBrowser
     {
         public readonly Stage3SelfTest.FakeBrowser User = new();
         public readonly List<ServiceRequest> Requests = [];
@@ -831,6 +831,7 @@ internal static class LifecycleSelfTest
             return new(request.ConversationId ?? Chat, "message-" + request.Id, "Fixture");
         }
         public TaskCompletionSource<bool>? DelayedUser;
+        public Action? LateUserUpdate;
         public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token)
         {
             UserCalls++;
@@ -838,10 +839,10 @@ internal static class LifecycleSelfTest
             var receipt = request with { MayHaveSent = true, MessageId = "owned-user" };
             checkpoint(receipt);
             progress("Owned fragment");
+            LateUserUpdate = () => { checkpoint(receipt); progress("Late reply"); };
             await DelayedUser.Task;
             // Simulate a queued provider callback after local cancellation.
-            checkpoint(receipt);
-            progress("Late reply");
+            LateUserUpdate();
             return new(request.ConversationId!, receipt.MessageId!);
         }
         public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) => User.DiscardUserDraftAsync(request, token);

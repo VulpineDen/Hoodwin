@@ -14,6 +14,10 @@ internal class MainSettingsForm : Form
     readonly Button connect = new() { Text = "Connect", AutoSize = true };
     readonly Button applyTimeout = new() { Text = "Apply", AccessibleName = "Apply handshake timeout", AutoSize = true };
     readonly Button choose = new() { Text = "Choose or create chat", AutoSize = true };
+    readonly Label cliStatus = new() { AutoSize = true };
+    readonly Button browseCli = new() { Text = "Browse for codex.exe…", AutoSize = true };
+    readonly CodexModelFields modelFields = new();
+    readonly Label agentName = new() { AutoSize = true, AccessibleName = "Agent name" };
     readonly Button disconnect = new() { Text = "Disconnect", AutoSize = true };
     readonly Button signIn = new() { Text = "Sign in", AutoSize = true };
     readonly Button cancel = new() { Text = "Cancel operation", AutoSize = true };
@@ -37,7 +41,8 @@ internal class MainSettingsForm : Form
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = SettingsLayout.PagePadding, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         panel.Controls.Add(new Label { Text = "GameFox", Font = new(Font.FontFamily, SettingsLayout.WindowTitleFontSizePoints, FontStyle.Bold), AutoSize = true });
         panel.Controls.Add(new Label { Text = "Active conversation", AutoSize = true, Margin = activeChatHeadingMargin });
-        panel.Controls.Add(providerName); panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(status);
+        panel.Controls.Add(providerName); panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(cliStatus); panel.Controls.Add(browseCli);
+        panel.Controls.Add(modelFields); panel.Controls.Add(agentName); panel.Controls.Add(status);
         var actions = new FlowLayoutPanel { AutoSize = true }; actions.Controls.Add(connect); actions.Controls.Add(disconnect); actions.Controls.Add(signIn); actions.Controls.Add(cancel); actions.Controls.Add(discard); panel.Controls.Add(actions);
         var recoveryActions = new FlowLayoutPanel { AutoSize = true }; recoveryActions.Controls.Add(openRecovery); recoveryActions.Controls.Add(stopWaiting); panel.Controls.Add(recoveryActions);
         var timeoutRow = new FlowLayoutPanel { AutoSize = true, Margin = timeoutRowMargin };
@@ -52,6 +57,8 @@ internal class MainSettingsForm : Form
         tabs.TabPages.AddRange([connection, game, memory, debug]); Controls.Add(tabs);
         choose.Click += (_, _) => { if (controller.CanOpenChatPicker) { using var picker = new ChatPickerForm(controller); picker.ShowDialog(this); } };
         connect.Click += async (_, _) => await controller.ConnectAsync();
+        browseCli.Click += async (_, _) => await BrowseCodexAsync(this, controller, false);
+        modelFields.ChoiceChanged += async choice => await controller.SetChatModelAsync(choice);
         disconnect.Click += async (_, _) => await controller.DisconnectAsync();
         signIn.Click += (_, _) => controller.SignIn();
         cancel.Click += (_, _) => controller.CancelMessageOperation();
@@ -84,17 +91,25 @@ internal class MainSettingsForm : Form
     {
         if (IsDisposed) return;
         rendering = true;
+        modelFields.ShowChoice(controller.ChatModelChannel, controller.ChatModelChoice, controller.CanChooseChatModel);
+        agentName.Visible = controller.CodexSelected && controller.Settings.ConversationId != null;
+        agentName.Text = controller.BackgroundHandshake ? "Checking agent name…" :
+            controller.VerifiedAgentName is { } name ? "Agent: " + name : "Agent name not verified.";
+        cliStatus.Visible = controller.CodexSelected && !(controller.CliNeedsPath && controller.SettingsStatus.Contains(controller.CliStatus));
+        cliStatus.Text = controller.CliStatus;
+        browseCli.Visible = controller.CodexSelected && controller.CliNeedsPath;
         providerName.Text = controller.ProviderName + (controller.Settings.Scope.AgentId is { } agent ? " · " + agent : "");
-        active.Text = controller.Settings.NewChatPending ? "New chat — created on connection" : controller.Settings.ConversationId == null ? "No chat selected" : controller.Settings.ConversationTitle ?? controller.Settings.ConversationId;
+        active.Text = controller.Settings.ProvisionalCodexThread != null ? "New Codex chat — creation unconfirmed" :
+            controller.Settings.NewChatPending ? "New chat — created on connection" : controller.Settings.ConversationId == null ? "No chat selected" : controller.Settings.ConversationTitle ?? controller.Settings.ConversationId;
         status.Text = controller.SettingsStatus;
         connect.Enabled = controller.CanConnect;
         choose.Enabled = controller.CanOpenChatPicker;
         disconnect.Enabled = controller.CanDisconnect;
-        signIn.Visible = controller.CanSignIn; signIn.Enabled = controller.CanSignIn;
+        signIn.Visible = controller.CanSignIn && !controller.CodexSelected; signIn.Enabled = controller.CanSignIn;
         cancel.Visible = cancel.Enabled = controller.CanCancelMessageOperation;
         discard.Visible = controller.CanDiscardIdleImage; discard.Enabled = controller.CanDiscardIdleImage;
         openRecovery.Text = "Open " + controller.ProviderName;
-        openRecovery.Visible = controller.CanOpenRecoveryBrowser; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
+        openRecovery.Visible = controller.CanOpenRecoveryBrowser && !controller.CodexSelected; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
         stopWaiting.Visible = controller.CanStopWaiting; stopWaiting.Enabled = controller.CanStopWaiting;
         if (displayedTimeout != controller.Settings.HandshakeTimeoutSeconds)
         {
@@ -109,6 +124,13 @@ internal class MainSettingsForm : Form
         tray.Enabled = controller.BackgroundHandshake || !controller.Busy && controller.CanContinue;
         rendering = false;
     }
+
+    internal static async Task BrowseCodexAsync(Form owner, SetupController controller, bool inPicker)
+    {
+        using var dialog = new OpenFileDialog { Title = "Select the local Codex CLI", Filter = "Codex CLI (codex.exe)|codex.exe",
+            CheckFileExists = true, RestoreDirectory = true };
+        if (dialog.ShowDialog(owner) == DialogResult.OK) await controller.SelectExecutableAsync(dialog.FileName, inPicker);
+    }
 }
 
 internal class ChatPickerForm : Form
@@ -120,19 +142,26 @@ internal class ChatPickerForm : Form
 
     readonly SetupController controller;
     readonly Label status = new() { Dock = DockStyle.Fill, AccessibleName = "Connection status" };
-    readonly ListBox chats = new() { Dock = DockStyle.Fill, DisplayMember = nameof(ChatChoice.Title), IntegralHeight = false };
+    readonly ListBox chats = new() { Dock = DockStyle.Fill, DisplayMember = nameof(ChatChoice.DisplayTitle), IntegralHeight = false };
+    readonly Button browseCli = new() { Text = "Browse for codex.exe…", AutoSize = true };
     readonly TextBox conversation = new() { Dock = DockStyle.Fill, PlaceholderText = "Conversation URL or ID", AccessibleName = "Conversation URL or ID" };
     readonly Button signIn = new() { Text = "Sign in", AutoSize = true };
     readonly Button refresh = new() { Text = "Refresh", AutoSize = true };
     readonly Button save = new() { Text = "Save selected chat", AutoSize = true };
     readonly Button create = new() { Text = "Use new chat", AutoSize = true };
+    readonly Button createInFolder = new() { Text = "New chat in another folder…", AutoSize = true };
     readonly ComboBox providers = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ITransportProvider.DisplayName), AccessibleName = "Provider" };
     readonly ComboBox agents = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ProviderAgent.Title), AccessibleName = "Agent or profile" };
-    readonly FlowLayoutPanel agentRow = new() { Dock = DockStyle.Fill };
+    readonly FlowLayoutPanel agentRow = new() { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+    readonly CodexModelFields modelFields = new();
+    CodexChannel? displayedChannel;
+    string? displayedChat;
+    CodexModelChoice? draftChoice;
+    bool choiceEdited;
     IReadOnlyList<ProviderAgent>? listedAgents;
     IReadOnlyList<ChatChoice>? listed;
     bool rendering, closing;
-    public ChatPickerForm(SetupController controller)
+    public ChatPickerForm(SetupController controller, Func<IWin32Window, string?>? chooseFolder = null)
     {
         this.controller = controller;
         Text = "GameFox — Choose chat"; Size = PickerSize; MinimumSize = MinimumPickerSize; StartPosition = FormStartPosition.CenterParent;
@@ -145,7 +174,9 @@ internal class ChatPickerForm : Form
         providerRow.Controls.Add(new Label { Text = "Provider", AutoSize = true }); providerRow.Controls.Add(providers);
         layout.Controls.Add(providerRow, 0, 0);
         agentRow.Controls.Add(new Label { Text = "Agent or profile", AutoSize = true }); agentRow.Controls.Add(agents);
+        agentRow.Controls.Add(modelFields);
         layout.Controls.Add(agentRow, 0, 1);
+        modelFields.ChoiceChanged += choice => { draftChoice = choice; choiceEdited = true; Render(); };
         providers.Items.AddRange(controller.Providers.ToArray());
         providers.SelectedItem = controller.Providers.FirstOrDefault(p => p.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId);
         providers.SelectedIndexChanged += async (_, _) => {
@@ -163,17 +194,27 @@ internal class ChatPickerForm : Form
             }
         };
         layout.Controls.Add(status, 0, 2);
-        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(refresh); layout.Controls.Add(auth, 0, 3);
+        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(refresh); auth.Controls.Add(browseCli); layout.Controls.Add(auth, 0, 3);
+        browseCli.Click += async (_, _) => await MainSettingsForm.BrowseCodexAsync(this, controller, true);
         layout.Controls.Add(chats, 0, 4); layout.Controls.Add(conversation, 0, 5);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill }; actions.Controls.Add(save); actions.Controls.Add(create); layout.Controls.Add(actions, 0, 6);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill }; actions.Controls.AddRange([save, create, createInFolder]); layout.Controls.Add(actions, 0, 6);
         var done = new Button { Text = "Cancel", AutoSize = true }; done.Click += (_, _) => Close(); layout.Controls.Add(done, 0, 7); Controls.Add(layout);
-        conversation.Text = controller.Settings.ConversationId ?? "";
+        conversation.Text = controller.CodexSelected ? "" : controller.Settings.ConversationId ?? "";
         chats.SelectedIndexChanged += (_, _) => { if (!rendering && chats.SelectedItem is ChatChoice chat) conversation.Text = chat.Id; };
         conversation.TextChanged += (_, _) => { if (!rendering) Render(); };
         signIn.Click += (_, _) => controller.SignInToPicker();
         refresh.Click += async (_, _) => await controller.OpenChatPickerAsync();
-        save.Click += async (_, _) => { var selecting = controller.SelectAsync(conversation.Text); if (!controller.ChatPickerOpen) Close(); await selecting; };
-        create.Click += async (_, _) => { var selecting = controller.NewChatAsync(); if (!controller.ChatPickerOpen) Close(); await selecting; };
+        save.Click += async (_, _) => {
+            var choice = choiceEdited || chats.SelectedItem is ChatChoice { Model: not null } ? draftChoice : null;
+            var selecting = controller.SelectAsync(conversation.Text, choice);
+            if (!controller.ChatPickerOpen) Close();
+            await selecting;
+        };
+        create.Click += async (_, _) => await CreateChatAsync(null);
+        createInFolder.Click += async (_, _) => {
+            var folder = (chooseFolder ?? ChooseCodexFolder)(this);
+            if (folder != null) await CreateChatAsync(folder);
+        };
         controller.Changed += Render;
         Shown += async (_, _) => await controller.OpenChatPickerAsync();
         FormClosing += async (_, e) => {
@@ -191,11 +232,37 @@ internal class ChatPickerForm : Form
         Disposed += (_, _) => controller.Changed -= Render;
         Render();
     }
+    static string? ChooseCodexFolder(IWin32Window owner)
+    {
+        using var dialog = new FolderBrowserDialog { Description = "Working folder for the new Codex chat", UseDescriptionForTitle = true };
+        return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
+    }
+    async Task CreateChatAsync(string? folder)
+    {
+        var selecting = controller.NewChatAsync(folder, draftChoice);
+        if (!controller.ChatPickerOpen) Close();
+        await selecting;
+    }
     void Render()
     {
         if (IsDisposed) return;
         rendering = true; status.Text = controller.PickerMessage;
+        if (controller.PickerUsesCodex && controller.CliNeedsPath) status.Text = controller.CliStatus;
+        else if (controller.PickerUsesCodex && controller.CliStatus.Length != 0)
+            status.Text = controller.CliStatus + Environment.NewLine + status.Text;
+        browseCli.Visible = controller.PickerUsesCodex && controller.CliNeedsPath;
+        signIn.Visible = !controller.PickerUsesCodex;
+        conversation.PlaceholderText = controller.PickerUsesCodex ? "Select a Codex conversation" : "Conversation URL or ID";
         var id = controller.ParsePickerInput(conversation.Text);
+        var channel = controller.PickerModelChannel;
+        if (displayedChannel != channel || displayedChat != id)
+        {
+            displayedChannel = channel;
+            displayedChat = id;
+            draftChoice = controller.PickerChoice(id);
+            choiceEdited = false;
+        }
+        modelFields.ShowChoice(channel, draftChoice, controller.PickerReady);
         if (!ReferenceEquals(listed, controller.PickerChats)) { listed = controller.PickerChats; chats.BeginUpdate(); chats.Items.Clear(); chats.Items.AddRange(listed.ToArray()); chats.EndUpdate(); }
         chats.SelectedItem = controller.PickerChats.FirstOrDefault(chat => chat.Id == id);
         if (!ReferenceEquals(listedAgents, controller.PickerAgents))
@@ -206,10 +273,16 @@ internal class ChatPickerForm : Form
         agents.SelectedItem = controller.PickerAgents.FirstOrDefault(agent => agent.Id == controller.PickerScope.AgentId);
         agentRow.Visible = agents.Items.Count != 0;
         var layout = (TableLayoutPanel)agentRow.Parent!;
-        layout.RowStyles[1].Height = agents.Items.Count != 0 ? RowHeights[1] : 0;
+        layout.RowStyles[1].SizeType = agents.Items.Count != 0 ? SizeType.AutoSize : SizeType.Absolute;
+        layout.RowStyles[1].Height = 0;
         providers.Enabled = agents.Enabled = refresh.Enabled = !controller.PickerBusy;
         signIn.Enabled = controller.PickerSignInRequired;
-        save.Enabled = controller.CanSelectChat && id != null; create.Enabled = controller.CanSelectChat;
+        save.Enabled = controller.CanSelectChat && id != null;
+        var canCreateWithChoice = draftChoice == null || channel?.FindModel(draftChoice.Model) is { } available &&
+            (draftChoice.Effort == null || available.Efforts.Contains(draftChoice.Effort));
+        create.Enabled = controller.CanSelectChat && canCreateWithChoice;
+        createInFolder.Visible = controller.PickerUsesCodex;
+        createInFolder.Enabled = create.Enabled;
         chats.Enabled = conversation.Enabled = controller.PickerReady;
         rendering = false;
     }

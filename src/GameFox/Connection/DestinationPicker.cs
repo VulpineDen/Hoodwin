@@ -9,7 +9,7 @@ internal sealed partial class SetupController
     long _pickerRevision;
     bool PickerOpen { get; set; }
     public bool CanOpenChatPicker => _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
-        !_recoveryStopPending && (_connecting || services?.Pending == null && services?.HasEndings != true);
+        !_recoveryStopPending && (_connecting || Settings.ProvisionalCodexThread != null || services?.Pending == null && services?.HasEndings != true);
     public string PickerMessage { get; private set; } = "";
     public bool PickerReady { get; private set; }
     public bool PickerSignInRequired { get; private set; }
@@ -18,7 +18,8 @@ internal sealed partial class SetupController
     public IReadOnlyList<ChatChoice> PickerChats { get; private set; } = [];
     public ProviderScope PickerScope => _pickerScope ?? Settings.Scope;
 
-    public string? ParsePickerInput(string input) => _pickerProvider?.ParseConversationId(input);
+    public string? ParsePickerInput(string input) => _pickerProvider is CodexProvider
+        ? PickerChats.FirstOrDefault(chat => chat.Id == input)?.Id : _pickerProvider?.ParseConversationId(input);
     public void SignInToPicker()
     {
         if (!PickerSignInRequired) return;
@@ -35,7 +36,7 @@ internal sealed partial class SetupController
         var revision = ++_pickerRevision;
         PickerOpen = true;
         var selected = providers.Resolve(scope);
-        if (_pickerProvider != null && _pickerProvider != selected) await ReleasePickerChannelAsync();
+        if (_pickerProvider != null && (_pickerProvider != selected || selected is CodexProvider)) await ReleasePickerChannelAsync();
         await _pickerClose;
         if (revision != _pickerRevision || !CanOpenChatPicker || PickerBusy) return;
         _pickerProvider = selected;
@@ -47,7 +48,7 @@ internal sealed partial class SetupController
 
     Task MonitorPickerAsync()
     {
-        if (_pickerChannel == null || _pickerProvider == null || PickerBusy || (!PickerReady && !PickerSignInRequired))
+        if (_pickerChannel == null || _pickerProvider == null || PickerUsesCodex || PickerBusy || (!PickerReady && !PickerSignInRequired))
             return Task.CompletedTask;
         return _pickerLoad = LoadPickerAsync(_pickerProvider, _pickerChannel, PickerScope, poll: true);
     }
@@ -72,6 +73,7 @@ internal sealed partial class SetupController
             else
             {
                 await channel.InitializeAsync(token);
+                if (channel is CodexChannel { Scope: { } account }) _pickerScope = scope = account;
                 var agents = await selected.ListAgentsAsync(channel, scope, token);
                 token.ThrowIfCancellationRequested();
                 PickerAgents = agents;
@@ -91,6 +93,7 @@ internal sealed partial class SetupController
             var chats = PickerReady ? view!.Chats : [];
             if (!PickerChats.SequenceEqual(chats)) PickerChats = chats;
             PickerMessage = PickerReady ? "Select an existing chat or start a new chat." :
+                PickerSignInRequired && selected is CodexProvider ? "Sign in using the local Codex client, then refresh." :
                 PickerSignInRequired ? "Complete sign-in, then refresh the list." : "Conversations are unavailable. Refresh to try again.";
         }
         catch (Exception) when (channel != _pickerChannel || _lifetime.IsCancellationRequested) { }
@@ -106,11 +109,12 @@ internal sealed partial class SetupController
         }
     }
 
-    Task SelectForConnectionAsync(string input)
+    Task SelectForConnectionAsync(string input, CodexModelChoice? choice)
     {
         var id = ParsePickerInput(input);
         if (id == null) return Task.CompletedTask;
-        return ReplaceSelectionAsync(new(id, PickerChats.FirstOrDefault(c => c.Id == id)?.Title ?? id, PickerScope));
+        var chat = PickerChats.FirstOrDefault(c => c.Id == id);
+        return ReplaceSelectionAsync(new(id, chat?.Title ?? id, PickerScope, chat?.WorkingDirectory, choice));
     }
 
     async Task ReplaceSelectionAsync(ChatSelection selection)
@@ -119,7 +123,21 @@ internal sealed partial class SetupController
         selection = selection with { Scope = PickerScope };
         var same = selection.Scope == Settings.Scope && selection.Id != null &&
             selection.Id == Settings.ConversationId && (_connectionActive || HandshakeReady);
-        if (same) await CloseChatPickerAsync();
+        if (same)
+        {
+            if (selection.ModelChoice is { } choice && choice != ChatModelChoice)
+            {
+                if (!CanChooseChatModel)
+                {
+                    PickerMessage = "Finish the current operation before changing this chat's model settings.";
+                    Changed?.Invoke();
+                    return;
+                }
+                await CloseChatPickerAsync();
+                await SetChatModelAsync(choice);
+            }
+            else await CloseChatPickerAsync();
+        }
         else await RestartConnectionAsync(selection);
     }
 

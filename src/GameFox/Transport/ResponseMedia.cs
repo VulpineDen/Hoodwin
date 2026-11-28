@@ -3,8 +3,8 @@ using System.Text.Json;
 // One exchange owns these encoded payloads until its final update.
 internal sealed class ResponseMedia
 {
-    const int MaxBase64Characters = 12_000_000;
-    const int MaxResponseImageBytes = 32 * 1024 * 1024;
+    internal const int MaxBase64Characters = 12_000_000;
+    internal const int MaxResponseImageBytes = 32 * 1024 * 1024;
     readonly Dictionary<string, ReceivedImage> _images = [];
     public string[] Received => _images.Values.Where(image => image.State != "loading").Select(image => image.Id).ToArray();
 
@@ -33,16 +33,21 @@ internal sealed class ResponseMedia
         try
         {
             var bytes = Convert.FromBase64String(encoded);
-            if (bytes.Length > ImageSelection.MaxBytes || _images.Values.Sum(image => (long)(image.Bytes?.Length ?? 0)) + bytes.Length > MaxResponseImageBytes)
-                return new(id, "unavailable");
-            var size = ImagePixels.Dimensions(bytes);
-            _ = ImagePixels.Decode(bytes, size.Width, size.Height, ImagePixels.DecodeEdge(id));
-            return new(id, "ready", bytes, size.Width, size.Height);
+            return Decode(id, bytes, _images.Values.Sum(image => (long)(image.Bytes?.Length ?? 0)));
         }
         catch (Exception)
         {
             // Invalid media settles independently of the text and other images.
             return new(id, "unavailable");
         }
+    }
+
+    internal static ReceivedImage Decode(string id, byte[] bytes, long used)
+    {
+        if (bytes.Length > ImageSelection.MaxBytes || used + bytes.Length > MaxResponseImageBytes)
+            return new(id, "unavailable");
+        var size = ImagePixels.Dimensions(bytes);
+        _ = ImagePixels.Decode(bytes, size.Width, size.Height, ImagePixels.DecodeEdge(id));
+        return new(id, "ready", bytes, size.Width, size.Height);
     }
 }

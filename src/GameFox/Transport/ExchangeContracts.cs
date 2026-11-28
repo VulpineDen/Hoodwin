@@ -20,15 +20,18 @@ internal sealed record ServiceReceipt(string ConversationId, string MessageId, s
 internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
-internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted }
-internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure) : IOException(Describe(failure))
+internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted, ImageUnsupported, CancelledBeforeSend, ModelUnavailable }
+internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure, string provider = "ChatGPT") : IOException(Describe(failure, provider))
 {
     public OrdinaryTurnFailure Failure { get; } = failure;
-    internal static string Describe(OrdinaryTurnFailure failure) => failure switch {
-        OrdinaryTurnFailure.ReplyUnconfirmed => "Reply unconfirmed. ChatGPT may have received this message.",
-        OrdinaryTurnFailure.GenerationInProgress => "ChatGPT was still responding. This message was not sent.",
+    internal static string Describe(OrdinaryTurnFailure failure, string provider = "ChatGPT") => failure switch {
+        OrdinaryTurnFailure.ReplyUnconfirmed => $"Reply unconfirmed. {provider} may have received this message.",
+        OrdinaryTurnFailure.GenerationInProgress => $"{provider} was still responding. This message was not sent.",
         OrdinaryTurnFailure.ReplyInterrupted => "The message was submitted. Its reply could not be confirmed.",
         OrdinaryTurnFailure.ObservationInterrupted => "Observation stopped when the conversation changed.",
+        OrdinaryTurnFailure.ImageUnsupported => "The selected model does not accept images. This message was not sent.",
+        OrdinaryTurnFailure.ModelUnavailable => "The saved Codex model or reasoning effort is unavailable. Choose an available option in Settings.",
+        OrdinaryTurnFailure.CancelledBeforeSend => "Cancelled before sending.",
         _ => throw new ArgumentOutOfRangeException(nameof(failure))
     };
 }

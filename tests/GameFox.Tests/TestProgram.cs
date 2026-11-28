@@ -5,6 +5,9 @@ internal static class TestProgram
     [STAThread]
     static int Main(string[] args)
     {
+        if (Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable) is { } fixtureRoot &&
+            args.FirstOrDefault() is "--version" or "app-server")
+            return CodexFixtureServer.Run(args, fixtureRoot);
         if (args is ["attachment-window"]) {
             InitializeDesktop();
             using var target = new Form { Text = "GameFox attachment fixture", ClientSize = new(800, 600) };
@@ -25,10 +28,10 @@ internal static class TestProgram
                 RuntimeAssets.Check(args[2], report);
             } else if (group == "connection-failures") {
                 ConnectionFailuresSelfTest.RunAsync(directory, report.Check).GetAwaiter().GetResult();
-            } else if (group == "recovery-actions") {
+            } else if (group is "recovery-actions" or "codex") {
                 var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
                 SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
-                var task = RecoveryActionsSelfTest.RunAsync(directory, report.Check);
+                var task = group == "codex" ? CodexChecks.RunAsync(directory, report.Check) : RecoveryActionsSelfTest.RunAsync(directory, report.Check);
                 _ = task.ContinueWith(_ => dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background),
                     TaskScheduler.Default);
                 System.Windows.Threading.Dispatcher.Run();

@@ -50,6 +50,7 @@ internal static class ManualProbes
         }
 
         Func<string, Action<string, bool>, Task> run = mode switch {
+            "--codex-received-image" => CodexImageLiveCheck.RunAsync,
             "--reopen-selftest" or "--reopen-saved-selftest" => ReopenLayoutSelfTest.RunAsync,
             "--text-render-saved-probe" => TextRenderSelfTest.ReplaySavedAsync,
             "--text-render-selftest" => TextRenderSelfTest.RunAsync,

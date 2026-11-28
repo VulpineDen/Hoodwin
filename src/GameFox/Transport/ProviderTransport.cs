@@ -1,6 +1,7 @@
-internal sealed record ChatChoice(string Id, string Title)
+internal sealed record ChatChoice(string Id, string Title, string? WorkingDirectory = null, string? Model = null, string? ReasoningEffort = null)
 {
-    public override string ToString() => Title;
+    public string DisplayTitle => WorkingDirectory == null ? Title : $"{Title}   ·   {WorkingDirectory}";
+    public override string ToString() => DisplayTitle;
 }
 
 // Scope is stable even when a conversation title or the assistant's display name changes.
@@ -10,11 +11,12 @@ internal sealed record ProviderScope(string ProviderId, string AccountOrEndpoint
     {
         if (string.IsNullOrWhiteSpace(ProviderId) || string.IsNullOrWhiteSpace(AccountOrEndpoint) ||
             AgentId != null && string.IsNullOrWhiteSpace(AgentId) || id != null && string.IsNullOrWhiteSpace(id)) return false;
+        if (ProviderId == CodexProvider.Id) return AgentId == CodexProvider.Local.AgentId && (id == null || Guid.TryParseExact(id, "D", out _));
         if (ProviderId != ChatGptProvider.SignedInAccount.ProviderId) return true;
         return this == ChatGptProvider.SignedInAccount && (id == null || ChatGptProvider.ParseId(id) == id);
     }
 }
-internal sealed record CreatedConversation(string ConversationId, string? CreationMessageId = null);
+internal sealed record CreatedConversation(string ConversationId, string? CreationMessageId = null, bool RequiresPersistenceCheck = false);
 internal sealed record ProviderAgent(string Id, string Title);
 internal sealed record DestinationView(string State, ChatChoice[] Chats, string? ConversationId, bool AtHome, string? Title)
 {
@@ -44,7 +46,7 @@ internal interface ITransportProvider : IServiceBrowser, IUserBrowser
     Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token);
     string DescribeProgress(ServiceProgress progress);
     string? ParseConversationId(string input);
-    Task<string?> PrepareCreationAsync(bool explicitCreation, string dataDirectory, CancellationToken token);
+    Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string dataDirectory, CancellationToken token);
     Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
         TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress);
 }
