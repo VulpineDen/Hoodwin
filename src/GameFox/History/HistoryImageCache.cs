@@ -59,8 +59,9 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
     public ResponseImage Receive(ChatTurn turn, ReceivedImage received)
     {
         var key = turn.Id + ":received:" + received.Id;
-        if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State) return existing.Image;
-        var image = new ResponseImage(received.Id, received.State, received.Bytes);
+        if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State &&
+            existing.Image.UnavailableReason == received.UnavailableReason) return existing.Image;
+        var image = new ResponseImage(received.Id, received.State, received.Bytes) { UnavailableReason = received.UnavailableReason };
         image.SetDimensions(received.Width, received.Height);
         Register(key, image, turn);
         return image;

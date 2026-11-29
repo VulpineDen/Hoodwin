@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 // Only completed GameFox turns enter this archive. The remote conversation and receipt
 // journal are never read or changed here. Callers serialize archive operations.
@@ -22,7 +23,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     const int IndexFormatVersion = 1, TurnFormatVersion = 1;
     const long MaxIndexBytes = 64L * 1024 * 1024, MaxTurnJsonBytes = 768L * 1024 * 1024;
     internal sealed record Index(int Version, List<IndexEntry> Turns);
-    internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height);
+    internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UnavailableReason = null);
     internal sealed record Turn(int Version, string Id, string Chat, string Question, string Answer,
         string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin, string? GeneratedPrefix = null,
         OrdinaryTurnFailure? Failure = null);
@@ -104,7 +106,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
                     var file = Path.Combine(staging, "images", name);
                     await Task.Run(() => { NoLinks(file); using var stream = File.Create(file); stream.Write(bytes); stream.Flush(true); });
                 }
-                return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight);
+                return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight, image.UnavailableReason);
             }
             var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
             var received = new List<Media>();
@@ -173,7 +175,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
                     throw new InvalidDataException("Invalid saved image path.");
                 path = Path.Combine(directory, "images", media.File); NoLinks(path);
             }
-            var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length };
+            var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length, UnavailableReason = media.UnavailableReason };
             image.SetDimensions(media.Width, media.Height); return image;
         }
         return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Failure = saved.Failure,

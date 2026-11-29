@@ -17,6 +17,8 @@ internal class MainSettingsForm : Form
     readonly Label cliStatus = new() { AutoSize = true };
     readonly Button browseCli = new() { Text = "Browse for codex.exe…", AutoSize = true };
     readonly CodexModelFields modelFields = new();
+    readonly ComboBox hermesEffort = HermesEfforts.Combo("Hermes reasoning level");
+    readonly Label hermesEffortLabel = new() { AutoSize = true };
     readonly Label agentName = new() { AutoSize = true, AccessibleName = "Agent name" };
     readonly Button disconnect = new() { Text = "Disconnect", AutoSize = true };
     readonly Button signIn = new() { Text = "Sign in", AutoSize = true };
@@ -42,7 +44,7 @@ internal class MainSettingsForm : Form
         panel.Controls.Add(new Label { Text = "GameFox", Font = new(Font.FontFamily, SettingsLayout.WindowTitleFontSizePoints, FontStyle.Bold), AutoSize = true });
         panel.Controls.Add(new Label { Text = "Active conversation", AutoSize = true, Margin = activeChatHeadingMargin });
         panel.Controls.Add(providerName); panel.Controls.Add(active); panel.Controls.Add(choose); panel.Controls.Add(cliStatus); panel.Controls.Add(browseCli);
-        panel.Controls.Add(modelFields); panel.Controls.Add(agentName); panel.Controls.Add(status);
+        panel.Controls.Add(modelFields); panel.Controls.Add(hermesEffortLabel); panel.Controls.Add(hermesEffort); panel.Controls.Add(agentName); panel.Controls.Add(status);
         var actions = new FlowLayoutPanel { AutoSize = true }; actions.Controls.Add(connect); actions.Controls.Add(disconnect); actions.Controls.Add(signIn); actions.Controls.Add(cancel); actions.Controls.Add(discard); panel.Controls.Add(actions);
         var recoveryActions = new FlowLayoutPanel { AutoSize = true }; recoveryActions.Controls.Add(openRecovery); recoveryActions.Controls.Add(stopWaiting); panel.Controls.Add(recoveryActions);
         var timeoutRow = new FlowLayoutPanel { AutoSize = true, Margin = timeoutRowMargin };
@@ -59,6 +61,9 @@ internal class MainSettingsForm : Form
         connect.Click += async (_, _) => await controller.ConnectAsync();
         browseCli.Click += async (_, _) => await BrowseCodexAsync(this, controller, false);
         modelFields.ChoiceChanged += async choice => await controller.SetChatModelAsync(choice);
+        hermesEffort.SelectionChangeCommitted += async (_, _) => {
+            if (hermesEffort.SelectedItem is string level) await controller.SetHermesEffortAsync(HermesEfforts.Value(level) ?? "reset");
+        };
         disconnect.Click += async (_, _) => await controller.DisconnectAsync();
         signIn.Click += (_, _) => controller.SignIn();
         cancel.Click += (_, _) => controller.CancelMessageOperation();
@@ -92,7 +97,12 @@ internal class MainSettingsForm : Form
         if (IsDisposed) return;
         rendering = true;
         modelFields.ShowChoice(controller.ChatModelChannel, controller.ChatModelChoice, controller.CanChooseChatModel);
-        agentName.Visible = controller.CodexSelected && controller.Settings.ConversationId != null;
+        var hermes = controller.ActiveHermes;
+        hermesEffort.Visible = hermesEffortLabel.Visible = hermes?.CanChooseEffort == true;
+        hermesEffort.Enabled = controller.CanSetHermesEffort;
+        hermesEffort.SelectedItem = hermes?.Effort is { Length: > 0 } effort ? effort : HermesEfforts.Default;
+        hermesEffortLabel.Text = hermes?.EffectiveEffort is { Length: > 0 } effective ? "Reasoning level · effective: " + effective : "Reasoning level";
+        agentName.Visible = (controller.CodexSelected || controller.HermesSelected) && controller.Settings.ConversationId != null;
         agentName.Text = controller.BackgroundHandshake ? "Checking agent name…" :
             controller.VerifiedAgentName is { } name ? "Agent: " + name : "Agent name not verified.";
         cliStatus.Visible = controller.CodexSelected && !(controller.CliNeedsPath && controller.SettingsStatus.Contains(controller.CliStatus));
@@ -100,6 +110,7 @@ internal class MainSettingsForm : Form
         browseCli.Visible = controller.CodexSelected && controller.CliNeedsPath;
         providerName.Text = controller.ProviderName + (controller.Settings.Scope.AgentId is { } agent ? " · " + agent : "");
         active.Text = controller.Settings.ProvisionalCodexThread != null ? "New Codex chat — creation unconfirmed" :
+            controller.Settings.NewChatPending && controller.HermesSelected ? "New Hermes chat — awaiting confirmation" :
             controller.Settings.NewChatPending ? "New chat — created on connection" : controller.Settings.ConversationId == null ? "No chat selected" : controller.Settings.ConversationTitle ?? controller.Settings.ConversationId;
         status.Text = controller.SettingsStatus;
         connect.Enabled = controller.CanConnect;
@@ -109,7 +120,7 @@ internal class MainSettingsForm : Form
         cancel.Visible = cancel.Enabled = controller.CanCancelMessageOperation;
         discard.Visible = controller.CanDiscardIdleImage; discard.Enabled = controller.CanDiscardIdleImage;
         openRecovery.Text = "Open " + controller.ProviderName;
-        openRecovery.Visible = controller.CanOpenRecoveryBrowser && !controller.CodexSelected; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
+        openRecovery.Visible = controller.CanOpenRecoveryBrowser && !controller.CodexSelected && !controller.HermesSelected; openRecovery.Enabled = controller.CanOpenRecoveryBrowser;
         stopWaiting.Visible = controller.CanStopWaiting; stopWaiting.Enabled = controller.CanStopWaiting;
         if (displayedTimeout != controller.Settings.HandshakeTimeoutSeconds)
         {
@@ -146,10 +157,22 @@ internal class ChatPickerForm : Form
     readonly Button browseCli = new() { Text = "Browse for codex.exe…", AutoSize = true };
     readonly TextBox conversation = new() { Dock = DockStyle.Fill, PlaceholderText = "Conversation URL or ID", AccessibleName = "Conversation URL or ID" };
     readonly Button signIn = new() { Text = "Sign in", AutoSize = true };
+    readonly Button signOut = new() { Text = "Sign out", AutoSize = true };
     readonly Button refresh = new() { Text = "Refresh", AutoSize = true };
     readonly Button save = new() { Text = "Save selected chat", AutoSize = true };
     readonly Button create = new() { Text = "Use new chat", AutoSize = true };
     readonly Button createInFolder = new() { Text = "New chat in another folder…", AutoSize = true };
+    const int EndpointWidth = 220;
+    readonly TextBox endpoint = new() { Width = EndpointWidth, AccessibleName = "Hermes Webapp URL" };
+    readonly Button loadEndpoint = new() { AutoSize = true, Text = "Load URL" };
+    readonly Label chatEffortLabel = new() { AutoSize = true };
+    readonly ComboBox chatEffort = HermesEfforts.Combo("Hermes reasoning level");
+    HermesChannel? effortChannel;
+    string? effortChat;
+    HermesReasoning? rowReasoning;
+    CancellationTokenSource? readingEffort;
+    bool effortEdited, signingOut;
+    ProviderScope? renderedHermesScope;
     readonly ComboBox providers = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ITransportProvider.DisplayName), AccessibleName = "Provider" };
     readonly ComboBox agents = new() { DropDownStyle = ComboBoxStyle.DropDownList, DisplayMember = nameof(ProviderAgent.Title), AccessibleName = "Agent or profile" };
     readonly FlowLayoutPanel agentRow = new() { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
@@ -172,9 +195,13 @@ internal class ChatPickerForm : Form
         layout.ColumnStyles.Add(new(SizeType.Percent, 100));
         var providerRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
         providerRow.Controls.Add(new Label { Text = "Provider", AutoSize = true }); providerRow.Controls.Add(providers);
+        providerRow.Controls.Add(endpoint); providerRow.Controls.Add(loadEndpoint);
+        loadEndpoint.Click += async (_, _) => await controller.BrowseHermesAsync(endpoint.Text);
+        endpoint.TextChanged += (_, _) => { if (!rendering) Render(); };
         layout.Controls.Add(providerRow, 0, 0);
         agentRow.Controls.Add(new Label { Text = "Agent or profile", AutoSize = true }); agentRow.Controls.Add(agents);
-        agentRow.Controls.Add(modelFields);
+        agentRow.Controls.Add(modelFields); agentRow.Controls.Add(chatEffortLabel); agentRow.Controls.Add(chatEffort);
+        chatEffort.SelectedIndexChanged += (_, _) => { if (!rendering) effortEdited = true; };
         layout.Controls.Add(agentRow, 0, 1);
         modelFields.ChoiceChanged += choice => { draftChoice = choice; choiceEdited = true; Render(); };
         providers.Items.AddRange(controller.Providers.ToArray());
@@ -183,7 +210,8 @@ internal class ChatPickerForm : Form
             if (!rendering && providers.SelectedItem is ITransportProvider selected)
             {
                 conversation.Clear();
-                await controller.BrowseAsync(selected.DefaultScope);
+                await controller.BrowseAsync(selected is HermesProvider && controller.Settings.Scope.ProviderId == HermesProvider.Id
+                    ? controller.Settings.Scope : selected.DefaultScope);
             }
         };
         agents.SelectedIndexChanged += async (_, _) => {
@@ -194,7 +222,7 @@ internal class ChatPickerForm : Form
             }
         };
         layout.Controls.Add(status, 0, 2);
-        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(refresh); auth.Controls.Add(browseCli); layout.Controls.Add(auth, 0, 3);
+        var auth = new FlowLayoutPanel { Dock = DockStyle.Fill }; auth.Controls.Add(signIn); auth.Controls.Add(signOut); auth.Controls.Add(refresh); auth.Controls.Add(browseCli); layout.Controls.Add(auth, 0, 3);
         browseCli.Click += async (_, _) => await MainSettingsForm.BrowseCodexAsync(this, controller, true);
         layout.Controls.Add(chats, 0, 4); layout.Controls.Add(conversation, 0, 5);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill }; actions.Controls.AddRange([save, create, createInFolder]); layout.Controls.Add(actions, 0, 6);
@@ -202,11 +230,14 @@ internal class ChatPickerForm : Form
         conversation.Text = controller.CodexSelected ? "" : controller.Settings.ConversationId ?? "";
         chats.SelectedIndexChanged += (_, _) => { if (!rendering && chats.SelectedItem is ChatChoice chat) conversation.Text = chat.Id; };
         conversation.TextChanged += (_, _) => { if (!rendering) Render(); };
-        signIn.Click += (_, _) => controller.SignInToPicker();
+        signIn.Click += async (_, _) => await controller.SignInToPickerAsync();
+        signOut.Click += async (_, _) => await SignOutAsync();
         refresh.Click += async (_, _) => await controller.OpenChatPickerAsync();
         save.Click += async (_, _) => {
             var choice = choiceEdited || chats.SelectedItem is ChatChoice { Model: not null } ? draftChoice : null;
-            var selecting = controller.SelectAsync(conversation.Text, choice);
+            string? effort = controller.PickerUsesHermes && effortEdited && rowReasoning?.Available == true && chatEffort.SelectedItem is string level
+                ? HermesEfforts.Value(level) ?? "reset" : null;
+            var selecting = controller.SelectAsync(conversation.Text, choice, effort);
             if (!controller.ChatPickerOpen) Close();
             await selecting;
         };
@@ -229,9 +260,86 @@ internal class ChatPickerForm : Form
             if (IsHandleCreated && !IsDisposed)
                 BeginInvoke(() => { closing = false; Close(); });
         };
-        Disposed += (_, _) => controller.Changed -= Render;
+        Disposed += (_, _) => { readingEffort?.Cancel(); controller.Changed -= Render; };
         Render();
     }
+
+    async Task SignOutAsync()
+    {
+        if (signingOut || !controller.CanSignOutHermes) return;
+        signingOut = true;
+        Enabled = false;
+        var scope = controller.PickerScope;
+        string? error = null;
+        try { await controller.SignOutHermesAsync(); }
+        catch (Exception ex) { error = "Could not sign out of Hermes. " + ex.Message; }
+        try
+        {
+            if (!IsDisposed && Visible) await controller.BrowseAsync(scope);
+        }
+        finally
+        {
+            signingOut = false;
+            if (!IsDisposed) { Enabled = true; Render(); if (error != null) status.Text = error; }
+        }
+    }
+
+    async Task LoadRowReasoningAsync(HermesChannel channel, string id, CancellationTokenSource reading)
+    {
+        try
+        {
+            var value = await channel.InspectReasoningAsync(id, reading.Token);
+            if (!reading.IsCancellationRequested && readingEffort == reading) rowReasoning = value;
+        }
+        catch (Exception) when (reading.IsCancellationRequested) { }
+        catch (Exception) { if (readingEffort == reading) rowReasoning = new(false, null, null); }
+        finally
+        {
+            if (readingEffort == reading)
+            {
+                readingEffort = null;
+                if (!IsDisposed) Render();
+            }
+            reading.Dispose();
+        }
+    }
+
+    void ShowHermesReasoning(string? id, bool loadedEndpoint)
+    {
+        var channel = loadedEndpoint && controller.PickerReady ? controller.HermesPicker : null;
+        if (channel != effortChannel || id != effortChat)
+        {
+            var previous = readingEffort;
+            readingEffort = null;
+            previous?.Cancel();
+            effortChannel = channel;
+            effortChat = id;
+            rowReasoning = null;
+            effortEdited = false;
+            chatEffort.SelectedIndex = -1;
+            if (channel != null && id != null)
+            {
+                readingEffort = new CancellationTokenSource(TimeSpan.FromSeconds(ReasoningLookupSeconds));
+                _ = LoadRowReasoningAsync(channel, id, readingEffort);
+            }
+        }
+        chatEffortLabel.Visible = chatEffort.Visible = channel != null;
+        if (channel == null) return;
+
+        bool forSelected = rowReasoning?.Available == true;
+        bool forNew = channel.CanChooseEffort;
+        bool canChoose = readingEffort == null && (forSelected || forNew);
+        chatEffort.Enabled = canChoose;
+        chatEffortLabel.Text = readingEffort != null ? "Reading reasoning…"
+            : !canChoose && channel.ProfileReasoningUnknown ? "Reasoning support unknown"
+            : !canChoose ? "Reasoning unavailable"
+            : id != null && !forSelected ? "Reasoning (new chat only)"
+            : !forNew ? "Reasoning (selected chat only)" : "Reasoning";
+        if (canChoose && !effortEdited)
+            chatEffort.SelectedItem = forSelected && rowReasoning?.Level is { Length: > 0 } level ? level : HermesEfforts.Default;
+    }
+
+    const int ReasoningLookupSeconds = 8;
     static string? ChooseCodexFolder(IWin32Window owner)
     {
         using var dialog = new FolderBrowserDialog { Description = "Working folder for the new Codex chat", UseDescriptionForTitle = true };
@@ -239,7 +347,8 @@ internal class ChatPickerForm : Form
     }
     async Task CreateChatAsync(string? folder)
     {
-        var selecting = controller.NewChatAsync(folder, draftChoice);
+        var effort = controller.NewHermesEffortAvailable ? HermesEfforts.Value(chatEffort.SelectedItem as string) : null;
+        var selecting = controller.NewChatAsync(folder, draftChoice, effort);
         if (!controller.ChatPickerOpen) Close();
         await selecting;
     }
@@ -252,8 +361,22 @@ internal class ChatPickerForm : Form
             status.Text = controller.CliStatus + Environment.NewLine + status.Text;
         browseCli.Visible = controller.PickerUsesCodex && controller.CliNeedsPath;
         signIn.Visible = !controller.PickerUsesCodex;
-        conversation.PlaceholderText = controller.PickerUsesCodex ? "Select a Codex conversation" : "Conversation URL or ID";
+        bool isHermes = controller.PickerUsesHermes;
+        endpoint.Visible = loadEndpoint.Visible = isHermes;
+        if (isHermes && renderedHermesScope != controller.PickerScope)
+            endpoint.Text = controller.PickerScope.AccountOrEndpoint;
+        renderedHermesScope = isHermes ? controller.PickerScope : null;
+        bool loadedEndpoint = !isHermes || HermesAccess.Endpoint(endpoint.Text)?.AbsoluteUri == controller.PickerScope.AccountOrEndpoint;
+        loadEndpoint.Enabled = endpoint.Enabled = !controller.PickerBusy;
+        signOut.Visible = isHermes && controller.HermesPicker is { Authenticated: true };
+        signOut.Enabled = loadedEndpoint && controller.CanSignOutHermes;
+        conversation.ReadOnly = isHermes;
+        conversation.PlaceholderText = isHermes ? "Select a Hermes conversation" : controller.PickerUsesCodex ? "Select a Codex conversation" : "Conversation URL or ID";
         var id = controller.ParsePickerInput(conversation.Text);
+        ShowHermesReasoning(isHermes ? id : null, loadedEndpoint);
+        if (isHermes && loadedEndpoint && controller.PickerReady && controller.PickerScope == controller.Settings.Scope &&
+            id != null && id == controller.Settings.ConversationId && controller.VerifiedAgentName is { } verified)
+            status.Text = "Agent: " + verified;
         var channel = controller.PickerModelChannel;
         if (displayedChannel != channel || displayedChat != id)
         {
@@ -276,14 +399,17 @@ internal class ChatPickerForm : Form
         layout.RowStyles[1].SizeType = agents.Items.Count != 0 ? SizeType.AutoSize : SizeType.Absolute;
         layout.RowStyles[1].Height = 0;
         providers.Enabled = agents.Enabled = refresh.Enabled = !controller.PickerBusy;
-        signIn.Enabled = controller.PickerSignInRequired;
-        save.Enabled = controller.CanSelectChat && id != null;
+        signIn.Enabled = controller.PickerSignInRequired && loadedEndpoint;
+        agents.Enabled &= loadedEndpoint;
+        refresh.Enabled &= loadedEndpoint;
+        save.Enabled = loadedEndpoint && controller.CanSelectChat && id != null;
         var canCreateWithChoice = draftChoice == null || channel?.FindModel(draftChoice.Model) is { } available &&
             (draftChoice.Effort == null || available.Efforts.Contains(draftChoice.Effort));
-        create.Enabled = controller.CanSelectChat && canCreateWithChoice;
+        create.Enabled = loadedEndpoint && controller.CanSelectChat && canCreateWithChoice &&
+            (!controller.NewHermesEffortAvailable || readingEffort == null);
         createInFolder.Visible = controller.PickerUsesCodex;
         createInFolder.Enabled = create.Enabled;
-        chats.Enabled = conversation.Enabled = controller.PickerReady;
+        chats.Enabled = conversation.Enabled = loadedEndpoint && controller.PickerReady;
         rendering = false;
     }
 }

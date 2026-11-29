@@ -64,6 +64,8 @@ internal static class CodexChecks
             await Task.WhenAll(sending, switching);
             check("Confirmed cross-provider switch detaches and rejects late ChatGPT content", controller.Games?.Current == null &&
                 controller.HandshakeStatus == "Verified · Fixture Codex" && feed.History.All(t => t.Response != "Late reply"));
+            check("The Codex turn asks the replying assistant for its own name",
+                Wire().Any(line => line.StartsWith("input ") && IdentitySelfTest.AsksForAssistantName(line)));
             await controller.AttachAsync(processes.Process);
             var fragments = new List<string>();
             feed.Changed += () => { if (feed.History.LastOrDefault() is { } turn) fragments.Add(turn.Response); };

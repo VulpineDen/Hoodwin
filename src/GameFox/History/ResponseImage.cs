@@ -8,6 +8,7 @@ internal sealed class ResponseImage(string id, string state, byte[]? bytes = nul
 
     public string Id { get; } = id;
     public string State { get; } = state;
+    public string? UnavailableReason { get; init; }
     public byte[]? Bytes { get; private set; } = bytes;
     public string? ArchiveFile { get; init; }
     public long EncodedLength { get; init; }

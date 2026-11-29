@@ -1,6 +1,7 @@
 internal sealed record ChatChoice(string Id, string Title, string? WorkingDirectory = null, string? Model = null, string? ReasoningEffort = null)
 {
-    public string DisplayTitle => WorkingDirectory == null ? Title : $"{Title}   ·   {WorkingDirectory}";
+    public string? PickerLabel { get; init; }
+    public string DisplayTitle => PickerLabel ?? (WorkingDirectory == null ? Title : $"{Title}   ·   {WorkingDirectory}");
     public override string ToString() => DisplayTitle;
 }
 
@@ -12,6 +13,7 @@ internal sealed record ProviderScope(string ProviderId, string AccountOrEndpoint
         if (string.IsNullOrWhiteSpace(ProviderId) || string.IsNullOrWhiteSpace(AccountOrEndpoint) ||
             AgentId != null && string.IsNullOrWhiteSpace(AgentId) || id != null && string.IsNullOrWhiteSpace(id)) return false;
         if (ProviderId == CodexProvider.Id) return AgentId == CodexProvider.Local.AgentId && (id == null || Guid.TryParseExact(id, "D", out _));
+        if (ProviderId == HermesProvider.Id) return HermesAccess.Endpoint(AccountOrEndpoint)?.AbsoluteUri == AccountOrEndpoint && AgentId != null;
         if (ProviderId != ChatGptProvider.SignedInAccount.ProviderId) return true;
         return this == ChatGptProvider.SignedInAccount && (id == null || ChatGptProvider.ParseId(id) == id);
     }
@@ -31,7 +33,8 @@ internal interface IDestinationChannel : IDisposable
     Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null);
     Task<DestinationView> ReadAsync(CancellationToken token);
     Task ReleaseAsync(CancellationToken token);
-    void ShowSignIn();
+    // True when the sign-in flow has finished and the caller can recheck authorization.
+    bool ShowSignIn();
     void HideSignIn();
 }
 
@@ -39,6 +42,8 @@ internal interface ITransportProvider : IServiceBrowser, IUserBrowser
 {
     string DisplayName { get; }
     string HistoryName { get; }
+    bool RetainsConnectionForGameplay => false;
+    bool CancelOrdinary() => false;
     ProviderScope DefaultScope { get; }
     IDestinationChannel Connection { get; }
     IDestinationChannel Gameplay { get; }

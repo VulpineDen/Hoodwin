@@ -7,6 +7,11 @@ using M = System.Windows.Media;
 internal static class IdentitySelfTest
 {
     const string Chat = "12345678-1234-1234-1234-123456789abc";
+    internal static bool AsksForAssistantName(string? prompt) =>
+        prompt?.Contains("GameFox is the client sending this check.") == true &&
+        prompt.Contains("your own name as the AI assistant replying in this chat") &&
+        prompt.Contains("your own name as a JSON string");
+
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("identity: " + name, pass);
@@ -29,6 +34,7 @@ internal static class IdentitySelfTest
         await controller.StartAsync();
         Check("startup obtains identity through one connection check", controller.CanContinue && !controller.GameReady &&
             controller.AgentName == "Астра" && browser.Services == 1 && user.History.Count == 0);
+        Check("the ChatGPT handshake asks the replying assistant for its own name", AsksForAssistantName(browser.LastServiceText));
         await controller.AttachAsync(processes.Process);
         Check("attachment uses the connected identity", controller.AgentName == "Астра" && browser.Services == 1 &&
             browser.LastServiceText!.Contains("GAMEFOX_NAME") && user.History.Count == 0);

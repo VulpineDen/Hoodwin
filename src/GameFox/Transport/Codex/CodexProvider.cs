@@ -14,6 +14,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     internal Func<string, string, CodexModelChoice?>? SavedChoice { get; set; }
     internal Func<string, CodexModelChoice?>? NewChatChoice { get; set; }
     public ProviderScope DefaultScope => Local;
+    public bool RetainsConnectionForGameplay => true;
     public string DisplayName => "Codex";
     public string HistoryName => "Local Codex";
     public IDestinationChannel Connection => channel;
@@ -132,7 +133,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
     bool provisional;
     public bool NeedsRecovery => rpc?.Closed == true;
     public event Action? Failed;
-    public void ShowSignIn() => throw new DestinationUnavailableException("Sign in using the local Codex client, then refresh GameFox.");
+    public bool ShowSignIn() => throw new DestinationUnavailableException("Sign in using the local Codex client, then refresh GameFox.");
     public void HideSignIn() { }
 
     public async Task InitializeAsync(CancellationToken token)

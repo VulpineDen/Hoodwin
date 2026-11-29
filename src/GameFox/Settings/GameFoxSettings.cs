@@ -8,7 +8,7 @@ internal sealed record ChatPosition(double X, double Y)
 }
 
 internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
-    CodexModelChoice? ModelChoice = null);
+    CodexModelChoice? ModelChoice = null, string? HermesEffort = null);
 
 internal sealed record GameFoxSettings
 {
@@ -18,6 +18,7 @@ internal sealed record GameFoxSettings
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }
     public Dictionary<string, CodexModelChoice> CodexChatModels { get; init; } = [];
     public Dictionary<string, CodexModelChoice> CodexModelDefaults { get; init; } = [];
@@ -46,7 +47,7 @@ internal sealed record GameFoxSettings
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
-    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory) : null;
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, HermesEffort: HermesCreationEffort) : null;
 
     public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
 
@@ -75,6 +76,8 @@ internal sealed record GameFoxSettings
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
         if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
             throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
+        if (HermesCreationEffort != null && (Scope.ProviderId != HermesProvider.Id || !NewChatPending || !HermesProvider.Efforts.Contains(HermesCreationEffort)))
+            throw new InvalidDataException("Invalid reasoning level for the new Hermes chat.");
         if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
             throw new InvalidDataException("Invalid provisional Codex chat. Choose a conversation again.");
     }

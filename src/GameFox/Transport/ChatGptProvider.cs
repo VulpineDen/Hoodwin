@@ -109,7 +109,11 @@ internal sealed class ChatGptProvider : ITransportProvider
             remove { if (host is IRecoverableBrowser recovery) recovery.Failed -= value; }
         }
         public Task InitializeAsync(CancellationToken token) => host.InitializeAsync(token);
-        public void ShowSignIn() => host.ShowSignIn();
+        public bool ShowSignIn()
+        {
+            host.ShowSignIn();
+            return false; // The browser stays open while the existing monitor observes sign-in.
+        }
         public void HideSignIn() => host.HideSignIn();
         public Task ReleaseAsync(CancellationToken token)
         {

@@ -96,7 +96,7 @@ internal sealed partial class SetupController
 
     async Task ReleaseConnectionIfIdleAsync()
     {
-        if (CodexSelected && _connectionActive) return;
+        if (provider.RetainsConnectionForGameplay && _connectionActive) return;
         if (!manageLifecycle || !_browserTouched || services?.Pending != null ||
             (Settings.ConversationTitlePending && services?.IsVerified(Settings.ConversationId) == true) ||
             State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown) return;

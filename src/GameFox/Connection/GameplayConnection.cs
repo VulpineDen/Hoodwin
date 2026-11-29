@@ -14,7 +14,7 @@ internal sealed partial class SetupController
 
     public Task ConnectAsync() => CanConnect ? RestartConnectionAsync() : Task.CompletedTask;
 
-    async Task StartConnectionAsync(bool explicitNewChat = false)
+    async Task StartConnectionAsync(ChatSelection? confirmed = null)
     {
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _connectionReady = ready;
@@ -24,7 +24,10 @@ internal sealed partial class SetupController
         HandshakeStatus = Settings.HasSelection ? "Checking…" : "Select a chat";
         try
         {
-            await CheckAsync(Settings.SelectedChat, allowExchange: Settings.HasSelection, explicitNewChat: explicitNewChat);
+            var selection = Settings.SelectedChat;
+            if (selection?.Id != null && HermesSelected && confirmed?.HermesEffort is { } effort)
+                selection = selection with { HermesEffort = effort };
+            await CheckAsync(selection, allowExchange: Settings.HasSelection, explicitNewChat: confirmed is { Id: null });
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
             var verified = _connectionActive && services?.IsVerified(Settings.ConversationId) == true;
             if (!verified) _connectionActive = false;
@@ -64,7 +67,7 @@ internal sealed partial class SetupController
             _gameTouched = true;
             // The composer can accept its first Send while the page or connection is pending.
             Changed?.Invoke();
-            if (CodexSelected && !await connection.WaitAsync(setup.Token)) return;
+            if (provider.RetainsConnectionForGameplay && !await connection.WaitAsync(setup.Token)) return;
             using (var opening = CancellationTokenSource.CreateLinkedTokenSource(setup.Token))
             {
                 opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
@@ -102,7 +105,7 @@ internal sealed partial class SetupController
         _releasingGame = true;
         try
         {
-            if (!CodexSelected) await Gameplay.ReleaseAsync(_lifetime.Token);
+            if (!provider.RetainsConnectionForGameplay) await Gameplay.ReleaseAsync(_lifetime.Token);
             _gameTouched = false;
         }
         finally { _releasingGame = false; Changed?.Invoke(); }

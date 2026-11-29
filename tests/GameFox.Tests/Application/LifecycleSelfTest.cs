@@ -578,7 +578,7 @@ internal static class LifecycleSelfTest
             try
             {
                 await Wait(() => picker.Visible && f.Controller.PickerReady);
-                Descendants(picker).OfType<TextBox>().Single().Text = "https://chatgpt.com/c/" + Other;
+                Descendants(picker).OfType<TextBox>().Single(field => field.AccessibleName == "Conversation URL or ID").Text = "https://chatgpt.com/c/" + Other;
                 Descendants(picker).OfType<Button>().Single(b => b.Text == action).PerformClick();
                 await Wait(() => !picker.Visible);
             }

@@ -1,0 +1,71 @@
+internal sealed class HermesProvider(HermesAccess access) : ITransportProvider
+{
+    public const string Id = "hermes";
+    public static readonly ProviderScope Local = new(Id, "http://127.0.0.1:9120/");
+    // Hermes' public effort scale; a route may clamp the requested level and reports its wire value.
+    public static readonly string[] Efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+    public static bool ValidEffort(string value) => value == "reset" || Efforts.Contains(value);
+    public HermesChannel Channel { get; } = new(access, picker: false);
+    public IDestinationChannel Connection => Channel;
+    public IDestinationChannel Gameplay => Channel;
+    public IDestinationChannel OpenPicker() => new HermesChannel(access, picker: true);
+    public bool RetainsConnectionForGameplay => true;
+    public string DisplayName => "Hermes";
+    public string HistoryName => DisplayName;
+    public Task ForgetSignInAsync(Uri endpoint) => access.ForgetSignInAsync(endpoint);
+    public ProviderScope DefaultScope => Local;
+    public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
+        ((HermesChannel)picker).AgentsAsync(scope, token);
+    public string? ParseConversationId(string input) => string.IsNullOrWhiteSpace(input) ? null : input.Trim();
+    public string DescribeProgress(ServiceProgress progress) => (progress.Kind, progress.Phase) switch
+    {
+        ("introduction", ServicePhase.WaitingForResponse) => "Waiting for Hermes to acknowledge the introduction…",
+        ("introduction", _) => "Introducing GameFox in the new Hermes chat…",
+        (_, ServicePhase.WaitingForResponse) => "Waiting for the Hermes connection acknowledgement…",
+        _ => "Sending the Hermes connection check…"
+    };
+
+    public Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string directory, CancellationToken token)
+    {
+        if (!explicitCreation) throw new DestinationUnavailableException("Hermes chat creation is unconfirmed. Refresh the chat list to find it, or explicitly create a new chat.");
+        return Task.FromResult(selection.HermesEffort);
+    }
+    public async Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
+        TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress)
+    {
+        try { return new(await Channel.CreateAsync(preparation, token)); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.WebSockets.WebSocketException)
+        { throw new DestinationUnavailableException("Hermes chat creation was not confirmed. Refresh the list before choosing a chat. " + (ex is HermesRefusal ? ex.Message : "")); }
+    }
+
+    HermesTurn? active;
+    CancellationTokenSource? ordinary;
+    public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token,
+        Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null) => RunAsync(request, checkpoint, null, progress, token);
+    public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token)
+    {
+        if (ordinary != null) throw new IOException("A Hermes send is already pending.");
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        ordinary = cancellation;
+        try { return await RunAsync(request, checkpoint, progress, null, cancellation.Token); }
+        finally { ordinary = null; }
+    }
+    async Task<ServiceReceipt> RunAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent>? update,
+        Action<ServiceProgress>? progress, CancellationToken token)
+    {
+        if (active != null || request.Scope != Channel.Scope || request.ConversationId == null || request.ConversationId != Channel.SessionId)
+            throw new IOException("The selected Hermes session is unavailable.");
+        active = new(Channel, access, request, checkpoint, update, progress);
+        Channel.Exchanging = true;
+        try { return await active.RunAsync(token); }
+        finally { active = null; Channel.Exchanging = false; }
+    }
+    public bool CancelOrdinary()
+    {
+        if (ordinary == null) return false;
+        active?.RequestCancel();
+        ordinary.Cancel();
+        return true;
+    }
+    public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) => Task.CompletedTask;
+}

@@ -124,7 +124,7 @@ internal sealed partial class SetupController
         if (_preparingExit) return;
         if (!manageLifecycle) { _connectionActive = false; await CheckAsync(Settings.SelectedChat); return; }
         var attachment = _attachmentId;
-        var connection = StartConnectionAsync(explicitNewChat: replacement is { Id: null });
+        var connection = StartConnectionAsync(replacement);
         if (attachment != null) await PrepareGameplayAsync(attachment);
         await connection;
     }

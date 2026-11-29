@@ -81,7 +81,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     bool HasActiveWork => _releasingGame || _gameSetup != null || _connecting || _operation != null || _resettingHistory || _releasingBrowser || conversation?.HistoryBusy == true;
     public bool Busy => HasActiveWork || _preparingExit;
     public bool CanSignIn => _initialized && !Busy && !_sessionAvailable &&
-        State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error;
+        (State == ConnectionState.SignInRequired || !HermesSelected && State is ConnectionState.SessionUnknown or ConnectionState.Error);
     public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
     public bool HasServiceExchanges => services != null;
     public GameSessions? Games => games;
@@ -145,6 +145,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (!Chats.SequenceEqual(chats)) Chats = Array.AsReadOnly((ChatChoice[])chats.Clone());
         if (!manageLifecycle || Settings.ConversationId is not { } id) return;
         var title = chats.FirstOrDefault(c => c.Id == id)?.Title;
+        if (HermesSelected)
+        {
+            if (title != null) SaveHermesTitle(title);
+            return;
+        }
         if (Settings.ConversationTitlePending && !AssignedTitle(title) &&
             page?.State == "signedIn" && page.Matches(id))
         {
@@ -204,9 +209,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     }
 
     public Task RefreshAsync() => ReconnectAsync();
-    public Task SelectAsync(string input, CodexModelChoice? choice = null)
+    public Task SelectAsync(string input, CodexModelChoice? choice = null, string? hermesEffort = null)
     {
-        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice);
+        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice, hermesEffort);
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
         var id = GameFoxSettings.ParseConversation(input);
@@ -217,7 +222,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         }
         return CheckAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
     }
-    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null)
+    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null, string? hermesEffort = null)
     {
         if (manageLifecycle && PickerOpen)
         {
@@ -232,7 +237,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                     return Task.CompletedTask;
                 }
             }
-            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null)));
+            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null), HermesEffort: hermesEffort));
         }
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask; }
@@ -251,7 +256,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public void CancelMessageOperation()
     {
         if (!CanCancelMessageOperation) return;
-        if (provider is not CodexProvider local || !local.CancelOrdinary()) _operation!.Cancel();
+        if (!provider.CancelOrdinary()) _operation!.Cancel();
         Changed?.Invoke();
     }
 
@@ -283,7 +288,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         try
         {
             Connection.ShowSignIn();
-            Set(ConnectionState.SignInRequired, "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
+            Set(ConnectionState.SignInRequired, HermesSelected ? "After signing in to Hermes, use Connect." :
+                "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
         }
         catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
     }
@@ -299,6 +305,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 ? selection.WorkingDirectory ?? Settings.WorkingDirectory : null,
             ProvisionalCodexThread = null,
             NewChatPending = selection.Id == null,
+            HermesCreationEffort = selection.Id == null && selection.Scope?.ProviderId == HermesProvider.Id ? selection.HermesEffort : null,
             ConversationTitlePending = awaitingTitle
         };
         if (next.Scope.ProviderId == CodexProvider.Id && selection.ModelChoice is { } choice)
@@ -408,7 +415,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (provider is CodexProvider && Settings.NewChatPending) return;
         if (Settings.ConversationId == id && !Settings.NewChatPending) return;
         var title = Chats.FirstOrDefault(c => c.Id == id)?.Title;
-        SaveSelection(new ChatSelection(id, title ?? (Settings.NewChatPending ? "New chat" : id)),
+        SaveSelection(new ChatSelection(id, title ?? (Settings.NewChatPending && !HermesSelected ? "New chat" : id)),
             awaitingTitle: Settings.NewChatPending && !AssignedTitle(title));
         conversation?.BindWaiting(id, AgentName);
     }
@@ -437,8 +444,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 ApplySettings(next);
                 try
                 {
-                    await HandshakeDeadline.RunAsync(deadline => services.IntroduceAsync(deadline, ReportServiceProgress,
-                        replaceDraftKey: null, chat: created.ConversationId), token, handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
+                    await IntroduceCreatedChatAsync(created.ConversationId, token);
                 }
                 finally
                 {
@@ -458,11 +464,22 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (page?.State != "signedIn" || !page.Matches(created.ConversationId) || Settings.ConversationId != created.ConversationId)
                 throw new IOException("The newly created chat could not be opened for its connection check.");
             UpdateChats(page.Chats, page);
+            if (HermesSelected) await IntroduceCreatedChatAsync(created.ConversationId, token);
         }
         AssignConversation(await RunHandshakeAsync(null, token, created?.CreationMessageId));
+        if (created != null && ActiveHermes is { } hermes)
+        {
+            var page = await hermes.ReadAsync(token);
+            token.ThrowIfCancellationRequested();
+            UpdateChats(page.Chats, page);
+        }
         token.ThrowIfCancellationRequested();
         Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
     }
+
+    Task<ServiceReceipt> IntroduceCreatedChatAsync(string chat, CancellationToken token) =>
+        HandshakeDeadline.RunAsync(deadline => services!.IntroduceAsync(deadline, ReportServiceProgress, replaceDraftKey: null, chat: chat),
+            token, handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
 
     // The external compatibility fixtures still exercise the original two-exchange sequence.
     async Task VerifyLegacySessionAsync(CancellationToken token)
@@ -611,7 +628,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (!_initialized)
         {
-            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : $"Initializing the {provider.DisplayName} browser…");
+            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : provider is HermesProvider ? "Connecting to Hermes Gateway…" : $"Initializing the {provider.DisplayName} browser…");
             _browserTouched = true;
             await Connection.InitializeAsync(token);
             _initialized = true;
@@ -671,6 +688,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             {
                 const int ServiceVerificationTimeoutMinutes = 8;
                 pending.CancelAfter(TimeSpan.FromMinutes(ServiceVerificationTimeoutMinutes));
+                if (selection.Id != null && selection.HermesEffort is { } effort && provider is HermesProvider hermes)
+                    await hermes.Channel.SetEffortAsync(effort, pending.Token);
                 await VerifyAsync(pending.Token, preparation);
                 return;
             }
@@ -799,7 +818,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 Set(State, "Saving local history before Exit…");
                 await conversation.SaveHistoryAsync();
             }
-            if (CodexSelected) await Connection.ReleaseAsync(_lifetime.Token);
+            if (provider.RetainsConnectionForGameplay) await Connection.ReleaseAsync(_lifetime.Token);
         }
         catch { _preparingExit = false; Changed?.Invoke(); throw; }
     }

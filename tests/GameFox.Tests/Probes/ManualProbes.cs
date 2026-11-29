@@ -51,6 +51,11 @@ internal static class ManualProbes
 
         Func<string, Action<string, bool>, Task> run = mode switch {
             "--codex-received-image" => CodexImageLiveCheck.RunAsync,
+            "--hermes-new-chat" => HermesNewChatLiveCheck.RunAsync,
+            "--hermes-picker-metadata" when args.Length == 5 => (directory, check) =>
+                HermesPickerLiveCheck.RunAsync(directory, args[3], args[4], check),
+            "--hermes-received-image" when args.Length is 5 or 6 => (directory, check) =>
+                HermesReceivedImageLiveCheck.RunAsync(directory, args[3], args[4], check, args.ElementAtOrDefault(5)),
             "--reopen-selftest" or "--reopen-saved-selftest" => ReopenLayoutSelfTest.RunAsync,
             "--text-render-saved-probe" => TextRenderSelfTest.ReplaySavedAsync,
             "--text-render-selftest" => TextRenderSelfTest.RunAsync,

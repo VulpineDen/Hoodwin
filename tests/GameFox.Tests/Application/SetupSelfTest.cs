@@ -124,6 +124,7 @@ internal static class SetupSelfTest
         var active = closing.StartAsync(); closing.Dispose(); await active;
         check("exit cancels pending work and disposes browser", closingBrowser.Disposed);
         await CodexChecks.CheckWindowsAsync(Path.Combine(directory, "codex-windows"), check);
+        await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
     }
 
     static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));

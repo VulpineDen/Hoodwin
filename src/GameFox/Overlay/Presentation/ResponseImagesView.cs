@@ -94,7 +94,9 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         // ActualWidth would resize a new slot again after it has reached the viewport.
         double available = availableWidth;
         if (image.State is not ("ready" or "loading")) {
-            Width = available; Height = unavailableHeightDip; fox.Visibility = W.Visibility.Collapsed; return;
+            Width = available; MinHeight = unavailableHeightDip;
+            Height = image.UnavailableReason == null ? unavailableHeightDip : double.NaN;
+            fox.Visibility = W.Visibility.Collapsed; return;
         }
         double width = image.PixelWidth > 0 ? image.PixelWidth : EstimatedWidthDip, height = image.PixelHeight > 0 ? image.PixelHeight : estimatedHeightDip;
         double scale = Math.Min(1, Math.Min(available / width, maxHeight / height));
@@ -132,7 +134,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         pixels.Source = bitmap;
         pending.Visibility = bitmap == null ? W.Visibility.Visible : W.Visibility.Collapsed;
         caption.Text = lease?.Error ?? (lease?.Waiting == true ? "Waiting for image cache space…" :
-            image.State is "ready" or "loading" ? "Loading image…" : "Image unavailable · view it in " + provider);
+            image.State is "ready" or "loading" ? "Loading image…" : image.UnavailableReason ?? "Image unavailable · view it in " + provider);
         retry.Visibility = lease?.Error != null ? W.Visibility.Visible : W.Visibility.Collapsed;
     }
     void Release()

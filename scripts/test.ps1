@@ -9,14 +9,14 @@ $ErrorActionPreference = 'Stop'
 $runnerRoot = Split-Path -Parent $PSScriptRoot
 if (!$GameFoxRoot) { $GameFoxRoot = $runnerRoot }
 $testProject = Join-Path $runnerRoot 'tests/GameFox.Tests/GameFox.Tests.csproj'
-$headless = @('connection-failures', 'recovery-actions', 'runtime-assets', 'codex')
+$headless = @('connection-failures', 'recovery-actions', 'runtime-assets', 'codex', 'hermes')
 $catalog = @(
     'layout', 'hdr', 'clipboard', 'preview', 'reconnect', 'connection-failures', 'lifecycle',
     'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
     'attachment', 'region', 'capture', 'notification', 'setup', 'webview-recovery',
     'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
-    'webview-exchange', 'webview-dom', 'runtime-assets', 'codex'
+    'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes'
 )
 $selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -eq $Group })
 if (!$selected.Count) { throw "Unknown group '$Group'. Available groups: all, $($catalog -join ', ')" }
