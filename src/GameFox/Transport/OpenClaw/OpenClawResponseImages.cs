@@ -14,7 +14,7 @@ internal static class OpenClawResponseImages
     const int ReadBufferBytes = 64 * 1024;
     static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
 
-    internal static Reference[] References(JsonElement message)
+    internal static Reference[] References(JsonElement message, string? text)
     {
         var result = new List<Reference>();
         var seen = new HashSet<(string? Source, string? Artifact, string? Error)>();
@@ -45,6 +45,13 @@ internal static class OpenClawResponseImages
                 url = "data:" + (source.Field("media_type") ?? item.Field("mimeType")) + ";base64," + data;
             var image = new Reference(url, item.Field("artifactId"), type == "attachment_error" ? OpenClawMediaFailure.AttachmentReason(item.Field("code")) : null, textLength);
             if (image.Error != null || seen.Add(image.Identity)) result.Add(image);
+        }
+        if (result.Count > 0 && text?.Contains("MEDIA:", StringComparison.Ordinal) == true)
+        {
+            var positions = result.Select(image => image.TextOffset).ToArray();
+            var caption = GatewayImageDirectives.Extract(text, [], blockOffsets: positions);
+            for (int i = 0; i < result.Count; i++)
+                result[i] = result[i] with { TextOffset = Math.Min(positions[i], caption.Length) };
         }
         return [.. result];
     }

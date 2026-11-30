@@ -63,7 +63,7 @@ internal static class OpenClawReceivedImageLiveCheck
             answer = OpenClawTurn.Text(last) ?? "";
             if (!answer.Contains(expectedCaption, StringComparison.Ordinal))
                 throw new IOException("The latest assistant message did not match the requested caption.");
-            blocks = OpenClawResponseImages.References(last);
+            blocks = OpenClawResponseImages.References(last, answer);
             messageId = last.Member("__openclaw").Field("id");
             if (messageId != null)
             {

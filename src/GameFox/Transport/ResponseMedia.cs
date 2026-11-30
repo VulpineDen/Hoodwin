@@ -23,10 +23,13 @@ internal sealed class ResponseMedia
         if (_images.TryGetValue(id, out var previous) && previous.State != "loading") return previous;
         string state = item.GetProperty("state").GetString()!;
         if (previous?.State == state) return previous;
-        var image = state == "ready" ? ReadPixels(id, item) : new(id, state);
-        if (item.TryGetProperty("publicUrl", out var url) && PublicReplyImages.Address(url.GetString()) is { } address)
-            image = image with { PublicSource = address };
-        return _images[id] = image;
+        return _images[id] = state switch {
+            "ready" => ReadPixels(id, item),
+            "loading" => new(id, "loading"),
+            "external" when item.TryGetProperty("publicUrl", out var url) && PublicReplyImages.Address(url.GetString()) is { } address
+                => new(id, state) { PublicSource = address },
+            _ => new(id, "unavailable")
+        };
     }
 
     internal static ReceivedImage ReadPixels(string id, JsonElement item)
@@ -59,11 +62,15 @@ internal sealed class ResponseMedia
             if (ChatGptProvider.ParseId(frame.GetProperty("url").GetString()!) != chat) return missing;
             _frame = frame.GetProperty("id").GetString();
         }
-        var args = JsonSerializer.Serialize(new { frameId = _frame, url = image.PublicSource!.AbsoluteUri });
+        // The resource key uses the browser's original escapes and excludes the DOM fragment.
+        var source = image.PublicSource!.OriginalString;
+        var fragment = source.IndexOf('#');
+        var args = JsonSerializer.Serialize(new { frameId = _frame, url = fragment < 0 ? source : source[..fragment] });
         using var resource = JsonDocument.Parse(await core.CallDevToolsProtocolMethodAsync("Page.getResourceContent", args).WaitAsync(token));
         var body = resource.RootElement;
-        if (ChatGptProvider.ParseId(core.Source) != chat || !body.GetProperty("base64Encoded").GetBoolean() ||
-            body.GetProperty("content").GetString() is not { Length: > 0 and <= MaxBase64Characters } encoded) return missing;
+        if (ChatGptProvider.ParseId(core.Source) != chat || !body.TryGetProperty("base64Encoded", out var base64) ||
+            base64.ValueKind != JsonValueKind.True || !body.TryGetProperty("content", out var content) ||
+            content.GetString() is not { Length: > 0 and <= MaxBase64Characters } encoded) return missing;
         return await Task.Run(() => ReceivedImage.FromBytes(image.Id, Convert.FromBase64String(encoded)), token);
     }
 }

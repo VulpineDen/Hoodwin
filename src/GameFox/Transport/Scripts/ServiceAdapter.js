@@ -488,7 +488,13 @@
       }
       entry.img = img;
       if (p.structureOnly) { images.push({id:entry.id, state:img.complete && img.naturalWidth ? 'rendered' : 'loading'}); continue; }
-      const url = new URL(src, location.href);
+      let url;
+      try { url = new URL(src, location.href); }
+      catch {
+        entry.state = 'unavailable';
+        images.push({id:entry.id, state:entry.state});
+        continue;
+      }
       const external = url.protocol === 'https:' && !url.username && !url.password && url.origin !== location.origin;
       const generated = !!img.closest('[data-testid="generated-image-gallery"]');
       if (external && (!generated || (!img.naturalWidth && (img.complete || img.loading === 'lazy')))) entry.state = 'external';
@@ -498,7 +504,7 @@
         else {
           entry.running = true;
           entry.started = performance.now();
-          void loadImageEntry(entry, img, src, external);
+          void loadImageEntry(entry, img, url, external);
         }
       }
       if (entry.state === 'loading' && (entry.running || !img.complete) && performance.now() - entry.started > responseImageLoadTimeoutMs) {
@@ -512,7 +518,7 @@
     }
     return images;
 
-    async function loadImageEntry(entry, img, src, external) {
+    async function loadImageEntry(entry, img, url, external) {
       let bitmap, fetchTimer;
       try {
         let data;
@@ -527,7 +533,6 @@
           // Leave the original browser resource intact. A repeat cross-origin fetch can
           // displace it even when the page is denied access to the new response.
           if (external) { entry.state = 'external'; return; }
-          const url = new URL(src, location.href);
           if (!['https:', 'blob:', 'data:'].includes(url.protocol)) throw Error('scheme');
           const controller = entry.fetch = new AbortController();
           fetchTimer = setTimeout(() => controller.abort(), responseImageFetchTimeoutMs);

@@ -64,8 +64,8 @@ internal static class ChatGptReplyImageChecks
             <div data-message-author-role="assistant" data-message-id="mixed"><div class="MarkdownRoot-fixture">
             <p>Mixed reply with <a href="{Link}">an ordinary link</a>.</p>
             <picture><source srcset="https://{MediaHost}/direct.png"><img width="24" src="/wrong.png"></picture>
-            <img width="24" src="https://{MediaHost}/missing.png"><img width="24" src="https://{MediaHost}/cached.png">
-            {extra}</div></div><button data-testid="copy-turn-action-button">Copy</button></article>
+            <img width="24" src="https://{MediaHost}/missing.png"><img width="24" src="https://{MediaHost}/cached%2Epng#photo">
+            {extra}<img width="24" src="https://["></div></div><button data-testid="copy-turn-action-button">Copy</button></article>
             <article><div data-message-author-role="user" data-message-id="later"></div>
             <div data-message-author-role="assistant"><img src="https://{MediaHost}/later.png"></div></article>
             """;
@@ -87,12 +87,12 @@ internal static class ChatGptReplyImageChecks
                 await core.ExecuteScriptAsync("Array.from(document.querySelectorAll('.MarkdownRoot-fixture img')).slice(0,3).map(i=>i.naturalWidth).join(',')") == "\"18,0,18\"");
             check("Mixed reply keeps gallery and small cross-origin images in DOM order around a broken image",
                 turn.Complete && turn.Failure == null && turn.ResponseImages.Select(i => i.State)
-                    .SequenceEqual(new[] { "ready", "ready", "unavailable", "ready" }.Concat(Enumerable.Repeat("ready", 8))) && turn.Response.Contains("Mixed reply"));
+                    .SequenceEqual(new[] { "ready", "ready", "unavailable", "ready" }.Concat(Enumerable.Repeat("ready", 8)).Append("unavailable")) && turn.Response.Contains("Mixed reply"));
             check("Only embedded URLs of the owned reply are downloaded once", server.Requests.Order()
-                .SequenceEqual(new[] { "cached.png", "direct.png", "missing.png" }.Select(name => $"https://{MediaHost}/{name}")));
+                .SequenceEqual(new[] { "cached.png#photo", "direct.png", "missing.png" }.Select(name => $"https://{MediaHost}/{name}")));
             for (int n = 0; n < turn.ResponseImages.Length; n++)
             {
-                if (n == 2) continue;
+                if (turn.ResponseImages[n].State == "unavailable") continue;
                 using var stream = new MemoryStream((await feed.Buffer.Images.ExportAsync(turn.ResponseImages[n]))!);
                 using var bitmap = new Bitmap(stream);
                 check("Decoded pixels match mixed reply slot " + n, bitmap.GetPixel(0, 0).ToArgb() ==
@@ -110,7 +110,7 @@ internal static class ChatGptReplyImageChecks
         launch.ArgumentList.Add(restoreReport);
         using var child = System.Diagnostics.Process.Start(launch)!;
         await child.WaitForExitAsync(token);
-        check("A separate process opens the saved twelve-image reply and its viewer with no WebView or image origin",
+        check("A separate process opens the saved gallery and its viewer with no WebView or image origin",
             child.ExitCode == 0 && reads == server.Requests.Count);
 
         // Use the ChatGPT scope to exercise the shared Markdown path independently of DOM projection.
@@ -123,6 +123,23 @@ internal static class ChatGptReplyImageChecks
         check("Shared Markdown resolution preserves a native output, ignores code and ordinary links, and respects source order",
             resolved?.Text == markdown && resolved.Images is [{ State: "ready", Width: 18, Height: 14 }, var second] &&
             second == native && server.Requests.Skip(reads).SequenceEqual([$"https://{MediaHost}/direct.png"]));
+
+        var gatewayMessage = JsonSerializer.SerializeToElement(new { role = "assistant", content = new object[] {
+            new { type = "text", text = "Gallery\nMEDIA:/workspace/generated-picture.png" },
+            new { type = "image", artifactId = "generated" },
+            new { type = "text", text = $"![Public picture](https://{MediaHost}/direct.png)" }
+        } });
+        var sourceText = OpenClawTurn.Text(gatewayMessage)!;
+        var attachment = OpenClawResponseImages.References(gatewayMessage, sourceText).Single();
+        var cleanCaption = GatewayImageDirectives.Extract(sourceText, []);
+        await PublicReplyImages.ResolveAsync(new(cleanCaption, [native with { TextOffset = attachment.TextOffset }], true, true),
+            OpenClawProvider.Local, response => resolved = response, token, client);
+        check("An OpenClaw attachment keeps its position before a web image after its MEDIA directive is removed",
+            resolved?.Images is [{ Id: "generated" }, { State: "ready", Width: 18, Height: 14 }]);
+        var rejected = new ResponseMedia().Read(JsonSerializer.SerializeToElement(new {
+            images = new[] { new { id = "refused", state = "external", publicUrl = "https://localhost/photo.png" } }
+        }), true);
+        check("An ineligible WebView address settles as an unavailable slot", rejected.Images is [{ State: "unavailable", PublicSource: null }]);
     }
 
     internal static async Task RestoreAsync(string directory, Action<string, bool> check)
@@ -133,8 +150,8 @@ internal static class ChatGptReplyImageChecks
         await feed.BeginSessionAsync();
         var turn = feed.History.Single();
         await feed.Buffer.LoadTextAsync(turn, CancellationToken.None);
-        check("All twelve positions and the broken slot survived process restart", turn.ResponseImages.Length == 12 &&
-            turn.ResponseImages[2].State == "unavailable" && turn.Response.Contains("Mixed reply"));
+        check("All thirteen positions, including the missing file and malformed source, survived process restart", turn.ResponseImages.Length == 13 &&
+            turn.ResponseImages[2].State == "unavailable" && turn.ResponseImages[^1].State == "unavailable" && turn.Response.Contains("Mixed reply"));
         using var stream = new MemoryStream((await feed.Buffer.Images.ExportAsync(turn.ResponseImages[3]))!);
         using var bitmap = new Bitmap(stream);
         check("The archived browser fallback retained the expected pixels", bitmap.GetPixel(0, 0).ToArgb() == Color.Green.ToArgb());

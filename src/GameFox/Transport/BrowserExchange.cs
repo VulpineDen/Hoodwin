@@ -163,7 +163,7 @@ internal sealed partial class SetupBrowser
                 throw new IOException(host._navigationError);
             }
             var payload = JsonSerializer.Serialize(new {
-                action, operationId = _operationId, responseImageId = renderedImage?.Id, responseImageUrl = renderedImage?.PublicSource?.AbsoluteUri,
+                action, operationId = _operationId, responseImageId = renderedImage?.Id, responseImageUrl = renderedImage?.PublicSource?.OriginalString,
                 deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
                 mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _submittedText,
                 replaceDraftKey = action == "prepare" ? _current.ReplaceDraftKey : null,

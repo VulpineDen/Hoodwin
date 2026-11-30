@@ -14,7 +14,7 @@ internal static partial class GatewayImageDirectives
     [GeneratedRegex(@"(?<!\S) MEDIA: [\t\x20]* (?:" + QuotedPath + "|" + BarePath + ")", RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant)]
     private static partial Regex Directives();
 
-    internal static string Extract(string answer, List<string> paths, List<int>? offsets = null)
+    internal static string Extract(string answer, List<string> paths, List<int>? offsets = null, int[]? blockOffsets = null)
     {
         if (!answer.Contains("MEDIA:", StringComparison.Ordinal) || answer.Length > MarkdownPresentation.MaxSource) return answer;
         var protectedSpans = Markdown.Parse(answer).Descendants()
@@ -23,6 +23,18 @@ internal static partial class GatewayImageDirectives
         var caption = new StringBuilder();
         var seen = paths.ToHashSet(StringComparer.Ordinal);
         int cursor = 0, spanIndex = 0, lineStart = 0, lineEnd = -1;
+        int nextBlock = 0;
+        // Structured blocks arrive in source order. Map their boundaries into the caption as we copy it.
+        void CopyThrough(int keepEnd, int skipEnd)
+        {
+            while (blockOffsets != null && nextBlock < blockOffsets.Length && blockOffsets[nextBlock] <= skipEnd)
+            {
+                blockOffsets[nextBlock] = caption.Length + Math.Min(blockOffsets[nextBlock], keepEnd) - cursor;
+                nextBlock++;
+            }
+            caption.Append(answer, cursor, keepEnd - cursor);
+            cursor = skipEnd;
+        }
         bool endsWithMediaLine = false;
         foreach (Match match in Directives().Matches(answer))
         {
@@ -44,21 +56,21 @@ internal static partial class GatewayImageDirectives
                 end = Math.Min(lineEnd + 1, answer.Length);
                 endsWithMediaLine = end == answer.Length;
             }
-            caption.Append(answer, cursor, start - cursor);
+            CopyThrough(start, end);
             if (seen.Add(path))
             {
                 paths.Add(path);
                 offsets?.Add(caption.Length);
             }
-            cursor = end;
         }
         if (cursor == 0) return answer;
+        CopyThrough(answer.Length, answer.Length);
         if (endsWithMediaLine && caption.Length > 0 && caption[^1] == '\n')
         {
             caption.Length--;
             if (caption.Length > 0 && caption[^1] == '\r') caption.Length--;
         }
-        return caption.Append(answer, cursor, answer.Length - cursor).ToString();
+        return caption.ToString();
     }
 
     internal static bool IsImagePath(string path)

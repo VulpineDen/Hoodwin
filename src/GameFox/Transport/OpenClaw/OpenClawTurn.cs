@@ -139,7 +139,7 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
         var reply = new Reply(name == "chat" ? p.Field("state") : "transcript", Text(msg), p.Field("deltaText"), p.Flag("replace"));
         if (!sawFinal && request.Kind == "user" && msg.Field("role") == "assistant" && reply.State is "transcript" or "final")
         {
-            var blocks = OpenClawResponseImages.References(msg);
+            var blocks = OpenClawResponseImages.References(msg, reply.Snapshot);
             if (blocks.Length > 0) hasStructuredImages = true;
             else if (!hasStructuredImages && reply.Snapshot?.Contains("MEDIA:", StringComparison.Ordinal) == true)
             {
