@@ -125,6 +125,16 @@ internal static class OpenClawChecks
                         gateway.ImageReads == reads + (mode == "inline-image" ? 0 : 1) && gateway.Count("artifacts.download") == downloads + (mode == "managed-image" ? 1 : 0));
             }
 
+            gateway.Mode = "gallery-image";
+            var beforeGallery = gateway.Calls.Count;
+            await controller.SendTextAsync("Managed gallery");
+            var managedGallery = feed.History.Last();
+            Require("All twelve distinct managed attachments are downloaded in order and decoded",
+                managedGallery.GenerationComplete && managedGallery.Failure == null && managedGallery.ResponseImages.Length == 12 &&
+                managedGallery.ResponseImages.All(image => image is { State: "ready", PixelWidth: > 0 }) &&
+                gateway.Calls.Skip(beforeGallery).Where(call => call.Method == "artifacts.download").Select(call => call.Args.Field("artifactId"))
+                    .SequenceEqual(Enumerable.Range(0, 12).Select(n => $"gallery-{n}")));
+
             gateway.Mode = "folder-errors-image";
             await controller.SendTextAsync("Read scoped image failure reasons");
             var gallery = feed.History.Last();

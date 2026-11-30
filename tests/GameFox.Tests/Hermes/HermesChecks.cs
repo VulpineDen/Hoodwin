@@ -133,7 +133,7 @@ internal static class HermesChecks
                 await controller.SendTextAsync("Image gallery");
                 Expect("an image-only gallery requests every attachment in order",
                     gateway.MediaReads.Skip(beforeImages).SequenceEqual(Enumerable.Range(0, 12).Select(n => $"/many-{n}.png")) && feed.History.Last().Response == "" &&
-                    feed.History.Last().ResponseImages.Length == 12);
+                    feed.History.Last().ResponseImages.Length == 12 && feed.History.Last().ResponseImages.All(image => image is { State: "ready", PixelWidth: 16 }));
                 gateway.MediaAnswer = "Caption\nMEDIA:" + HermesFixture.MediaPath + "\nMEDIA:/stall.png";
                 var pendingImages = controller.SendTextAsync("Stop loading the second image");
                 await Until(() => gateway.MediaReads.LastOrDefault() == "/stall.png");

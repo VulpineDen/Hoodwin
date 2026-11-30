@@ -52,6 +52,8 @@ internal static class ManualProbes
         Func<string, Action<string, bool>, Task> run = mode switch {
             "--chatgpt-reply-images" when args.Length == 4 => (directory, check) =>
                 ChatGptReplyImageLiveCheck.RunAsync(directory, args[3], check),
+            "--provider-reply-images" when args.Length is 4 or 5 => (directory, check) =>
+                ProviderReplyImageLiveCheck.RunAsync(directory, args[3], args.ElementAtOrDefault(4) ?? "both", check),
             "--codex-received-image" => CodexImageLiveCheck.RunAsync,
             "--openclaw-folder-policy" when args.Length == 3 => OpenClawReceivedImageLiveCheck.CheckFolderPolicyAsync,
             "--openclaw-received-image" when args.Length is 4 or 5 => (directory, check) =>

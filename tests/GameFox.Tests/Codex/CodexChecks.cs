@@ -112,6 +112,13 @@ internal static class CodexChecks
                     (modeName == "media-file" ? row.Response == "Owned answer." : row.Response.Length == 0));
                 loading = false;
             }
+            Mode("media-gallery");
+            await controller.SendTextAsync("Generated gallery");
+            var gallery = feed.History.Last();
+            check("All twelve native generation items survive the final turn snapshot in order",
+                gallery.GenerationComplete && gallery.Failure == null &&
+                gallery.ResponseImages.Select(image => image.Id).SequenceEqual(Enumerable.Range(0, 12).Select(n => $"picture-{n}")) &&
+                gallery.ResponseImages.All(image => image.State == "ready" && image.PixelWidth == pixels.Width));
             Mode("markdown-picture");
             await controller.SendTextAsync("image reference");
             var referenced = feed.History.Last();

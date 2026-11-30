@@ -136,6 +136,14 @@ internal static class CodexFixtureServer
                         if (mode.StartsWith("media-"))
                         {
                             var path = Path.Combine(root, "captioned.png");
+                            if (mode == "media-gallery")
+                            {
+                                var gallery = Enumerable.Range(0, 12).Select(n => new { type = "imageGeneration",
+                                    id = $"picture-{n}", status = "completed", savedPath = path }).ToArray();
+                                foreach (var entry in gallery) Item("item/completed", turn, entry);
+                                Event("turn/completed", new { threadId = thread, turn = new { id = turn, status = "completed", items = gallery } });
+                                break;
+                            }
                             Item("item/completed", "foreign", new { type = "imageGeneration", id = "foreign-image", status = "completed", savedPath = path });
                             Item("item/started", turn, new { type = "imageGeneration", id = "picture", status = "in_progress" });
                             var image = new { type = "imageGeneration", id = "picture", status = "completed",

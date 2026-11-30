@@ -160,9 +160,11 @@ internal sealed class OpenClawFixture : IDisposable
                     break;
                 case "sessions.messages.subscribe": await Result(new { subscribed = true, key, agentId = agent }); break;
                 case "artifacts.download":
-                    if (p.Field("sessionKey") != "global" || agent != "beta" || p.Field("artifactId") != "fixture-image" || p.Field("messageRole") != "assistant")
+                    var artifactId = p.Field("artifactId");
+                    if (p.Field("sessionKey") != "global" || agent != "beta" || p.Field("messageRole") != "assistant" ||
+                        !(artifactId == "fixture-image" || Mode == "gallery-image" && artifactId?.StartsWith("gallery-") == true))
                     { await Refuse("INVALID_REQUEST"); break; }
-                    await Result(new { artifact = new { id = "fixture-image", type = "image", sessionKey = "global" },
+                    await Result(new { artifact = new { id = artifactId, type = "image", sessionKey = "global" },
                         url = "/api/chat/media/outgoing/global/test/full?mediaTicket=fixture" });
                     break;
                 case "sessions.patch":
@@ -204,6 +206,7 @@ internal sealed class OpenClawFixture : IDisposable
                         object[] blocks = Mode switch {
                             "inline-image" => [new { type = "input_image", image_url = "data:image/png;base64," + Convert.ToBase64String(Image) }],
                             "managed-image" => [caption, managed, managed],
+                            "gallery-image" => Enumerable.Range(0, 12).Select(n => new { type = "image", artifactId = $"gallery-{n}" }).ToArray(),
                             "folder-errors-image" => [new { type = "text", text = "Pictures\nMEDIA:/outside.png\nMEDIA:/missing.png\nMEDIA:/private.png\nMEDIA:/opaque.png\nMEDIA:\"" + MediaPath + "\"" }],
                             "attachment-errors-image" => [
                                 new { type = "attachment_error", attachment = new { code = "invalid-reference", kind = "document", label = "Media not attached" } },

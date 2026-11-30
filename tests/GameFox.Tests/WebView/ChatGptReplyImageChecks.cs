@@ -142,12 +142,12 @@ internal static class ChatGptReplyImageChecks
     }
 
     internal static async Task CheckChatAndViewer(UserConversation feed, string directory, int index, Action<string, bool> check,
-        string? expectedLink = null)
+        string? expectedLink = null, string? backingSessionId = null)
     {
         var turn = feed.History.Last();
         var fake = new Stage3SelfTest.FakeBrowser();
         var settings = new SettingsStore(Path.Combine(directory, "reply-view.json"));
-        settings.Save(new() { ConversationId = turn.Chat, SaveHistoryEnabled = true });
+        settings.Save(new() { Scope = feed.Scope, ConversationId = turn.Chat, OpenClawSessionId = backingSessionId, SaveHistoryEnabled = true });
         using var controller = ControllerFixture.Create(fake, settings, conversation: feed);
         var chat = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         var viewer = new ScreenshotPreview { ShowActivated = false, Left = -2000 };

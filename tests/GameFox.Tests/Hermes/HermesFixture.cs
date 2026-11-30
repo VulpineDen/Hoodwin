@@ -127,7 +127,8 @@ internal sealed class HermesFixture : IDisposable
                 MediaReads.Add(requested);
                 if (RequireGrant && headers.GetValueOrDefault("X-Hermes-Session-Token") != Grant &&
                     headers.GetValueOrDefault("Cookie") != "gf_fixture=" + browserCookie) { await Reply(401, new { }); return; }
-                if (requested == MediaPath) await Reply(200, new { data_url = "data:image/png;base64," + Convert.ToBase64String(MediaPng) });
+                if (requested == MediaPath || requested.StartsWith("/many-", StringComparison.Ordinal))
+                    await Reply(200, new { data_url = "data:image/png;base64," + Convert.ToBase64String(MediaPng) });
                 else if (requested == "/profile.png") await Reply(403, new { detail = "Path outside media roots" });
                 else if (requested == "/expired.png") await Reply(404, new { detail = "This attachment has expired" });
                 else if (requested == "/large-error.png") await Reply(403, new { detail = new string('x', 5000) });
