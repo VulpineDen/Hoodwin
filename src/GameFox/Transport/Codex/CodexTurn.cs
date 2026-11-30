@@ -38,7 +38,6 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
             token.ThrowIfCancellationRequested();
             if (update != null)
             {
-                images.IncludeMarkdownPlaceholders(answer);
                 update(new(answer, images.Snapshot(), GenerationComplete: true, Markdown: true));
             }
             if (request.Kind is not ("user" or "introduction"))
@@ -100,7 +99,14 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
                 foreach (var item in items.EnumerateArray())
                     if (item.Field("type") == "userMessage") CheckInput(item);
                 if (!finished.Task.IsCompleted && sawStart && inputId != null && update != null)
-                    foreach (var item in items.EnumerateArray()) images.Observe(item, completed: true);
+                {
+                    int offset = 0;
+                    foreach (var item in items.EnumerateArray())
+                    {
+                        if (finalId != null && item.Field("id") == finalId) offset = finalText.Length;
+                        images.Observe(item, completed: true, offset);
+                    }
+                }
             }
             var hasAnswer = finalClosed && !string.IsNullOrWhiteSpace(finalText.ToString()) ||
                 request.Kind == "user" && images.HasImages && (finalId == null || finalClosed);
@@ -125,7 +131,7 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
         }
         var entry = data.GetProperty("item");
         if (entry.Field("type") == "userMessage") { CheckInput(entry); return; }
-        if (sawStart && inputId != null && update != null && images.Observe(entry, method == "item/completed"))
+        if (sawStart && inputId != null && update != null && images.Observe(entry, method == "item/completed", finalText.Length))
             update(new(finalText.ToString(), images.Snapshot(), Markdown: true));
         if (entry.Field("type") != "agentMessage" || entry.Field("delivery") == "async") return;
         if (!sawStart || inputId == null) { Lost(); return; }

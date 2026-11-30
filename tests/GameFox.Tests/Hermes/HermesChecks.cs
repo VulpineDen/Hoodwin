@@ -131,9 +131,9 @@ internal static class HermesChecks
                 var beforeImages = gateway.MediaReads.Count;
                 gateway.MediaAnswer = string.Join('\n', Enumerable.Range(0, 12).Select(n => $"MEDIA:/many-{n}.png"));
                 await controller.SendTextAsync("Image gallery");
-                Expect("an image-only gallery observes the display limit and produces one overflow entry",
-                    gateway.MediaReads.Count - beforeImages == 8 && feed.History.Last().Response == "" &&
-                    feed.History.Last().ResponseImages is { Length: 9 } gallery && gallery[^1].Id == "image-limit");
+                Expect("an image-only gallery requests every attachment in order",
+                    gateway.MediaReads.Skip(beforeImages).SequenceEqual(Enumerable.Range(0, 12).Select(n => $"/many-{n}.png")) && feed.History.Last().Response == "" &&
+                    feed.History.Last().ResponseImages.Length == 12);
                 gateway.MediaAnswer = "Caption\nMEDIA:" + HermesFixture.MediaPath + "\nMEDIA:/stall.png";
                 var pendingImages = controller.SendTextAsync("Stop loading the second image");
                 await Until(() => gateway.MediaReads.LastOrDefault() == "/stall.png");

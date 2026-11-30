@@ -61,7 +61,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         var key = turn.Id + ":received:" + received.Id;
         if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State &&
             existing.Image.UnavailableReason == received.UnavailableReason) return existing.Image;
-        var image = new ResponseImage(received.Id, received.State, received.Bytes) { UnavailableReason = received.UnavailableReason };
+        var image = new ResponseImage(received.Id, received.State, received.TakeHistoryBytes()) { UnavailableReason = received.UnavailableReason };
         image.SetDimensions(received.Width, received.Height);
         Register(key, image, turn);
         return image;
@@ -137,7 +137,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         foreach (var old in _lru.ToArray()) {
             if (ResidentBytes + additional <= _limit) break;
             if (old == exclude || old.Views.Count > 0 || old.Image.ResidentBytes == 0) continue;
-            if (!old.Owner.Complete) { old.Image.ReleaseBitmap(); continue; }
+            if (!old.Owner.Complete && old.Image == old.Owner.SentImage) { old.Image.ReleaseBitmap(); continue; }
             if (old.Image.Bytes != null && old.File == null) {
                 if (old.Image.PixelWidth == 0) await Task.Run(() => old.Image.Describe(old.Image.Bytes!));
                 old.EncodedLength = old.Image.Bytes.LongLength;

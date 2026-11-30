@@ -5,7 +5,10 @@ using System.Text.Json;
 
 internal static class OpenClawResponseImages
 {
-    internal sealed record Reference(string? Source, string? Artifact = null, string? Error = null);
+    internal sealed record Reference(string? Source, string? Artifact = null, string? Error = null, int TextOffset = 0)
+    {
+        public (string? Source, string? Artifact, string? Error) Identity => (Source, Artifact, Error);
+    }
     const string Unreadable = "GameFox could not decode the image returned by OpenClaw.";
     const string TooLarge = "This image exceeds GameFox’s download limit.";
     const int ReadBufferBytes = 64 * 1024;
@@ -14,10 +17,20 @@ internal static class OpenClawResponseImages
     internal static Reference[] References(JsonElement message)
     {
         var result = new List<Reference>();
+        var seen = new HashSet<(string? Source, string? Artifact, string? Error)>();
+        int textLength = 0;
+        bool hasTextBlock = false;
         foreach (var block in OpenClawChannel.Items(message.Member("content")))
         {
             var item = block;
             var type = block.Field("type");
+            if (type is "text" or "output_text")
+            {
+                if (hasTextBlock) textLength += "\n".Length;
+                textLength += block.Field("text")?.Length ?? 0;
+                hasTextBlock = true;
+                continue;
+            }
             if (type is "attachment" or "attachment_error")
             {
                 item = block.Member("attachment");
@@ -30,9 +43,8 @@ internal static class OpenClawResponseImages
             var url = item.Field("url") ?? item.Field("image_url") ?? item.Member("image_url").Field("url") ?? source.Field("url");
             if (url == null && (source.Field("data") ?? item.Field("data")) is { } data)
                 url = "data:" + (source.Field("media_type") ?? item.Field("mimeType")) + ";base64," + data;
-            var image = new Reference(url, item.Field("artifactId"), type == "attachment_error" ? OpenClawMediaFailure.AttachmentReason(item.Field("code")) : null);
-            if (image.Error != null || !result.Contains(image)) result.Add(image);
-            if (result.Count == ResponseContent.MaxImageEntries) break;
+            var image = new Reference(url, item.Field("artifactId"), type == "attachment_error" ? OpenClawMediaFailure.AttachmentReason(item.Field("code")) : null, textLength);
+            if (image.Error != null || seen.Add(image.Identity)) result.Add(image);
         }
         return [.. result];
     }
@@ -41,23 +53,23 @@ internal static class OpenClawResponseImages
         Action<ResponseContent> update, CancellationToken token)
     {
         var paths = new List<string>();
-        var caption = GatewayImageDirectives.Extract(answer, paths);
+        var offsets = new List<int>();
+        var caption = GatewayImageDirectives.Extract(answer, paths, offsets);
         // The Gateway can project the same MEDIA directive as a managed attachment with a different URL.
-        var images = blocks.Length == 0 ? paths.Select(path => new Reference(path)).ToArray() : blocks;
-        return GatewayResponseImages.PublishAsync(caption, images.Length, "openclaw", update,
-            (index, id, used, budget) => DownloadAsync(images[index], id, used, channel, messageId, budget, token), token);
+        var images = blocks.Length == 0 ? paths.Select((path, index) => new Reference(path, TextOffset: offsets[index])).ToArray() : blocks;
+        return GatewayResponseImages.PublishAsync(caption, images.Select(i => i.TextOffset).ToArray(), "openclaw", update,
+            (index, id, budget) => DownloadAsync(images[index], id, channel, messageId, budget, token), token);
     }
 
-    static async Task<ReceivedImage> DownloadAsync(Reference image, string id, long used, OpenClawChannel channel,
+    static async Task<ReceivedImage> DownloadAsync(Reference image, string id, OpenClawChannel channel,
         string? messageId, CancellationToken budget, CancellationToken caller)
     {
         ReceivedImage Missing(string reason) => new(id, "unavailable", UnavailableReason: reason);
         try
         {
             budget.ThrowIfCancellationRequested();
-            var remaining = (int)Math.Min(ImageSelection.MaxBytes, ResponseMedia.MaxResponseImageBytes - used);
+            var remaining = ImageSelection.MaxBytes;
             if (image.Error != null) return Missing(image.Error);
-            if (remaining <= 0) return Missing(TooLarge);
             var scope = channel.Scope!;
             var endpoint = new Uri(scope.AccountOrEndpoint);
             var source = image.Source;
@@ -89,8 +101,9 @@ internal static class OpenClawResponseImages
                 if (!string.IsNullOrEmpty(messageId)) route += "&messageId=" + Uri.EscapeDataString(messageId);
                 bytes = await GetAsync(endpoint, route, channel.Access.MediaCredential(endpoint), remaining, budget, assistantMedia: true);
             }
+            else if (PublicReplyImages.Address(source) is { } address) return new ReceivedImage(id, "loading") { PublicSource = address };
             else return Missing("OpenClaw did not provide a supported Gateway image reference.");
-            return await Task.Run(() => ResponseMedia.Decode(id, bytes, used), budget);
+            return await Task.Run(() => ReceivedImage.FromBytes(id, bytes), budget);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         { return Missing(caller.IsCancellationRequested ? "Image download cancelled." : "The OpenClaw image download timed out."); }

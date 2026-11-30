@@ -145,13 +145,14 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
             {
                 // A later final can carry just the cleaned caption, after the transcript supplied the directive.
                 var paths = new List<string>();
-                GatewayImageDirectives.Extract(reply.Snapshot, paths);
-                blocks = paths.Select(path => new OpenClawResponseImages.Reference(path)).ToArray();
+                var offsets = new List<int>();
+                GatewayImageDirectives.Extract(reply.Snapshot, paths, offsets);
+                blocks = paths.Select((path, index) => new OpenClawResponseImages.Reference(path, TextOffset: offsets[index])).ToArray();
             }
             if (blocks.Length > 0)
             {
                 var messageId = p.Field("messageId") ?? meta.Field("id");
-                mediaMessageId = messageId ?? (images.SequenceEqual(blocks) ? mediaMessageId : null);
+                mediaMessageId = messageId ?? (images.Select(i => i.Identity).SequenceEqual(blocks.Select(i => i.Identity)) ? mediaMessageId : null);
                 images = blocks;
             }
         }

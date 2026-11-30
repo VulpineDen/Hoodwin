@@ -24,6 +24,8 @@
   const visible = e => e && e.getClientRects().length > 0;
   const roles = role => [...document.querySelectorAll(`[data-message-author-role="${role}"], [data-chatgpt-search-unit-key$=":${role}"]`)];
   const key = e => e.getAttribute('data-chatgpt-search-message-ids') || e.getAttribute('data-message-id');
+  const maxResponseSourcePixels = 64_000_000;
+  const maxEncodedImageEdgePx = 1536;
   const maxMessageDomNodes = 50_000;
   const maxMessageDomDepth = 64;
   const ordinary = p.kind === 'user';
@@ -297,7 +299,18 @@
     const galleries = ordinary ? [...document.querySelectorAll('[data-testid="generated-image-gallery"]')].filter(inAnswer) : [];
     const candidates = [...new Set([...roles('assistant'), ...galleries.map(e =>
       e.closest('[data-chatgpt-search-message-ids], [data-message-id]') || e)])].filter(inAnswer);
-    const answers = candidates.filter(e => !candidates.some(parent => parent !== e && parent.contains(e)));
+    const answers = candidates.filter(e => !candidates.some(parent => parent !== e && parent.contains(e)))
+      .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    if (p.action === 'read_image') {
+      const cache = window.__gameFoxResponseMedia;
+      const entry = cache?.scope === p.id + ':' + route + ':' + key(own) && cache.entries.get(p.responseImageUrl);
+      const img = entry?.img;
+      if (!ordinary || !img || entry.id !== p.responseImageId || !answers.some(root => root.contains(img)) ||
+          !visible(img) || (img.currentSrc || img.src) !== entry.src || !img.complete || !img.naturalWidth ||
+          img.naturalWidth * img.naturalHeight > maxResponseSourcePixels) return {state:'image_absent'};
+      try { return {state:'image_pixels', data:encodePixels(img, img.naturalWidth, img.naturalHeight)}; }
+      catch { return {state:'image_resource'}; }
+    }
     const {text, contentFormat} = projectText(answers);
     const final = galleries.length ? galleries.every(gallery => {
       const scope = gallery.closest('[data-turn-key]') || gallery.closest('article');
@@ -407,10 +420,21 @@
     return {text, contentFormat};
   }
 
+  function encodePixels(source, width, height) {
+    if (width * height > maxResponseSourcePixels) throw Error('size');
+    const scale = Math.min(1, maxEncodedImageEdgePx / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }
+
   function releaseImageEntry(entry) {
     entry.state = 'unavailable';
     delete entry.data;
     entry.fetch?.abort();
+    entry.running = false;
   }
 
   function releaseResponseMedia() {
@@ -424,9 +448,7 @@
   function readImages(answers, own) {
     const images = [];
     const minUnmarkedImageEdgeCssPx = 80;
-    const maxResponseImages = 8;
-    const maxResponseSourcePixels = 64_000_000;
-    const maxEncodedImageEdgePx = 1536;
+    const maxConcurrentImageEncodes = 2;
     const responseImageFetchTimeoutMs = 15_000;
     const maxFetchedImageBytes = 8 * 1024 * 1024;
     const maxResponseImageBase64Chars = 12_000_000;
@@ -438,62 +460,73 @@
       cache = window.__gameFoxResponseMedia = {scope, next:0, entries:new Map()};
     }
     const found = [];
+    const seen = new Set();
     answers.forEach((answer, index) => {
-      const seen = new Set();
       answer.querySelectorAll('img').forEach(img => {
         if (img.closest('[data-message-author-role="user"], nav, [data-testid*="avatar"]') ||
-            /avatar|profile|favicon/i.test(img.alt || '') || img.getAttribute('aria-hidden') === 'true') return;
-        const src = img.currentSrc || img.src;
+            /^(?:(?:user|assistant) )?(?:avatar|profile (?:picture|photo)|favicon)$/i.test((img.alt || '').trim()) ||
+            img.closest('[hidden]') || img.getAttribute('aria-hidden') === 'true') return;
+        const src = img.currentSrc || (img.hasAttribute('src') ? img.src : '');
         const rect = img.getBoundingClientRect();
-        if (!src || !visible(img) || (!img.closest('.markdown, [data-testid*="image"]') && Math.max(rect.width, rect.height) < minUnmarkedImageEdgeCssPx)) return;
+        if (!src || !visible(img) || (!img.closest('.markdown, [class^="MarkdownRoot-"], [class*=" MarkdownRoot-"], [data-testid*="image"]') && Math.max(rect.width, rect.height) < minUnmarkedImageEdgeCssPx)) return;
         if (seen.has(src)) return;
         seen.add(src);
-        found.push({img, src, id:(key(answer) || 'answer-' + index) + ':image-' + (seen.size - 1)});
+        found.push({img, src, answerId:key(answer) || 'answer-' + index});
       });
     });
-    for (const {img, src, id} of found.slice(0, maxResponseImages)) {
-      if (p.structureOnly) { images.push({id, state:img.complete && img.naturalWidth ? 'rendered' : 'loading'}); continue; }
-      let entry = cache.entries.get(id);
-      if (!entry || entry.src !== src) {
-        if (entry) releaseImageEntry(entry);
-        entry = {src, id:id + ':' + ++cache.next, state:'loading', started:performance.now(), running:false}; cache.entries.set(id, entry);
+    const acknowledged = new Set(p.receivedImages || []);
+    // Drop removed or replaced sources before handing any later bytes to the host.
+    for (const [src, entry] of cache.entries) {
+      if (!seen.has(src)) { releaseImageEntry(entry); cache.entries.delete(src); }
+    }
+    let available = maxConcurrentImageEncodes - [...cache.entries.values()].filter(entry => entry.running).length;
+    for (const {img, src, answerId} of found) {
+      let entry = cache.entries.get(src);
+      if (!entry) {
+        entry = {src, id:answerId + ':image-' + ++cache.next, state:'loading', started:performance.now(), running:false};
+        cache.entries.set(src, entry);
       }
-      // Only pixels of an image already rendered in the associated answer are read.
-      // A CORS denial is an explicit unavailable image, never a private endpoint fallback.
-      if (entry.state === 'loading' && !entry.running && img.complete) {
+      entry.img = img;
+      if (p.structureOnly) { images.push({id:entry.id, state:img.complete && img.naturalWidth ? 'rendered' : 'loading'}); continue; }
+      const url = new URL(src, location.href);
+      const external = url.protocol === 'https:' && !url.username && !url.password && url.origin !== location.origin;
+      const generated = !!img.closest('[data-testid="generated-image-gallery"]');
+      if (external && (!generated || (!img.naturalWidth && (img.complete || img.loading === 'lazy')))) entry.state = 'external';
+      if (entry.state === 'loading' && !entry.running && img.complete && available > 0) {
+        available--;
         if (!img.naturalWidth) entry.state = 'unavailable';
         else {
           entry.running = true;
-          void loadImageEntry(entry, img, src);
+          entry.started = performance.now();
+          void loadImageEntry(entry, img, src, external);
         }
       }
-      if (entry.state === 'loading' && performance.now() - entry.started > responseImageLoadTimeoutMs) releaseImageEntry(entry);
-      images.push({id:entry.id, state:entry.state, ...(p.receivedImages?.includes(entry.id) ? {} : {data:entry.data})});
-      if (p.receivedImages?.includes(entry.id)) delete entry.data;
+      if (entry.state === 'loading' && (entry.running || !img.complete) && performance.now() - entry.started > responseImageLoadTimeoutMs) {
+        releaseImageEntry(entry);
+        if (external) entry.state = 'external';
+      }
+      images.push({id:entry.id, state:entry.state, ...(entry.state === 'external' ? {publicUrl:src,
+        rendered:img.complete && img.naturalWidth > 0 && img.naturalWidth * img.naturalHeight <= maxResponseSourcePixels} : {}),
+        ...(acknowledged.has(entry.id) ? {} : {data:entry.data})});
+      if (acknowledged.has(entry.id)) delete entry.data;
     }
-    if (found.length > maxResponseImages) images.push({id:'image-limit', state:'unavailable'});
     return images;
 
-    async function loadImageEntry(entry, img, src) {
+    async function loadImageEntry(entry, img, src, external) {
       let bitmap, fetchTimer;
       try {
-        const encode = source => {
-          if (source.width * source.height > maxResponseSourcePixels) throw Error('size');
-          const scale = Math.min(1, maxEncodedImageEdgePx / Math.max(source.width, source.height));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(source.width * scale)); canvas.height = Math.max(1, Math.round(source.height * scale));
-          canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL('image/png').split(',')[1];
-        };
         let data;
         try {
           bitmap = await createImageBitmap(img);
           if (entry.state !== 'loading') return;
-          data = encode(bitmap);
+          data = encodePixels(bitmap, bitmap.width, bitmap.height);
         }
         catch {
           bitmap?.close(); bitmap = null;
           if (entry.state !== 'loading') return;
+          // Leave the original browser resource intact. A repeat cross-origin fetch can
+          // displace it even when the page is denied access to the new response.
+          if (external) { entry.state = 'external'; return; }
           const url = new URL(src, location.href);
           if (!['https:', 'blob:', 'data:'].includes(url.protocol)) throw Error('scheme');
           const controller = entry.fetch = new AbortController();
@@ -513,12 +546,13 @@
           const blob = new Blob(chunks, {type:response.headers.get('content-type') || 'image/png'});
           bitmap = await createImageBitmap(blob);
           if (entry.state !== 'loading') return;
-          data = encode(bitmap);
+          data = encodePixels(bitmap, bitmap.width, bitmap.height);
         }
         if (data.length > maxResponseImageBase64Chars) throw Error('size');
         if (entry.state === 'loading') { entry.data = data; entry.state = 'ready'; }
       } catch { if (entry.state === 'loading') entry.state = 'unavailable'; }
       finally {
+        entry.running = false;
         clearTimeout(fetchTimer);
         delete entry.fetch;
         bitmap?.close();

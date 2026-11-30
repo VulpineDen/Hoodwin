@@ -80,6 +80,10 @@ internal sealed class ProviderCatalog(params ITransportProvider[] providers) : I
         Action<ResponseContent> progress, CancellationToken token) =>
         Resolve(request.Scope).SendUserAsync(request, checkpoint, progress, token);
 
+    public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
+        CancellationToken token, Func<CancellationToken, Task> finishImages) =>
+        Resolve(request.Scope).SendUserAsync(request, checkpoint, progress, token, finishImages);
+
     public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) =>
         Resolve(request.Scope).DiscardUserDraftAsync(request, token);
 }

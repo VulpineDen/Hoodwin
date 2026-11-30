@@ -338,6 +338,10 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         Action<ResponseContent> progress, CancellationToken token) =>
         new BrowserExchange(this, request, checkpoint, token, userProgress: progress).RunAsync();
 
+    public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
+        CancellationToken token, Func<CancellationToken, Task> finishImages) =>
+        new BrowserExchange(this, request, checkpoint, token, userProgress: progress, finishImages: finishImages).RunAsync();
+
     public async Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
     {
         const int DiscardPollIntervalMs = 200;

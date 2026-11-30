@@ -3,6 +3,14 @@ using System.Text.Json;
 internal interface IUserBrowser
 {
     Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token);
+    // A WebView may need to keep its owned DOM alive until the consumer settles the images.
+    async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
+        CancellationToken token, Func<CancellationToken, Task> finishImages)
+    {
+        var receipt = await SendUserAsync(request, checkpoint, progress, token);
+        await finishImages(token);
+        return receipt;
+    }
     Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token);
 }
 
@@ -13,6 +21,7 @@ internal sealed class UserConversation : IDisposable
 {
     public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
     readonly IUserBrowser _browser;
+    readonly System.Net.Http.HttpClient? _imageClient;
     readonly string _path;
     readonly string _historyRoot;
     long _sessionRevision;
@@ -34,9 +43,10 @@ internal sealed class UserConversation : IDisposable
     public void MarkHistoryOpened() => _awaitingFirstView = false;
     public ChatTurn? RestoredHistoryTail { get; private set; }
     readonly SemaphoreSlim _archiveGate = new(1);
-    public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null)
+    public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null, System.Net.Http.HttpClient? imageClient = null)
     {
         _browser = browser;
+        _imageClient = imageClient;
         _path = path;
         _historyRoot = _path + ".history";
         Buffer = new(_historyRoot, limits, readImage); Buffer.StatusChanged += Notify;
@@ -173,18 +183,30 @@ internal sealed class UserConversation : IDisposable
         if (session != _sessionRevision) throw new IOException("The attachment ended before this message could be submitted. Attach again.");
         if (Buffer.Notice is { } storageError) throw new IOException(storageError);
         OrdinaryTurnException? failure = null;
+        ResponseContent? latest = null;
+        void Publish(ResponseContent response)
+        {
+            if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+            var images = response.Images.Select(image => Buffer.Images.Receive(turn,
+                image.PublicSource == null ? image : new ReceivedImage(image.Id, "loading"))).ToArray();
+            if (!turn.ApplyResponse(response, images)) return;
+            Changed?.Invoke();
+            _ = Buffer.TrimAsync();
+        }
         try {
             await _browser.SendUserAsync(request, update => {
                 if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
                 Save(update);
                 if (update.MessageId != null && !turn.Submitted) { turn.Submitted = true; Changed?.Invoke(); }
             }, response => {
-                if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
-                var images = response.Images.Select(image => Buffer.Images.Receive(turn, image)).ToArray();
-                if (!turn.ApplyResponse(response, images)) return;
-                Changed?.Invoke();
-                _ = Buffer.TrimAsync();
-            }, observation.Token);
+                latest = response;
+                Publish(response);
+            }, observation.Token, async mediaToken => {
+                if (latest == null || Pending?.Id != request.Id) return;
+                // Generation has finished. Each queued image now has its own deadline.
+                observation.CancelAfter(Timeout.InfiniteTimeSpan);
+                await PublicReplyImages.ResolveAsync(latest, request.Scope, Publish, mediaToken, _imageClient);
+            });
             observation.Token.ThrowIfCancellationRequested();
         } catch (OrdinaryTurnException ex) { failure = ex; }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && observation.IsCancellationRequested && Pending?.MayHaveSent == true)
@@ -192,6 +214,7 @@ internal sealed class UserConversation : IDisposable
             failure = new(turn.Submitted ? OrdinaryTurnFailure.ReplyInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed);
         }
         token.ThrowIfCancellationRequested();
+        if (failure != null) SettleInterruptedImages(turn);
         Save(null); turn.Complete = true;
         turn.Failure = failure?.Failure;
         turn.SessionOnly = !SaveHistoryEnabled;
@@ -214,6 +237,13 @@ internal sealed class UserConversation : IDisposable
         await _browser.DiscardUserDraftAsync(request, token);
         Save(null); foreach (var turn in History.Where(t => t.Id == request.Id).ToArray()) await Buffer.RemoveAsync(turn); Changed?.Invoke();
     }
+    void SettleInterruptedImages(ChatTurn turn)
+    {
+        if (!turn.ResponseImages.Any(i => i.State == "loading")) return;
+        turn.ResponseImages = turn.ResponseImages.Select(i => i.State == "loading"
+            ? Buffer.Images.Receive(turn, new(i.Id, "unavailable")) : i).ToArray();
+    }
+
     internal void StopWaiting(bool changingDestination = false)
     {
         if (Pending is not { } request) return;
@@ -224,6 +254,7 @@ internal sealed class UserConversation : IDisposable
         {
             if (changingDestination && (request.MayHaveSent || turn.Submitted))
             {
+                SettleInterruptedImages(turn);
                 turn.Failure = turn.Submitted ? OrdinaryTurnFailure.ObservationInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed;
                 turn.Complete = true;
                 turn.SessionOnly = !SaveHistoryEnabled;

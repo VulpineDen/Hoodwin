@@ -94,6 +94,10 @@ internal sealed class ChatGptProvider : ITransportProvider
         ((IServiceBrowser)connectionHost).ExchangeAsync(request, checkpoint, token, progress, deadline);
     public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
         CancellationToken token) => ((IUserBrowser)gameplayHost).SendUserAsync(request, checkpoint, progress, token);
+    public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
+        CancellationToken token, Func<CancellationToken, Task> finishImages) =>
+        ((IUserBrowser)gameplayHost).SendUserAsync(request, checkpoint, progress, token, finishImages);
+
     public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) =>
         ((IUserBrowser)gameplayHost).DiscardUserDraftAsync(request, token);
 

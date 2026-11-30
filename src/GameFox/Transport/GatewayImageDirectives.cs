@@ -14,13 +14,14 @@ internal static partial class GatewayImageDirectives
     [GeneratedRegex(@"(?<!\S) MEDIA: [\t\x20]* (?:" + QuotedPath + "|" + BarePath + ")", RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant)]
     private static partial Regex Directives();
 
-    internal static string Extract(string answer, List<string> paths)
+    internal static string Extract(string answer, List<string> paths, List<int>? offsets = null)
     {
         if (!answer.Contains("MEDIA:", StringComparison.Ordinal) || answer.Length > MarkdownPresentation.MaxSource) return answer;
         var protectedSpans = Markdown.Parse(answer).Descendants()
             .Where(node => node is CodeBlock or CodeInline or LinkInline or AutolinkInline or HtmlBlock or HtmlInline or QuoteBlock)
             .Select(node => node.Span).OrderBy(span => span.Start).ToArray();
         var caption = new StringBuilder();
+        var seen = paths.ToHashSet(StringComparer.Ordinal);
         int cursor = 0, spanIndex = 0, lineStart = 0, lineEnd = -1;
         bool endsWithMediaLine = false;
         foreach (Match match in Directives().Matches(answer))
@@ -29,7 +30,6 @@ internal static partial class GatewayImageDirectives
             if (spanIndex < protectedSpans.Length && protectedSpans[spanIndex].Start <= match.Index) continue;
             var path = match.Groups["path"].Value;
             if (!IsImagePath(path)) continue;
-            if (paths.Count < ResponseContent.MaxImageEntries && !paths.Contains(path, StringComparer.Ordinal)) paths.Add(path);
 
             int start = match.Index, end = start + match.Length;
             if (start > lineEnd)
@@ -45,6 +45,11 @@ internal static partial class GatewayImageDirectives
                 endsWithMediaLine = end == answer.Length;
             }
             caption.Append(answer, cursor, start - cursor);
+            if (seen.Add(path))
+            {
+                paths.Add(path);
+                offsets?.Add(caption.Length);
+            }
             cursor = end;
         }
         if (cursor == 0) return answer;

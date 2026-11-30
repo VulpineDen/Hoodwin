@@ -156,6 +156,7 @@ internal sealed class WebViewHarness : Form
         if (!pass) throw new Exception("old ordinary receipt was not refused");
         await HiddenImageChecks(host, control, chatId, timeout.Token);
         await IncomingImageChecks(host, control, chatId, timeout.Token);
+        await ChatGptReplyImageChecks.RunAsync(root, fixture, host, chatId, results.Check, timeout.Token);
     }
 
     async Task IncomingImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
@@ -310,7 +311,7 @@ internal sealed class WebViewHarness : Form
         Check("deferred image reaches bounded unavailable state", (await Call("inspect", anchored)).GetProperty("images")[0].GetProperty("state").GetString() == "unavailable");
         await Eval("document.querySelector('[data-turn-key=new] .markdown').replaceChildren()");
         var responseMedia = new ResponseMedia();
-        for (int imageCount = 1; imageCount <= 9; imageCount++) {
+        for (int imageCount = 1; imageCount <= 12; imageCount++) {
             bitmap.SetPixel(0, 0, Color.FromArgb(imageCount, 0, 0));
             using var png = new MemoryStream();
             bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
@@ -327,14 +328,11 @@ internal sealed class WebViewHarness : Form
             }
             var records = snapshot.GetProperty("images").EnumerateArray().Select(i =>
                 (Id: i.GetProperty("id").GetString()!, State: i.GetProperty("state").GetString()!)).ToArray();
-            var real = records.Take(8).ToArray();
             var parsed = responseMedia.Read(snapshot, true).Images;
-            bool expectedRecords = records.Length == imageCount && real.Select(i => i.Id).Distinct().Count() == 8 &&
-                real.All(i => i.Id != "image-limit" && i.State == "ready") &&
-                (imageCount == 8 || records[8] == ("image-limit", "unavailable"));
-            Check($"adapter and receiver keep eight images with {(imageCount == 8 ? "no overflow marker" : "one overflow marker for the ninth image")}",
-                expectedRecords && parsed.Select(i => (i.Id, i.State)).SequenceEqual(records) &&
-                parsed.Take(8).All(i => i.Bytes is { Length: > 0 }));
+            Check($"adapter and receiver deliver all {imageCount} distinct images in order",
+                records.Length == imageCount && records.Select(i => i.Id).Distinct().Count() == imageCount &&
+                parsed.Select(i => (i.Id, i.State)).SequenceEqual(records) &&
+                parsed.All(i => i.State == "ready" && i.Bytes is { Length: > 0 }));
         }
         operationId = Guid.NewGuid().ToString("N");
         var ambiguous = new { id = "ambiguous-image-fixture", payload.kind, payload.conversationId, payload.text, imageName = "ambiguous.png", imageData = data };

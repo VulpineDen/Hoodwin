@@ -163,7 +163,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         var directory = Path.Combine(Root, entry.Folder);
         var saved = ReadJson<Turn>(Path.Combine(directory, "turn.json"), Math.Min(MaxTurnJsonBytes, entry.TextBytes * JsonExpansionFactor + JsonMetadataAllowanceBytes));
         if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != entry.Chat || saved.Failure != entry.Failure || saved.Question == null || saved.Answer == null ||
-            saved.Received == null || saved.Received.Length > ResponseContent.MaxImageEntries || Cost(saved) != entry.TextBytes)
+            saved.Received == null || Cost(saved) != entry.TextBytes)
             throw new InvalidDataException("Invalid saved-history turn. Files have been preserved.");
         ResponseImage Import(Media media)
         {

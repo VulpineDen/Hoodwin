@@ -6,7 +6,7 @@ internal sealed partial class SetupBrowser
     // One call owns its journal checkpoints, DOM token and media until it finishes.
     private sealed class BrowserExchange(SetupBrowser host, ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, HandshakeDeadline? deadline = null, Action<ServiceProgress>? serviceProgress = null,
-        Action<ResponseContent>? userProgress = null)
+        Action<ResponseContent>? userProgress = null, Func<CancellationToken, Task>? finishImages = null)
     {
         private const int PollIntervalMs = 300;
         private static readonly TimeSpan s_comparisonTimeout = TimeSpan.FromSeconds(8);
@@ -40,6 +40,7 @@ internal sealed partial class SetupBrowser
                 try
                 {
                     receipt = await PollAsync();
+                    if (finishImages != null) await finishImages(token);
                 }
                 finally
                 {
@@ -89,6 +90,8 @@ internal sealed partial class SetupBrowser
                 }
 
                 var content = result.TryGetProperty("text", out _) ? _media.Read(result, false) : null;
+                if (finishImages != null && content?.Images.Any(i => i.PublicSource != null) == true)
+                    content = content with { ReadRenderedImage = ReadRenderedImageAsync };
                 if (_adapterState == "comparison")
                 {
                     await DismissComparisonAsync();
@@ -120,6 +123,21 @@ internal sealed partial class SetupBrowser
             }
         }
 
+        private async Task<ReceivedImage> ReadRenderedImageAsync(ReceivedImage image, CancellationToken budget)
+        {
+            bool Matches(JsonElement result) => result.TryGetProperty("messageId", out var message) &&
+                message.GetString() == _current.MessageId && result.TryGetProperty("images", out var list) &&
+                list.EnumerateArray().Any(i => i.GetProperty("id").GetString() == image.Id &&
+                    i.TryGetProperty("publicUrl", out var url) && PublicReplyImages.Address(url.GetString()) == image.PublicSource &&
+                    i.TryGetProperty("rendered", out var rendered) && rendered.GetBoolean());
+            var pixels = await EvaluateAsync("read_image", image).WaitAsync(budget);
+            if (pixels.GetProperty("state").GetString() == "image_pixels") return ResponseMedia.ReadPixels(image.Id, pixels);
+            if (pixels.GetProperty("state").GetString() != "image_resource") return new(image.Id, "unavailable");
+            var result = await _media.ReadBrowserResourceAsync(host._web.CoreWebView2, _current.ConversationId!, image, budget);
+            return result.State == "ready" && Matches(await EvaluateAsync("inspect").WaitAsync(budget))
+                ? result : new(image.Id, "unavailable");
+        }
+
         private async Task ReleasePageOwnershipAsync()
         {
             try
@@ -137,7 +155,7 @@ internal sealed partial class SetupBrowser
             }
         }
 
-        private async Task<JsonElement> EvaluateAsync(string action)
+        private async Task<JsonElement> EvaluateAsync(string action, ReceivedImage? renderedImage = null)
         {
             token.ThrowIfCancellationRequested();
             if (host._navigationError != null)
@@ -145,7 +163,8 @@ internal sealed partial class SetupBrowser
                 throw new IOException(host._navigationError);
             }
             var payload = JsonSerializer.Serialize(new {
-                action, operationId = _operationId, deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
+                action, operationId = _operationId, responseImageId = renderedImage?.Id, responseImageUrl = renderedImage?.PublicSource?.AbsoluteUri,
+                deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
                 mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _submittedText,
                 replaceDraftKey = action == "prepare" ? _current.ReplaceDraftKey : null,
                 introductionMessageId = _current.IntroductionMessageId,

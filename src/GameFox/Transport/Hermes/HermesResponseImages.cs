@@ -9,23 +9,23 @@ internal static class HermesResponseImages
     {
         token.ThrowIfCancellationRequested();
         var paths = new List<string>();
-        var caption = GatewayImageDirectives.Extract(answer, paths);
-        await GatewayResponseImages.PublishAsync(caption, paths.Count, "hermes", update,
-            (index, id, used, budget) => DownloadAsync(id, paths[index], endpoint, access, used, budget, token), token);
+        var offsets = new List<int>();
+        var caption = GatewayImageDirectives.Extract(answer, paths, offsets);
+        await GatewayResponseImages.PublishAsync(caption, offsets, "hermes", update,
+            (index, id, budget) => DownloadAsync(id, paths[index], endpoint, access, budget, token), token);
     }
 
     static ReceivedImage Unavailable(string id, string reason) => new(id, "unavailable", UnavailableReason: reason);
 
-    static async Task<ReceivedImage> DownloadAsync(string id, string path, Uri endpoint, HermesAccess access, long used,
+    static async Task<ReceivedImage> DownloadAsync(string id, string path, Uri endpoint, HermesAccess access,
         CancellationToken budget, CancellationToken caller)
     {
         try
         {
             budget.ThrowIfCancellationRequested();
-            if (used >= ResponseMedia.MaxResponseImageBytes) return Unavailable(id, HermesMediaFailure.TooLarge);
             // The path is opaque input to the media API of the Gateway that owns this turn.
             var reply = await access.MediaAsync(endpoint, path, budget);
-            return await Task.Run(() => Decode(id, reply.Field("data_url"), used), budget);
+            return await Task.Run(() => Decode(id, reply.Field("data_url")), budget);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         { return Unavailable(id, caller.IsCancellationRequested ? "Image download cancelled." : "The Hermes image download timed out."); }
@@ -39,16 +39,16 @@ internal static class HermesResponseImages
         { return Unavailable(id, "GameFox could not read the image response from Hermes."); }
     }
 
-    static ReceivedImage Decode(string id, string? dataUrl, long used)
+    static ReceivedImage Decode(string id, string? dataUrl)
     {
         int comma = dataUrl?.IndexOf(',') ?? -1;
         if (comma < 0) return Unavailable(id, InvalidImage);
         if (dataUrl![..comma] is not ("data:image/png;base64" or "data:image/jpeg;base64" or "data:image/gif;base64"
             or "data:image/webp;base64" or "data:image/bmp;base64" or "data:image/x-icon;base64"))
             return Unavailable(id, "GameFox cannot display the image format returned by Hermes.");
-        var remaining = (int)Math.Min(ImageSelection.MaxBytes, ResponseMedia.MaxResponseImageBytes - used);
+        var remaining = ImageSelection.MaxBytes;
         if (dataUrl.Length - comma - 1 > Base64.GetMaxEncodedToUtf8Length(remaining)) return Unavailable(id, HermesMediaFailure.TooLarge);
-        var decoded = ResponseMedia.Decode(id, Convert.FromBase64String(dataUrl[(comma + 1)..]), used);
+        var decoded = ReceivedImage.FromBytes(id, Convert.FromBase64String(dataUrl[(comma + 1)..]));
         return decoded.State == "ready" ? decoded : Unavailable(id, HermesMediaFailure.TooLarge);
     }
 

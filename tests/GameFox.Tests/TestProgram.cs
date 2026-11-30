@@ -66,6 +66,9 @@ internal static class TestProgram
         } else if (group.StartsWith("webview-", StringComparison.Ordinal)) {
             using var form = new WebViewHarness(directory, report);
             RunWindow(form, () => form.RunAsync(group));
+        } else if (group == "chatgpt-image-restart") {
+            using var form = new FixtureHost();
+            RunWindow(form, () => ChatGptReplyImageChecks.RestoreAsync(directory, report.Check));
         } else {
             using var form = new FixtureHost();
             RunWindow(form, () => ApplicationGroups.RunAsync(group, directory, report.Check));
