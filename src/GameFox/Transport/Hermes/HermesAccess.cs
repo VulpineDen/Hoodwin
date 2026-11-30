@@ -15,18 +15,6 @@ internal sealed class HermesMediaFailure(string message) : IOException(message)
 {
     internal const string TooLarge = "This image exceeds GameFox’s download limit.";
 
-    internal static string Describe(HttpStatusCode status, string? detail)
-    {
-        const int MaxDetailCharacters = 240;
-        var summary = $"Image unavailable · Hermes HTTP {(int)status}";
-        var line = string.Join(" ", (detail ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        if (line.Length > MaxDetailCharacters)
-        {
-            int end = char.IsHighSurrogate(line[MaxDetailCharacters - 1]) ? MaxDetailCharacters - 1 : MaxDetailCharacters;
-            line = line[..end] + "…";
-        }
-        return line.Length == 0 ? summary : summary + " · " + line;
-    }
 }
 internal sealed class HermesAccess(string directory, HttpMessageHandler? handler = null) : IDisposable
 {
@@ -153,7 +141,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
     {
         if (status is >= HttpStatusCode.OK and < HttpStatusCode.MultipleChoices) return;
         var detail = error.Field("detail") ?? error.Field("message");
-        var reason = media ? HermesMediaFailure.Describe(status, detail) : null;
+        var reason = media ? GatewayResponseImages.DescribeFailure("Hermes", status, detail) : null;
         if (media && status == HttpStatusCode.Forbidden && detail == "Path outside media roots")
             throw new HermesMediaFailure(reason!);
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest)

@@ -50,7 +50,7 @@ internal static class HermesNewChatLiveCheck
         await controller.OpenChatPickerAsync();
         if (!controller.PickerReady || controller.PickerScope != saved.Scope)
             throw new IOException("Cannot open the saved Hermes profile: " + controller.PickerMessage);
-        await controller.NewChatAsync(hermesEffort: controller.NewHermesEffortAvailable ? "medium" : null);
+        await controller.NewChatAsync(reasoningEffort: controller.NewHermesEffortAvailable ? "medium" : null);
         Note(controller.HandshakeStatus);
         check("New Hermes chat has its own durable ID", controller.Settings.ConversationId is { } id && id != saved.ConversationId);
         check("The same chat completed the introduction before the connection handshake", completed.SequenceEqual(["introduction", "connection"]));

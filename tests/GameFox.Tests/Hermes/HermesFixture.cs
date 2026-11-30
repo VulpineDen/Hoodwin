@@ -207,7 +207,7 @@ internal sealed class HermesFixture : IDisposable
                     await Result(new { capabilities = Mode == "incompatible" ? [] : new[] { "durable-admission-v1", "event-replay-v1", "local-cli-create-v1", "session-list-picker-v1", "session-list-cursor-v1" },
                         session_create = new { sources = new[] { "gui" }, parameters = Mode == "no-create-effort" ? Array.Empty<string>() : new[] { "reasoning" } } }); break;
                 case "profiles.list":
-                    await Result(new { profiles = new[] { new { name = "alpha", display_name = "Alpha" }, new { name = "beta", display_name = "Beta" }, new { name = "unserved", display_name = "Room" } } }); break;
+                    await Result(new { profiles = new[] { new { name = "unserved", display_name = "Room" }, new { name = "alpha", display_name = "Alpha" }, new { name = "beta", display_name = "Beta" } } }); break;
                 case "session.list":
                     if (profile == "unserved") { await Error("profile_mismatch"); break; }
                     var inProfile = sessions.Keys.Where(k => k.Profile == profile).Select(k => k.Session).ToArray();

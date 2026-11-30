@@ -20,7 +20,8 @@ internal sealed class GameFoxApplication : ApplicationContext
         var profile = new BrowserProfile(Path.Combine(privateDir, "browser-profile"));
         var browser = new SetupBrowser(profile, startupTiming: timing);
         var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
-        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), privateDir), new HermesProvider(new HermesAccess(privateDir)));
+        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), privateDir), new HermesProvider(new HermesAccess(privateDir)),
+            new OpenClawProvider(new OpenClawAccess(privateDir)));
         var processes = new WindowsGameProcesses();
         controller = new(providers, new SettingsStore(Path.Combine(privateDir, "settings.json")),
             services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),

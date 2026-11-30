@@ -28,11 +28,12 @@ internal static class TestProgram
                 RuntimeAssets.Check(args[2], report);
             } else if (group == "connection-failures") {
                 ConnectionFailuresSelfTest.RunAsync(directory, report.Check).GetAwaiter().GetResult();
-            } else if (group is "recovery-actions" or "codex" or "hermes") {
+            } else if (group is "recovery-actions" or "codex" or "hermes" or "openclaw") {
                 var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
                 SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
                 var task = group switch {
                     "codex" => CodexChecks.RunAsync(directory, report.Check),
+                    "openclaw" => OpenClawChecks.RunAsync(directory, report.Check),
                     "hermes" => HermesChecks.RunAsync(directory, report.Check),
                     _ => RecoveryActionsSelfTest.RunAsync(directory, report.Check)
                 };

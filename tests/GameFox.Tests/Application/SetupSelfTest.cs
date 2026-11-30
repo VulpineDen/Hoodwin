@@ -124,7 +124,73 @@ internal static class SetupSelfTest
         var active = closing.StartAsync(); closing.Dispose(); await active;
         check("exit cancels pending work and disposes browser", closingBrowser.Disposed);
         await CodexChecks.CheckWindowsAsync(Path.Combine(directory, "codex-windows"), check);
+        await OpenClawChecks.CheckWindowsAsync(Path.Combine(directory, "openclaw-windows"), check);
         await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
+        await CheckGatewayPickerUrlsAsync(Path.Combine(directory, "picker-urls"), check);
+    }
+
+    static async Task CheckGatewayPickerUrlsAsync(string root, Action<string, bool> check)
+    {
+        using var original = new OpenClawFixture();
+        using var alternate = new OpenClawFixture();
+        using var unpaired = new OpenClawFixture { Mode = "needs-pair" };
+        using var hermes = new HermesFixture(false);
+        var confirmed = new ProviderScope(OpenClawProvider.Id, original.Url.AbsoluteUri, "beta");
+        var store = new SettingsStore(Path.Combine(root, "settings.json"));
+        store.Save(new() { Scope = confirmed, ConversationId = "global", OpenClawSessionId = "physical-b", SaveHistoryEnabled = false });
+        SetupController StartController()
+        {
+            var web = new LifecycleSelfTest.FakeBrowser();
+            var catalog = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()),
+                new OpenClawProvider(new(root)), new HermesProvider(new HermesAccess(root, hermes.Handler())));
+            return new(catalog, store, new ServiceCoordinator(catalog, Path.Combine(root, "service.json")), manageLifecycle: true);
+        }
+        using (var first = StartController())
+        {
+            await first.StartAsync();
+            await first.OpenChatPickerAsync();
+            check("Settings with no previous picker URLs restore the confirmed Gateway and agent", first.PickerScope == confirmed &&
+                first.PickerReady && first.Settings.LastOpenClawUrl == original.Url.AbsoluteUri);
+            await first.BrowseClawAsync(alternate.Url.AbsoluteUri);
+            await first.BrowseClawAsync(unpaired.Url.AbsoluteUri);
+            check("A Gateway requiring pairing leaves the last successful OpenClaw URL available", first.PickerSignInRequired &&
+                first.Settings.LastOpenClawUrl == alternate.Url.AbsoluteUri);
+            await first.BrowseAsync(new(HermesProvider.Id, hermes.Url.AbsoluteUri));
+            check("Hermes remembers its URL and opens the first available profile", first.PickerAgents.Count == 2 &&
+                first.PickerReady && first.PickerScope.AgentId == first.PickerAgents[0].Id && first.Settings.LastHermesUrl == hermes.Url.AbsoluteUri);
+            await first.BrowseHermesAsync("http://127.0.0.1:1/");
+            await first.CloseChatPickerAsync();
+            var saved = store.Load();
+            check("After a failed Hermes load and Cancel both URLs survive independently of the confirmed chat",
+                saved.LastHermesUrl == hermes.Url.AbsoluteUri && saved.LastOpenClawUrl == alternate.Url.AbsoluteUri &&
+                saved.Scope == confirmed && saved.OpenClawSessionId == "physical-b");
+            await first.PrepareExitAsync();
+        }
+        using var restarted = StartController();
+        await restarted.StartAsync();
+        using var picker = new ChatPickerForm(restarted) { Opacity = 0, ShowInTaskbar = false };
+        picker.Show();
+        await OpenClawChecks.Until(() => restarted.PickerReady);
+        var controls = Descendants(picker).ToArray();
+        var providerBox = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Provider");
+        var url = controls.OfType<TextBox>().Single(c => c.AccessibleName == "OpenClaw Gateway WebSocket URL");
+        check("After restarting, opening Choose chat displays the latest OpenClaw URL and awaits a chat choice",
+            url.Text == alternate.Url.AbsoluteUri && restarted.PickerScope.AgentId == "alpha" &&
+            controls.OfType<ListBox>().Single().SelectedIndex == -1 && restarted.Settings.Scope == confirmed);
+        providerBox.SelectedItem = restarted.Providers.OfType<HermesProvider>().Single();
+        await OpenClawChecks.Until(() => restarted.PickerUsesHermes && !restarted.PickerBusy);
+        var profiles = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Agent or profile");
+        var chats = controls.OfType<ListBox>().Single();
+        check("Switching to Hermes restores its URL and shows the first profile's chats awaiting explicit selection",
+            url.Text == hermes.Url.AbsoluteUri && restarted.PickerReady && profiles.Items.Count == 2 && profiles.SelectedIndex == 0 &&
+            profiles.SelectedItem is ProviderAgent { Id: "alpha" } && chats.Items.Count > 0 && chats.SelectedIndex == -1 &&
+            !controls.OfType<Button>().Single(b => b.Text == "Save selected chat").Enabled && restarted.Settings.Scope == confirmed);
+        providerBox.SelectedItem = restarted.Providers.OfType<OpenClawProvider>().Single();
+        await OpenClawChecks.Until(() => restarted.PickerClaw != null && restarted.PickerReady);
+        check("Switching back to OpenClaw restores its own URL", url.Text == alternate.Url.AbsoluteUri &&
+            alternate.Count("chat.send") == 0 && hermes.Count("prompt.submit") == 0);
+        picker.Close();
+        await restarted.PrepareExitAsync();
     }
 
     static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));

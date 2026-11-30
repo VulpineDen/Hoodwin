@@ -1,5 +1,7 @@
 internal sealed record ChatChoice(string Id, string Title, string? WorkingDirectory = null, string? Model = null, string? ReasoningEffort = null)
 {
+    public string? BackingSessionId { get; init; }
+    public OpenClawReasoning? OpenClawReasoning { get; init; }
     public string? PickerLabel { get; init; }
     public string DisplayTitle => PickerLabel ?? (WorkingDirectory == null ? Title : $"{Title}   ·   {WorkingDirectory}");
     public override string ToString() => DisplayTitle;
@@ -13,13 +15,20 @@ internal sealed record ProviderScope(string ProviderId, string AccountOrEndpoint
         if (string.IsNullOrWhiteSpace(ProviderId) || string.IsNullOrWhiteSpace(AccountOrEndpoint) ||
             AgentId != null && string.IsNullOrWhiteSpace(AgentId) || id != null && string.IsNullOrWhiteSpace(id)) return false;
         if (ProviderId == CodexProvider.Id) return AgentId == CodexProvider.Local.AgentId && (id == null || Guid.TryParseExact(id, "D", out _));
+        if (ProviderId == OpenClawProvider.Id) return OpenClawAccess.Endpoint(AccountOrEndpoint)?.AbsoluteUri == AccountOrEndpoint && AgentId != null;
         if (ProviderId == HermesProvider.Id) return HermesAccess.Endpoint(AccountOrEndpoint)?.AbsoluteUri == AccountOrEndpoint && AgentId != null;
         if (ProviderId != ChatGptProvider.SignedInAccount.ProviderId) return true;
         return this == ChatGptProvider.SignedInAccount && (id == null || ChatGptProvider.ParseId(id) == id);
     }
 }
-internal sealed record CreatedConversation(string ConversationId, string? CreationMessageId = null, bool RequiresPersistenceCheck = false);
-internal sealed record ProviderAgent(string Id, string Title);
+internal sealed record CreatedConversation(string ConversationId, string? CreationMessageId = null, bool RequiresPersistenceCheck = false)
+{
+    public string? BackingSessionId { get; init; }
+}
+internal sealed record ProviderAgent(string Id, string Title)
+{
+    public OpenClawReasoning? OpenClawReasoning { get; init; }
+}
 internal sealed record DestinationView(string State, ChatChoice[] Chats, string? ConversationId, bool AtHome, string? Title)
 {
     public bool Matches(string? id) => id == null ? AtHome : id == ConversationId;

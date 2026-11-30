@@ -51,6 +51,9 @@ internal static class ManualProbes
 
         Func<string, Action<string, bool>, Task> run = mode switch {
             "--codex-received-image" => CodexImageLiveCheck.RunAsync,
+            "--openclaw-folder-policy" when args.Length == 3 => OpenClawReceivedImageLiveCheck.CheckFolderPolicyAsync,
+            "--openclaw-received-image" when args.Length is 4 or 5 => (directory, check) =>
+                OpenClawReceivedImageLiveCheck.RunAsync(directory, args[3], check, args.ElementAtOrDefault(4)),
             "--hermes-new-chat" => HermesNewChatLiveCheck.RunAsync,
             "--hermes-picker-metadata" when args.Length == 5 => (directory, check) =>
                 HermesPickerLiveCheck.RunAsync(directory, args[3], args[4], check),

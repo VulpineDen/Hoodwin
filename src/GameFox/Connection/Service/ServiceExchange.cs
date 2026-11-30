@@ -18,8 +18,8 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     internal const string SuggestedTitle = "GameFox Chat";
     const string IntroductionHeading = "This chat is dedicated to GameFox.\nSuggested title: " + SuggestedTitle + ".\n";
     internal const string Introduction = IntroductionHeading + "No response required.";
-    // Hermes retries empty model replies before releasing the session for the connection check.
-    const string HermesIntroduction = IntroductionHeading + "Reply only with OK.";
+    // These Gateways may retry a silent turn before releasing the session for the handshake.
+    const string AcknowledgedIntroduction = IntroductionHeading + "Reply only with OK.";
     internal static bool IsIntroductionPreview(string? title) => title != null &&
         string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) == Introduction.Replace('\n', ' ');
     public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
@@ -91,7 +91,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     {
         Load();
         if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Use Connect.");
-        var text = Scope.ProviderId == HermesProvider.Id ? HermesIntroduction : Introduction;
+        var text = Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id ? AcknowledgedIntroduction : Introduction;
         var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", text, chat)
             { Scope = Scope, ReplaceDraftKey = replaceDraftKey };
         Save(journal with { Pending = opening });

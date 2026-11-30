@@ -51,11 +51,16 @@ internal static class HermesChecks
                 }
                 else gateway.RequireGrant = false;
                 await controller.BrowseAsync(scope);
-                Expect("only the two routable agents are offered", controller.PickerAgents.Select(a => a.Id).SequenceEqual(["alpha", "beta"]) && !controller.PickerReady);
+                Expect("the first routable profile opens immediately after sign-in", controller.PickerAgents.Select(a => a.Id).SequenceEqual(["alpha", "beta"]) &&
+                    controller.PickerReady && controller.PickerScope.AgentId == "alpha" && controller.PickerChats.Count > 0);
+                await controller.BrowseAsync(scope with { AgentId = "unserved" });
+                Expect("an inaccessible profile falls back to the first available profile", controller.PickerReady &&
+                    controller.PickerScope.AgentId == "alpha" && controller.PickerChats.Count > 0);
+                var modelReads = gateway.PublicModelReads;
                 gateway.Mode = "delayed-model-info";
                 await controller.BrowseAsync(selected);
                 Expect("a five-second model lookup enables new-chat reasoning before selecting a row",
-                    controller.NewHermesEffortAvailable && gateway.PublicModelReads == 1 && gateway.SignedInModelReads == 0 &&
+                    controller.PickerScope == selected && controller.NewHermesEffortAvailable && gateway.PublicModelReads == modelReads + 1 && gateway.SignedInModelReads == 0 &&
                     gateway.Count("session.create") == 0 && gateway.Count("config.set") == 0);
                 gateway.Mode = "normal";
                 Expect("paged live, stored and pinned sessions merge by logical ID, with no attach or turn",
@@ -188,7 +193,7 @@ internal static class HermesChecks
                     gateway.Requests.Count(r => r.Method == "prompt.submit" && r.Args.Field("text")?.EndsWith(" once") == true) == 1);
                 await controller.OpenChatPickerAsync();
                 gateway.Mode = "bad-handshake";
-                await controller.NewChatAsync(hermesEffort: "low");
+                await controller.NewChatAsync(reasoningEffort: "low");
                 var first = settings.Load().ConversationId;
                 Expect("creation persists the ID and chosen effort even when handshake fails with history off",
                     first?.StartsWith("local-") == true && gateway.Level("beta", first) == "low" && !settings.Load().SaveHistoryEnabled && !controller.HandshakeStatus.StartsWith("Verified"));

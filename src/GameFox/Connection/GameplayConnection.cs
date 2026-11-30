@@ -25,8 +25,8 @@ internal sealed partial class SetupController
         try
         {
             var selection = Settings.SelectedChat;
-            if (selection?.Id != null && HermesSelected && confirmed?.HermesEffort is { } effort)
-                selection = selection with { HermesEffort = effort };
+            if (selection != null && provider is HermesProvider or OpenClawProvider && confirmed?.ReasoningEffort is { } effort)
+                selection = selection with { ReasoningEffort = effort };
             await CheckAsync(selection, allowExchange: Settings.HasSelection, explicitNewChat: confirmed is { Id: null });
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
             var verified = _connectionActive && services?.IsVerified(Settings.ConversationId) == true;

@@ -9,7 +9,8 @@ internal sealed partial class SetupController
     long _pickerRevision;
     bool PickerOpen { get; set; }
     public bool CanOpenChatPicker => _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
-        !_recoveryStopPending && (_connecting || Settings.ProvisionalCodexThread != null || services?.Pending == null && services?.HasEndings != true);
+        !_recoveryStopPending && (_connecting || Settings.ProvisionalCodexThread != null || ActiveClaw is { SessionChanged: true } ||
+        services?.Pending == null && services?.HasEndings != true);
     public string PickerMessage { get; private set; } = "";
     public bool PickerReady { get; private set; }
     public bool PickerSignInRequired { get; private set; }
@@ -18,7 +19,7 @@ internal sealed partial class SetupController
     public IReadOnlyList<ChatChoice> PickerChats { get; private set; } = [];
     public ProviderScope PickerScope => _pickerScope ?? Settings.Scope;
 
-    public string? ParsePickerInput(string input) => _pickerProvider is CodexProvider or HermesProvider
+    public string? ParsePickerInput(string input) => _pickerProvider is CodexProvider or HermesProvider or OpenClawProvider
         ? PickerChats.FirstOrDefault(chat => chat.Id == input)?.Id : _pickerProvider?.ParseConversationId(input);
     public async Task SignInToPickerAsync()
     {
@@ -31,8 +32,18 @@ internal sealed partial class SetupController
         catch (Exception ex) { PickerMessage = ex.Message; Changed?.Invoke(); }
     }
 
-    public Task OpenChatPickerAsync() => BrowseAsync(Providers.Any(item => item.DefaultScope.ProviderId == PickerScope.ProviderId)
-        ? PickerScope : provider.DefaultScope);
+    public Task OpenChatPickerAsync() => BrowseAsync(_pickerScope ?? Settings.PickerStartScope(
+        Providers.Any(item => item.DefaultScope.ProviderId == Settings.Scope.ProviderId) ? Settings.Scope : provider.DefaultScope));
+
+    void RememberPickerUrl(ProviderScope scope)
+    {
+        if (!_settingsLoaded) return;
+        var next = Settings.RememberGatewayUrl(scope);
+        if (next == Settings) return;
+        try { Settings = store.Save(next); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { PickerMessage += " The Gateway URL could not be saved. " + ex.Message; }
+    }
 
     public async Task BrowseAsync(ProviderScope scope)
     {
@@ -40,7 +51,7 @@ internal sealed partial class SetupController
         var revision = ++_pickerRevision;
         PickerOpen = true;
         var selected = providers.Resolve(scope);
-        if (_pickerProvider != null && (_pickerProvider != selected || selected is CodexProvider or HermesProvider)) await ReleasePickerChannelAsync();
+        if (_pickerProvider != null && (_pickerProvider != selected || selected is CodexProvider or HermesProvider or OpenClawProvider)) await ReleasePickerChannelAsync();
         await _pickerClose;
         if (revision != _pickerRevision || !CanOpenChatPicker || PickerBusy) return;
         _pickerProvider = selected;
@@ -84,10 +95,7 @@ internal sealed partial class SetupController
                 token.ThrowIfCancellationRequested();
                 PickerAgents = agents;
                 if (agents.Count != 0 && !agents.Any(agent => agent.Id == scope.AgentId))
-                {
-                    if (agents.Count != 1) { PickerMessage = "Select an agent or profile."; return; }
                     _pickerScope = scope = scope with { AgentId = agents[0].Id };
-                }
                 view = await channel.OpenAsync(scope, null, token);
             }
             token.ThrowIfCancellationRequested();
@@ -106,9 +114,11 @@ internal sealed partial class SetupController
                 SaveHermesTitle(activeRow.Title);
             }
             PickerMessage = PickerReady ? "Select an existing chat or start a new chat." :
+                PickerSignInRequired && channel is OpenClawChannel claw ? claw.AccessMessage :
                 PickerSignInRequired && selected is CodexProvider ? "Sign in using the local Codex client, then refresh." :
                 PickerSignInRequired && selected is HermesProvider ? "Sign in to load Hermes profiles and chats." :
                 PickerSignInRequired ? "Complete sign-in, then refresh the list." : "Conversations are unavailable. Refresh to try again.";
+            if (PickerReady) RememberPickerUrl(scope);
         }
         catch (Exception) when (channel != _pickerChannel || _lifetime.IsCancellationRequested) { }
         catch (Exception ex)
@@ -123,12 +133,12 @@ internal sealed partial class SetupController
         }
     }
 
-    Task SelectForConnectionAsync(string input, CodexModelChoice? choice, string? hermesEffort)
+    Task SelectForConnectionAsync(string input, CodexModelChoice? choice, string? reasoningEffort)
     {
         var id = ParsePickerInput(input);
         if (id == null) return Task.CompletedTask;
         var chat = PickerChats.FirstOrDefault(c => c.Id == id);
-        return ReplaceSelectionAsync(new(id, chat?.Title ?? id, PickerScope, chat?.WorkingDirectory, choice, hermesEffort));
+        return ReplaceSelectionAsync(new(id, chat?.Title ?? id, PickerScope, chat?.WorkingDirectory, choice, reasoningEffort, chat?.BackingSessionId));
     }
 
     async Task ReplaceSelectionAsync(ChatSelection selection)
@@ -136,19 +146,21 @@ internal sealed partial class SetupController
         if (!CanSelectChat) return;
         selection = selection with { Scope = PickerScope };
         var same = selection.Scope == Settings.Scope && selection.Id != null &&
-            selection.Id == Settings.ConversationId && (_connectionActive || HandshakeReady);
+            selection.Id == Settings.ConversationId && selection.BackingSessionId == Settings.OpenClawSessionId && (_connectionActive || HandshakeReady);
         if (same)
         {
-            if (PickerUsesHermes && selection.HermesEffort is { } effort)
+            bool openClaw = PickerClaw != null;
+            if ((openClaw || PickerUsesHermes) && selection.ReasoningEffort is { } effort)
             {
-                if (!CanSetHermesEffort)
+                if (!(openClaw ? CanSetClawEffort : CanSetHermesEffort))
                 {
                     PickerMessage = "Finish the current operation before changing this chat's reasoning level.";
                     Changed?.Invoke();
                     return;
                 }
                 await CloseChatPickerAsync();
-                await SetHermesEffortAsync(effort);
+                if (openClaw) await SetClawEffortAsync(effort);
+                else await SetHermesEffortAsync(effort);
             }
             else if (selection.ModelChoice is { } choice && choice != ChatModelChoice)
             {

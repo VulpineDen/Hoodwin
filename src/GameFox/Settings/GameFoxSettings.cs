@@ -8,16 +8,19 @@ internal sealed record ChatPosition(double X, double Y)
 }
 
 internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
-    CodexModelChoice? ModelChoice = null, string? HermesEffort = null);
+    CodexModelChoice? ModelChoice = null, string? ReasoningEffort = null, string? BackingSessionId = null);
 
 internal sealed record GameFoxSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+    public string? LastOpenClawUrl { get; init; }
+    public string? LastHermesUrl { get; init; }
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public string? OpenClawSessionId { get; init; }
     public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }
     public Dictionary<string, CodexModelChoice> CodexChatModels { get; init; } = [];
@@ -47,9 +50,26 @@ internal sealed record GameFoxSettings
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
-    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, HermesEffort: HermesCreationEffort) : null;
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, ReasoningEffort: HermesCreationEffort, BackingSessionId: OpenClawSessionId) : null;
 
     public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
+
+    internal ProviderScope PickerStartScope(ProviderScope fallback)
+    {
+        if (fallback.ProviderId is not (OpenClawProvider.Id or HermesProvider.Id)) return fallback;
+        var address = fallback.ProviderId == OpenClawProvider.Id
+            ? OpenClawAccess.Endpoint(LastOpenClawUrl ?? "") : HermesAccess.Endpoint(LastHermesUrl ?? "");
+        var confirmed = Scope.ProviderId == fallback.ProviderId ? Scope : fallback;
+        return address == null || confirmed.AccountOrEndpoint == address.AbsoluteUri
+            ? confirmed : new(fallback.ProviderId, address.AbsoluteUri);
+    }
+
+    internal GameFoxSettings RememberGatewayUrl(ProviderScope scope) => scope.ProviderId switch
+    {
+        OpenClawProvider.Id when LastOpenClawUrl != scope.AccountOrEndpoint => this with { LastOpenClawUrl = scope.AccountOrEndpoint },
+        HermesProvider.Id when LastHermesUrl != scope.AccountOrEndpoint => this with { LastHermesUrl = scope.AccountOrEndpoint },
+        _ => this
+    };
 
     internal GameFoxSettings WithCodexChoice(string account, string? chat, CodexModelChoice choice)
     {
@@ -76,6 +96,8 @@ internal sealed record GameFoxSettings
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
         if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
             throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
+        if ((Scope.ProviderId == OpenClawProvider.Id && ConversationId != null) != !string.IsNullOrWhiteSpace(OpenClawSessionId))
+            throw new InvalidDataException("The OpenClaw destination is incomplete. Choose the conversation again.");
         if (HermesCreationEffort != null && (Scope.ProviderId != HermesProvider.Id || !NewChatPending || !HermesProvider.Efforts.Contains(HermesCreationEffort)))
             throw new InvalidDataException("Invalid reasoning level for the new Hermes chat.");
         if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
@@ -110,6 +132,10 @@ internal sealed class SettingsStore(string path)
         if (value.HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
             value = value with { HandshakeTimeoutSeconds = HandshakeLimits.DefaultSeconds };
         value.Validate();
+        // Older settings kept the URL only as part of the confirmed destination.
+        if (value.Scope.ProviderId == OpenClawProvider.Id && value.LastOpenClawUrl == null ||
+            value.Scope.ProviderId == HermesProvider.Id && value.LastHermesUrl == null)
+            value = value.RememberGatewayUrl(value.Scope);
         return value;
     }
 

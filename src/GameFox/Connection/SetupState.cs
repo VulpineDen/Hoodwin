@@ -81,7 +81,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     bool HasActiveWork => _releasingGame || _gameSetup != null || _connecting || _operation != null || _resettingHistory || _releasingBrowser || conversation?.HistoryBusy == true;
     public bool Busy => HasActiveWork || _preparingExit;
     public bool CanSignIn => _initialized && !Busy && !_sessionAvailable &&
-        (State == ConnectionState.SignInRequired || !HermesSelected && State is ConnectionState.SessionUnknown or ConnectionState.Error);
+        (State == ConnectionState.SignInRequired || !HermesSelected && provider is not OpenClawProvider && State is ConnectionState.SessionUnknown or ConnectionState.Error);
     public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
     public bool HasServiceExchanges => services != null;
     public GameSessions? Games => games;
@@ -209,9 +209,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     }
 
     public Task RefreshAsync() => ReconnectAsync();
-    public Task SelectAsync(string input, CodexModelChoice? choice = null, string? hermesEffort = null)
+    public Task SelectAsync(string input, CodexModelChoice? choice = null, string? reasoningEffort = null)
     {
-        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice, hermesEffort);
+        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice, reasoningEffort);
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
         var id = GameFoxSettings.ParseConversation(input);
@@ -222,11 +222,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         }
         return CheckAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
     }
-    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null, string? hermesEffort = null)
+    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null, string? reasoningEffort = null)
     {
         if (manageLifecycle && PickerOpen)
         {
-            if (!CanSelectChat) return Task.CompletedTask;
+            if (!CanSelectChat || PickerClaw is { CanCreate: false }) return Task.CompletedTask;
             if (workingDirectory == null && _pickerProvider is CodexProvider local)
             {
                 try { workingDirectory = local.EnsureDefaultWorkingDirectory(); }
@@ -237,7 +237,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                     return Task.CompletedTask;
                 }
             }
-            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null), HermesEffort: hermesEffort));
+            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null), ReasoningEffort: reasoningEffort));
         }
         if (Busy || manageLifecycle) return Task.CompletedTask;
         if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask; }
@@ -288,7 +288,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         try
         {
             Connection.ShowSignIn();
-            Set(ConnectionState.SignInRequired, HermesSelected ? "After signing in to Hermes, use Connect." :
+            Set(ConnectionState.SignInRequired, provider is OpenClawProvider ? "After authorizing GameFox, use Connect." : HermesSelected ? "After signing in to Hermes, use Connect." :
                 "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
         }
         catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
@@ -296,16 +296,20 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
 
     void SaveSelection(ChatSelection selection, bool awaitingTitle = false)
     {
+        var scope = selection.Scope ?? Settings.Scope;
+        var existingSession = scope == Settings.Scope && selection.Id == Settings.ConversationId ? Settings.OpenClawSessionId : null;
         var next = Settings with
         {
-            Scope = selection.Scope ?? Settings.Scope,
+            Scope = scope,
             ConversationId = selection.Id,
             ConversationTitle = selection.Title,
+            OpenClawSessionId = scope.ProviderId == OpenClawProvider.Id && selection.Id != null
+                ? selection.BackingSessionId ?? existingSession : null,
             WorkingDirectory = selection.Scope?.ProviderId == CodexProvider.Id || selection.Scope == null && provider is CodexProvider
                 ? selection.WorkingDirectory ?? Settings.WorkingDirectory : null,
             ProvisionalCodexThread = null,
             NewChatPending = selection.Id == null,
-            HermesCreationEffort = selection.Id == null && selection.Scope?.ProviderId == HermesProvider.Id ? selection.HermesEffort : null,
+            HermesCreationEffort = selection.Id == null && selection.Scope?.ProviderId == HermesProvider.Id ? selection.ReasoningEffort : null,
             ConversationTitlePending = awaitingTitle
         };
         if (next.Scope.ProviderId == CodexProvider.Id && selection.ModelChoice is { } choice)
@@ -456,7 +460,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
                 return;
             }
-            AssignConversation(created.ConversationId);
+            if (created.BackingSessionId is { } backing)
+            {
+                SaveSelection(new(created.ConversationId, created.ConversationId, Settings.Scope, BackingSessionId: backing), awaitingTitle: true);
+                conversation?.BindWaiting(created.ConversationId, AgentName);
+            }
+            else AssignConversation(created.ConversationId);
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
             opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
             var page = await OpenDestinationAsync(created.ConversationId, opening.Token);
@@ -464,7 +473,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (page?.State != "signedIn" || !page.Matches(created.ConversationId) || Settings.ConversationId != created.ConversationId)
                 throw new IOException("The newly created chat could not be opened for its connection check.");
             UpdateChats(page.Chats, page);
-            if (HermesSelected) await IntroduceCreatedChatAsync(created.ConversationId, token);
+            if (provider is HermesProvider or OpenClawProvider) await IntroduceCreatedChatAsync(created.ConversationId, token);
         }
         AssignConversation(await RunHandshakeAsync(null, token, created?.CreationMessageId));
         if (created != null && ActiveHermes is { } hermes)
@@ -579,6 +588,13 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (!CanSend || conversation == null) return Task.CompletedTask;
         var origin = new HistoryOrigin(provider.HistoryName, Game: games!.Current!.Name) { Scope = Settings.Scope };
+        if (provider is OpenClawProvider claw && !(CanQueueMessage && image == null && claw.Channel.SessionKey == null) &&
+            !OpenClawPayload.Fits(claw.Channel, GameMessagePrefix.Combine(GameMessagePrefix.ForProcess(origin.Game), text), image))
+        {
+            Set(State, claw.Channel.SessionKey == null ? "Wait for the OpenClaw session to open before preparing an attachment." :
+                "This draft exceeds the OpenClaw attachment or frame limit. Shorten the caption or prepare a smaller image.");
+            return Task.CompletedTask;
+        }
         if (!CanQueueMessage) return SendOrdinaryAsync(text, image, origin, accepted: accepted);
         conversation.WaitForHandshake(HistoryChat!, _attachmentId!, text, image, accepted, origin);
         Changed?.Invoke();
@@ -615,6 +631,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             Set(ConnectionState.Ready);
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Connection.NeedsRecovery || GameplayNeedsRecovery || (manageLifecycle && !_connectionActive)) { }
+        catch (OrdinaryTurnException ex) when (ActiveClaw?.SessionChanged == true)
+        { ConnectionFailed(ConnectionState.Unavailable, ex.Message + " " + OpenClawChannel.Replaced().Message); }
         catch (OrdinaryTurnException ex) { Set(ConnectionState.Ready, ex.Message); }
         catch (Exception ex)
         {
@@ -628,11 +646,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (!_initialized)
         {
-            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : provider is HermesProvider ? "Connecting to Hermes Gateway…" : $"Initializing the {provider.DisplayName} browser…");
+            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : provider is OpenClawProvider ? "Connecting to OpenClaw Gateway…" : provider is HermesProvider ? "Connecting to Hermes Gateway…" : $"Initializing the {provider.DisplayName} browser…");
             _browserTouched = true;
             await Connection.InitializeAsync(token);
             _initialized = true;
         }
+        if (Connection is OpenClawChannel claw) claw.ExpectedSessionId = Settings.OpenClawSessionId;
         return await Connection.OpenAsync(Settings.Scope, id, token, detail => SetCheckProgress(ConnectionState.Checking, detail));
     }
 
@@ -663,7 +682,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             pending.Token.ThrowIfCancellationRequested();
             UpdateChats(page.Chats, page);
             if (page.State != "signedIn") services?.Invalidate();
-            if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, provider is CodexProvider
+            if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, Connection is OpenClawChannel claw ? claw.AccessMessage : provider is CodexProvider
                 ? "Sign in using the local Codex client, then use Connect." : "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
             if (page.State == "verification") { ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually."); return; }
             if (page.State != "signedIn" || !page.Matches(selection?.Id))
@@ -688,8 +707,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             {
                 const int ServiceVerificationTimeoutMinutes = 8;
                 pending.CancelAfter(TimeSpan.FromMinutes(ServiceVerificationTimeoutMinutes));
-                if (selection.Id != null && selection.HermesEffort is { } effort && provider is HermesProvider hermes)
+                if (selection.Id != null && selection.ReasoningEffort is { } effort && provider is HermesProvider hermes)
                     await hermes.Channel.SetEffortAsync(effort, pending.Token);
+                if (selection.Id != null && selection.ReasoningEffort is { } clawEffort && provider is OpenClawProvider openClaw)
+                    await openClaw.Channel.ApplyEffortAsync(clawEffort, pending.Token);
                 await VerifyAsync(pending.Token, preparation);
                 return;
             }
@@ -764,7 +785,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 pending.Token.ThrowIfCancellationRequested();
                 if (connectionPage.State == "signedIn") UpdateChats(connectionPage.Chats, connectionPage);
             }
-            if (page.State == "verification")
+            if (ActiveClaw is { SessionChanged: true })
+                ConnectionFailed(ConnectionState.Unavailable, OpenClawChannel.Replaced().Message);
+            else if (page.State == "verification")
                 ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually.");
             else if (page.State == "signIn" && State != ConnectionState.SignInRequired)
                 ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} sign-in expired. Open Settings to sign in again.");

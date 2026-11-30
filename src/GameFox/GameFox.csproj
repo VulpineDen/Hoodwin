@@ -16,6 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="GameFox.Tests" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <EmbeddedResource Include="Assets/fox-image-placeholder.png" />
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />

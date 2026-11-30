@@ -222,7 +222,7 @@ internal sealed class OverlayController : IDisposable
         if (activeCapture != null || controller.InteractionChat is not { } selectedChat) return;
         bool SameScope() => !disposed && controller.Settings.OverlayEnabled && target == selected &&
             selectedChat == controller.InteractionChat && controller.Games?.Current?.ProcessKey == selected.Process.Key;
-        var operation = new CaptureOperation(selected, processes, SameScope);
+        var operation = new CaptureOperation(selected, processes, SameScope, controller.DraftImageBudget);
         var diagnostic = new CaptureDiagnostics(diagnosticsPath, selected, () => [
             new("chat", chat.Handle, chat.IsVisible), new("preview", preview.Handle, preview.IsVisible),
             new("status", toast.Handle, toast.IsVisible), new("response", response.Handle, response.IsVisible),
@@ -294,7 +294,8 @@ internal sealed class OverlayController : IDisposable
                 bool enabled = controller.Settings.HdrCorrectionEnabled;
                 var source = draft.Source;
                 TrackVisibility();
-                var image = source.IsHdr ? await Task.Run(() => source.Render(enabled)) : draft.Image;
+                var budget = controller.DraftImageBudget;
+                var image = source.IsHdr ? await Task.Run(() => source.Render(enabled, maxBytes: budget)) : draft.Image;
                 if (disposed || screenshot != draft) return;
                 draft.ReplaceImage(image, enabled); preview.SetDraft(draft);
             }

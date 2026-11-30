@@ -28,7 +28,7 @@ internal sealed class HermesProvider(HermesAccess access) : ITransportProvider
     public Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string directory, CancellationToken token)
     {
         if (!explicitCreation) throw new DestinationUnavailableException("Hermes chat creation is unconfirmed. Refresh the chat list to find it, or explicitly create a new chat.");
-        return Task.FromResult(selection.HermesEffort);
+        return Task.FromResult(selection.ReasoningEffort);
     }
     public async Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
         TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress)

@@ -7,12 +7,12 @@ internal sealed class ScreenshotSource
     internal ScreenshotSource(ImageSelection sdr, string label = "game") { this.sdr = sdr; this.label = label; }
     internal ScreenshotSource(HdrFrame hdr, string label = "game") { this.hdr = hdr; this.label = label; }
     internal bool IsHdr => hdr != null;
-    internal ImageSelection Render(bool correction, bool selection = false)
+    internal ImageSelection Render(bool correction, bool selection = false, int maxBytes = ImageSelection.MaxBytes)
     {
         if (selection && sdr != null) return sdr;
         using var stream = sdr == null ? null : new MemoryStream(sdr.Bytes, false);
         using var pixels = hdr != null ? hdr.Render(correction) : new Bitmap(stream!);
-        return selection ? ScreenshotEncoding.SelectionSource(pixels) : ScreenshotEncoding.Encode(pixels, label);
+        return selection ? ScreenshotEncoding.SelectionSource(pixels) : ScreenshotEncoding.Encode(pixels, label, maxBytes);
     }
     internal ScreenshotSource Crop(Rectangle rect)
     {

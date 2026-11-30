@@ -3,6 +3,8 @@ internal sealed record ServiceRequest(string Id, string Kind, string ContextKey,
     string? ImageName = null, string? ImageMime = null)
 {
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? OpenClawSessionId { get; init; }
     // Text stays literal in the journal. Only a newly admitted user turn supplies a prefix.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? GeneratedPrefix { get; init; }
@@ -20,7 +22,7 @@ internal sealed record ServiceReceipt(string ConversationId, string MessageId, s
 internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
-internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted, ImageUnsupported, CancelledBeforeSend, ModelUnavailable }
+internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted, ImageUnsupported, CancelledBeforeSend, ModelUnavailable, DraftTooLarge }
 internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure, string provider = "ChatGPT") : IOException(Describe(failure, provider))
 {
     public OrdinaryTurnFailure Failure { get; } = failure;
@@ -30,6 +32,7 @@ internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure, string 
         OrdinaryTurnFailure.ReplyInterrupted => "The message was submitted. Its reply could not be confirmed.",
         OrdinaryTurnFailure.ObservationInterrupted => "Observation stopped when the conversation changed.",
         OrdinaryTurnFailure.ImageUnsupported => "The selected model does not accept images. This message was not sent.",
+        OrdinaryTurnFailure.DraftTooLarge => $"The draft exceeds the {provider} attachment or frame limit. Nothing was sent.",
         OrdinaryTurnFailure.ModelUnavailable => "The saved Codex model or reasoning effort is unavailable. Choose an available option in Settings.",
         OrdinaryTurnFailure.CancelledBeforeSend => "Cancelled before sending.",
         _ => throw new ArgumentOutOfRangeException(nameof(failure))

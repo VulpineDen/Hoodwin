@@ -63,7 +63,11 @@ internal sealed partial class ChatOverlay
         controller.SetPreparingComposerImage(true);
         try {
             ImageSelection image;
-            using (pixels) image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard"));
+            using (pixels)
+            {
+                var budget = controller.DraftImageBudget;
+                image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard", budget));
+            }
             if (version != attachmentVersion || attachmentClosed || chat != controller.InteractionChat || session != controller.Games?.Current?.ContextKey || !controller.Settings.OverlayEnabled) return;
             SetAttachment(image, chat!, session!);
         } catch (Exception ex) { if (version == attachmentVersion) attachmentNotice = "Could not paste the image. " + ex.Message; }
