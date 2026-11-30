@@ -8,6 +8,7 @@ internal static class ScrollSelfTest
     {
         await RestoredHistoryAsync(directory, check);
         if (Environment.GetCommandLineArgs().Contains("--native-session")) return;
+        await StreamScrollFrames.RunAsync(directory, check);
         await ShortHistoryPagesAsync(directory, check);
         void Check(string name, bool pass) => check("auto-scroll: " + name, pass);
         const string chatId = "12345678-1234-1234-1234-123456789abc";
@@ -318,7 +319,7 @@ internal static class ScrollSelfTest
                 await user.SavedHistorySizeAsync() == 0 && oldest.Text == "" && oldest.ArchiveSource == null && oldest.TextFile == null && user.History.Count == 0 && user.Buffer.Images.Count == 0);
         } finally { window.Close(); }
     }
-    sealed class StreamingBrowser : IUserBrowser
+    internal sealed class StreamingBrowser : IUserBrowser
     {
         public Action<ResponseContent>? Progress;
         public TaskCompletionSource<bool> Finish = new();

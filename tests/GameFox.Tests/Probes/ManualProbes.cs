@@ -59,6 +59,7 @@ internal static class ManualProbes
             "--openclaw-received-image" when args.Length is 4 or 5 => (directory, check) =>
                 OpenClawReceivedImageLiveCheck.RunAsync(directory, args[3], check, args.ElementAtOrDefault(4)),
             "--hermes-new-chat" => HermesNewChatLiveCheck.RunAsync,
+            "--hermes-short-scroll" => HermesShortScrollLiveCheck.RunAsync,
             "--hermes-picker-metadata" when args.Length == 5 => (directory, check) =>
                 HermesPickerLiveCheck.RunAsync(directory, args[3], args[4], check),
             "--hermes-received-image" when args.Length is 5 or 6 => (directory, check) =>

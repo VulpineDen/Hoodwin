@@ -69,7 +69,15 @@ internal sealed class ChatHistoryView : ListBox
     ResponseImage[] latestImages = [];
     public bool AutoScroll {
         get => autoScroll;
-        set { if (autoScroll == value) return; autoScroll = value; follow = value; if (value) QueueTail(); }
+        set {
+            if (autoScroll == value) return;
+            autoScroll = value; follow = value;
+            if (value) QueueTail();
+            else {
+                readingAnchor = CaptureReadingAnchor();
+                captureReadingAnchor = readingAnchor == null;
+            }
+        }
     }
     bool browsingOlder;
     public int RealizedCount => realized.Count;
@@ -213,12 +221,7 @@ internal sealed class ChatHistoryView : ListBox
     }
     void QueueTail()
     {
-        if (!WantsTail || !IsVisible || Items.Count == 0 || tailQueued || HasTextInteraction) return;
-        tailQueued = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => {
-            tailQueued = false;
-            FollowTail();
-        }));
+        if (WantsTail && IsVisible) tailQueued = true;
     }
     void FinishReopenTail(object? sender, EventArgs e)
     {
@@ -242,8 +245,24 @@ internal sealed class ChatHistoryView : ListBox
     void FollowTail()
     {
         if (!WantsTail || !IsVisible || Items.Count == 0 || HasTextInteraction) return;
+        const double tailToleranceDip = 0.5;
+        var last = Items[Items.Count - 1];
+        var container = ItemContainerGenerator.ContainerFromItem(last) as ListBoxItem;
+        var scroll = FindScroll(this);
+        if (!initialTail && scroll != null && container != null) {
+            double bottom = container.TranslatePoint(new(0, container.ActualHeight), scroll).Y;
+            bool atEnd = scroll.ScrollableHeight - scroll.VerticalOffset < tailToleranceDip;
+            if (scroll.ScrollableHeight == 0 || atEnd && Math.Abs(bottom - scroll.ViewportHeight) < tailToleranceDip) return;
+        }
         following = true;
-        try { ScrollIntoView(Items[Items.Count - 1]); UpdateLayout(); FindScroll(this)?.ScrollToEnd(); UpdateLayout(); }
+        try {
+            if (container == null) {
+                ScrollIntoView(last);
+                UpdateLayout();
+            }
+            (scroll ?? FindScroll(this))?.ScrollToEnd();
+            UpdateLayout();
+        }
         finally { following = false; }
         if (initialTail && !initialTailPositioned) {
             initialTailPositioned = true;
@@ -259,11 +278,15 @@ internal sealed class ChatHistoryView : ListBox
     ReadingAnchor? CaptureReadingAnchor()
     {
         double middle = ActualHeight / 2;
-        return realized.Where(v => !v.NeedsPresentation && !v.HasPendingContent && v.IsVisible)
+        // A pending Markdown parse still has a readable document on screen.
+        // Prefer visible text to a gallery whose top moves as text above it grows.
+        return realized.Where(v => !v.NeedsPresentation && v.IsVisible)
             .SelectMany(v => v.Children.OfType<FrameworkElement>().Select((child, index) => new {
-                Turn = (ChatTurn)v.DataContext, Child = index, Y = child.TranslatePoint(new(), this).Y, Height = child.ActualHeight }))
+                Turn = (ChatTurn)v.DataContext, Child = index, Text = child is ReadOnlyMessageText body && body.Document.Blocks.Count > 0,
+                Y = child.TranslatePoint(new(), this).Y, Height = child.ActualHeight }))
             .Where(p => p.Height > 0 && p.Y < ActualHeight && p.Y + p.Height > 0)
-            .OrderBy(p => Math.Abs(Math.Clamp(middle, p.Y, p.Y + p.Height) - middle))
+            .OrderByDescending(p => !viewingImage && p.Text)
+            .ThenBy(p => Math.Abs(Math.Clamp(middle, p.Y, p.Y + p.Height) - middle))
             .Select(p => new ReadingAnchor(p.Turn, p.Child, p.Y)).FirstOrDefault();
     }
     void StabilizeReadingFrame(object? sender, EventArgs e)
@@ -286,7 +309,17 @@ internal sealed class ChatHistoryView : ListBox
             } else initialExtent = double.NaN;
             readingAnchor = null; captureReadingAnchor = true; return;
         }
-        if (WantsTail) { readingAnchor = null; captureReadingAnchor = true; return; }
+        if (WantsTail) {
+            // Text layout, image decoding and history trimming can each change
+            // the visible tail after the final response notification.
+            if (tailQueued || layoutChanged) {
+                tailQueued = false;
+                layoutChanged = false;
+                FollowTail();
+            }
+            readingAnchor = null; captureReadingAnchor = true; return;
+        }
+        tailQueued = false;
         if (!layoutChanged && !captureReadingAnchor) return;
         if (readingAnchor != null && !Items.Contains(readingAnchor.Turn)) readingAnchor = null;
         if (captureReadingAnchor || readingAnchor == null) {
