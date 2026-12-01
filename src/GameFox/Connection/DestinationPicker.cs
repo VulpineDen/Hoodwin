@@ -42,6 +42,12 @@ internal sealed partial class SetupController
                 await _pickerLoad;
                 return;
             }
+            if (channel is OpenClawChannel claw)
+            {
+                if (await claw.SignInAsync() && PickerOpen && channel == _pickerChannel)
+                    await (_pickerLoad = LoadPickerAsync(_pickerProvider!, channel, PickerScope));
+                return;
+            }
             bool completed = channel.ShowSignIn();
             if (_pickerProvider is not ChatGptProvider) SigningIn = false;
             if (completed && PickerOpen && channel == _pickerChannel)
@@ -54,8 +60,19 @@ internal sealed partial class SetupController
                     PickerSignInFailed(checkedChannel, "Hermes still requires sign-in for this Webapp. Choose Sign in to try again.");
             }
         }
-        catch (Exception ex) { if (channel == _pickerChannel) PickerSignInFailed(channel, ex.Message); }
-        finally { Changed?.Invoke(); }
+        catch (Exception ex)
+        {
+            if (channel == _pickerChannel)
+            {
+                PickerSignInFailed(channel, ex.Message);
+                if (channel is OpenClawChannel { Authenticated: true }) PickerSignInRequired = false;
+            }
+        }
+        finally
+        {
+            if (channel is OpenClawChannel && channel == _pickerChannel) SigningIn = false;
+            Changed?.Invoke();
+        }
     }
 
     void PickerSignInFailed(IDestinationChannel channel, string reason)
@@ -172,12 +189,14 @@ internal sealed partial class SetupController
         catch (Exception) when (channel != _pickerChannel || _lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (SigningIn) { PickerSignInFailed(channel, ex.Message); return; }
+            if (SigningIn && channel is not OpenClawChannel { Authenticated: true }) { PickerSignInFailed(channel, ex.Message); return; }
             PickerFailed = true;
             PickerReady = false;
             PickerMessage = selected is HermesProvider && ex is System.Net.Http.HttpRequestException or System.Net.WebSockets.WebSocketException or OperationCanceledException
                 ? "Could not reach the Hermes Gateway Webapp. Check the server address and connection. " + ex.Message
-                : "Could not load conversations. " + ex.Message;
+                : selected is OpenClawProvider && ex is System.Net.WebSockets.WebSocketException or OperationCanceledException
+                    ? "Could not reach the OpenClaw Gateway. Check the WebSocket address and connection."
+                    : "Could not load conversations. " + ex.Message;
         }
         finally
         {
@@ -251,6 +270,7 @@ internal sealed partial class SetupController
     {
         if (_pickerChannel is not { } channel) return _pickerClose;
         CancelCodexLogin();
+        if (channel is OpenClawChannel) channel.HideSignIn();
         _pickerChannel = null;
         _pickerProvider = null;
         _pickerScope = null;

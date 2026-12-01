@@ -5,7 +5,9 @@ using System.Text.Json.Serialization;
 internal sealed class OpenClawRefusal(string method, string code, string? detail)
     : IOException($"OpenClaw refused {method} ({detail ?? code}).")
 {
-    internal bool Authorization => method == "connect" && (code is "NOT_PAIRED" or "UNAUTHORIZED" ||
+    internal bool PairingPending => method == "connect" && (code is "NOT_PAIRED" or "PAIRING_REQUIRED" ||
+        detail is "PAIRING_REQUIRED" or "PAIRING_PENDING" or "DEVICE_PAIRING_REQUIRED");
+    internal bool Authorization => method == "connect" && (PairingPending || code is "UNAUTHORIZED" or "FORBIDDEN" ||
         detail?.StartsWith("AUTH_", StringComparison.Ordinal) == true || detail?.Contains("PAIRING", StringComparison.Ordinal) == true ||
         detail?.Contains("DEVICE_IDENTITY", StringComparison.Ordinal) == true);
 }

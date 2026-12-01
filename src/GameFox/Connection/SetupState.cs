@@ -82,7 +82,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public bool Busy => HasActiveWork || _preparingExit;
     public bool CanSignIn => _initialized && !Busy && !_sessionAvailable &&
         (State == ConnectionState.SignInRequired || !HermesSelected && provider is not OpenClawProvider && State is ConnectionState.SessionUnknown or ConnectionState.Error);
-    public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
+    public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker && PickerClaw is not { CanSend: false } : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
     public bool HasServiceExchanges => services != null;
     public GameSessions? Games => games;
     public UserConversation? Conversation => conversation;
@@ -272,7 +272,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (_lifetime.IsCancellationRequested || _reconnecting) return;
         // The outstanding creation owns its receipt and reports uncertainty if the socket closes.
-        if (HermesSelected && _attempt is { InCreation: true }) return;
+        if (provider is HermesProvider or OpenClawProvider && _attempt is { InCreation: true }) return;
         _initialized = false;
         _sessionAvailable = false;
         services?.Invalidate();
@@ -289,7 +289,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         _operation = null;
         if (_lifetime.IsCancellationRequested) return;
         if (!_reconnecting && Connection.NeedsRecovery && State != ConnectionState.Error &&
-            !(HermesSelected && _attempt is { Create: true } && ConnectionNeedsAttention)) ReportBrowserFailure();
+            !(provider is HermesProvider or OpenClawProvider && _attempt is { Create: true } && ConnectionNeedsAttention)) ReportBrowserFailure();
         else Changed?.Invoke();
     }
 

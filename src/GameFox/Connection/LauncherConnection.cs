@@ -24,14 +24,18 @@ internal sealed partial class SetupController
         attempt.Cancelled = true;
         // After the introduction can have reached ChatGPT, its receipt is the only
         // reliable way to recover the new chat. Let that one request settle.
-        bool awaitingCreation = attempt.InCreation && (provider is not ChatGptProvider ||
-            services?.Pending is { Kind: "introduction", MayHaveSent: true });
+        bool awaitingCreation = attempt.InCreation && (provider switch
+        {
+            OpenClawProvider claw => claw.Channel.CreationDispatched,
+            ChatGptProvider => services?.Pending is { Kind: "introduction", MayHaveSent: true },
+            _ => true
+        });
         if (_connecting && !awaitingCreation) Cancel();
         Changed?.Invoke();
     }
 
     internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input,
-        CodexModelChoice? modelChoice = null, string? newFolder = null, string? hermesEffort = null)
+        CodexModelChoice? modelChoice = null, string? newFolder = null, string? gatewayEffort = null)
     {
         if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return default;
         var id = create ? null : ParsePickerInput(input);
@@ -39,6 +43,14 @@ internal sealed partial class SetupController
         var row = PickerChats.FirstOrDefault(c => c.Id == id);
         var scope = PickerScope;
         var directory = row?.WorkingDirectory;
+        if (PickerClaw is { } claw)
+        {
+            if (!claw.CanSend) return (null, OpenClawChannel.ReadOnlyMessage);
+            if (create && !claw.CanCreate) return (null, "This operator cannot create OpenClaw sessions.");
+            var reasoning = create ? claw.AgentReasoning : row?.OpenClawReasoning;
+            if (gatewayEffort != null && ((!create && !claw.CanEdit) || reasoning?.Allows(gatewayEffort) != true))
+                return (null, "The selected reasoning level is unavailable.");
+        }
         bool recover = id != null && id == PickerProvisionalId;
         if (_pickerProvider is CodexProvider local)
         {
@@ -49,7 +61,7 @@ internal sealed partial class SetupController
         }
         var savedTitle = Settings.Scope == scope && Settings.ConversationId == id ? Settings.ConversationTitle : null;
         var selection = new ChatSelection(id, create ? "New chat" : row?.Title ?? savedTitle ?? id, scope, directory,
-            modelChoice ?? PickerChoice(id), _pickerProvider is HermesProvider ? hermesEffort : null, row?.BackingSessionId);
+            modelChoice ?? PickerChoice(id), _pickerProvider is HermesProvider or OpenClawProvider ? gatewayEffort : null, row?.BackingSessionId);
         var previous = Settings.SelectedChat;
         var attempt = _attempt = new(create);
         try

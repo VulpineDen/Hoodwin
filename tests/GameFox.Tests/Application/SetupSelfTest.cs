@@ -128,6 +128,7 @@ internal static class SetupSelfTest
         await OpenClawChecks.CheckWindowsAsync(Path.Combine(directory, "openclaw-windows"), check);
         await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
         await LauncherChecks.CheckHermesLauncherAsync(directory, check);
+        await LauncherChecks.CheckClawLauncherAsync(directory, check);
         await CheckGatewayPickerUrlsAsync(Path.Combine(directory, "picker-urls"), check);
         await LauncherChecks.RunAsync(directory, check);
     }

@@ -30,11 +30,11 @@ internal static partial class LauncherChecks
         Task Ready() => Until(() => controller.PickerReady && view.NewChat.IsEnabled && Equals(view.Primary.Content, "FOX IT!"));
         Task SignedOut() => Until(() => controller.PickerSignInRequired && Equals(view.Primary.Content, "Sign in") && view.Primary.IsEnabled);
         Task Connected() => Until(() => Equals(view.Primary.Content, "Disconnect"));
-        bool Locked() => !view.Provider.IsEnabled && !view.HermesUrl.IsEnabled && !view.TestHermes.IsEnabled &&
-            !view.HermesProfiles.IsEnabled && !view.HermesLevels.IsEnabled && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled;
-        void SetUrl(Uri url) { view.HermesUrl.Text = url.AbsoluteUri; Invoke(view.TestHermes); }
+        bool Locked() => !view.Provider.IsEnabled && !view.GatewayUrl.IsEnabled && !view.TestGateway.IsEnabled &&
+            !view.GatewayAgents.IsEnabled && !view.GatewayLevels.IsEnabled && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled;
+        void SetUrl(Uri url) { view.GatewayUrl.Text = url.AbsoluteUri; Invoke(view.TestGateway); }
         void Logout() => signOut.RaiseEvent(new System.Windows.RoutedEventArgs(MenuItem.ClickEvent));
-        void Profile(string id) => view.HermesProfiles.SelectedItem = controller.PickerAgents.Single(a => a.Id == id);
+        void Profile(string id) => view.GatewayAgents.SelectedItem = controller.PickerAgents.Single(a => a.Id == id);
         void Select(string id) => view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == id);
         async Task Login(string? link)
         {
@@ -75,15 +75,15 @@ internal static partial class LauncherChecks
         view.Provider.SelectedIndex = 1;
         await SignedOut();
         check("Selecting Hermes tests the remembered address and distinguishes reachable signed-out Webapp",
-            view.HermesCard.IsVisible && view.HermesUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("reachable") &&
-            view.TestHermes.IsEnabled && !view.HermesProfiles.IsEnabled && !view.NewChat.IsEnabled && !signOut.IsEnabled);
-        view.HermesUrl.Text = "http://remote.invalid/";
-        Invoke(view.TestHermes);
+            view.GatewayCard.IsVisible && view.GatewayUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("reachable") &&
+            view.TestGateway.IsEnabled && !view.GatewayAgents.IsEnabled && !view.NewChat.IsEnabled && !signOut.IsEnabled);
+        view.GatewayUrl.Text = "http://remote.invalid/";
+        Invoke(view.TestGateway);
         await Until(() => view.Status.Text.Contains("require HTTPS"));
         check("An invalid URL has its own recovery with no login or old selection", !view.Primary.IsEnabled && !view.Conversation.IsEnabled);
         SetUrl(new Uri("http://127.0.0.1:1/"));
         await Until(() => controller.PickerFailed && view.Status.Text.Contains("Could not reach"));
-        check("An unreachable gateway keeps Test and URL editable", view.TestHermes.IsEnabled && view.HermesUrl.IsEnabled && !view.Primary.IsEnabled);
+        check("An unreachable gateway keeps Test and URL editable", view.TestGateway.IsEnabled && view.GatewayUrl.IsEnabled && !view.Primary.IsEnabled);
 
         var old = Hold(other, "profiles.list");
         SetUrl(other.Url);
@@ -101,8 +101,8 @@ internal static partial class LauncherChecks
         await Login(Link(gateway));
         await Ready();
         check("First accessible empty profile can stage creation with its reported default",
-            view.HermesProfiles.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
-            Equals(view.HermesLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled);
+            view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
+            Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled);
         Logout();
         await SignedOut();
         check("Sign Out before FOX IT! clears only the selected grant", !signOut.IsEnabled && gateway.Count("prompt.submit") == 0);
@@ -114,7 +114,7 @@ internal static partial class LauncherChecks
         gateway.Mode = "login-error";
         await Login(null);
         await SignedOut();
-        check("The Webapp's HTTP login error closes its window and offers retry", view.Status.Text.Contains("503") && view.HermesUrl.IsEnabled);
+        check("The Webapp's HTTP login error closes its window and offers retry", view.Status.Text.Contains("503") && view.GatewayUrl.IsEnabled);
         gateway.Mode = "normal";
         await Login(null);
         await Ready();
@@ -131,7 +131,7 @@ internal static partial class LauncherChecks
         check("Cancel before dispatch creates no Hermes session", gateway.Count("session.create") == 0 && gateway.Count("prompt.submit") == 0);
         if (view.NewChat.IsChecked != true) Toggle(view.NewChat);
         var creation = Hold(gateway, "session.create");
-        view.HermesLevels.SelectedItem = "low";
+        view.GatewayLevels.SelectedItem = "low";
         Invoke(view.Primary);
         await creation.entered;
         check("In-flight creation locks endpoint, profile, effort and chat and offers Cancel", Locked() && Equals(view.Primary.Content, "Cancel"));
@@ -153,17 +153,17 @@ internal static partial class LauncherChecks
         handshake.release();
         await Connected();
         check("Connected Hermes shows its endpoint, profile, chat, reasoning and shared orange Disconnect",
-            Locked() && signOut.IsEnabled && view.Status.Text == "Connected to Hermes" && view.HermesUrl.Text == gateway.Url.AbsoluteUri &&
-            view.HermesProfiles.SelectedItem is ProviderAgent { Id: "alpha" } && Equals(view.HermesLevels.SelectedItem, "low") &&
+            Locked() && signOut.IsEnabled && view.Status.Text == "Connected to Hermes" && view.GatewayUrl.Text == gateway.Url.AbsoluteUri &&
+            view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && Equals(view.GatewayLevels.SelectedItem, "low") &&
             view.Conversation.SelectedItem is ChatChoice c && c.Id == created && view.Primary.Background is LinearGradientBrush && LauncherFits(view, view));
         Capture(view, root, "connected");
         await Disconnect();
-        check("Disconnect retains login, selection and editing with green Ready to connect", view.TestHermes.IsEnabled && view.HermesProfiles.IsEnabled &&
+        check("Disconnect retains login, selection and editing with green Ready to connect", view.TestGateway.IsEnabled && view.GatewayAgents.IsEnabled &&
             view.Primary.IsEnabled && signOut.IsEnabled && view.Signal.Fill == Brushes.LightGreen && view.Status.Text == "Ready to connect");
-        view.HermesUrl.Focus();
-        check("Keyboard focus moves from the URL to Test", view.HermesUrl.IsKeyboardFocused &&
-            view.HermesUrl.MoveFocus(new System.Windows.Input.TraversalRequest(System.Windows.Input.FocusNavigationDirection.Next)) &&
-            view.TestHermes.IsKeyboardFocused);
+        view.GatewayUrl.Focus();
+        check("Keyboard focus moves from the URL to Test", view.GatewayUrl.IsKeyboardFocused &&
+            view.GatewayUrl.MoveFocus(new System.Windows.Input.TraversalRequest(System.Windows.Input.FocusNavigationDirection.Next)) &&
+            view.TestGateway.IsKeyboardFocused);
         Logout();
         await SignedOut();
         check("Sign Out after Disconnect clears the WebView login and retains the destination", store.Load().ConversationId == created && !view.NewChat.IsEnabled);
@@ -172,12 +172,12 @@ internal static partial class LauncherChecks
         Profile("beta");
         await Until(() => controller.PickerReady && controller.PickerScope.AgentId == "beta");
         Select("gui");
-        await Until(() => view.HermesLevels.IsEnabled && Equals(view.HermesLevels.SelectedItem, "medium"));
-        view.HermesLevels.SelectedItem = "high";
+        await Until(() => view.GatewayLevels.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "medium"));
+        view.GatewayLevels.SelectedItem = "high";
         Toggle(view.NewChat);
-        check("Staging a new chat shows its profile default independently of the selected chat", Equals(view.HermesLevels.SelectedItem, "Profile default (high)"));
+        check("Staging a new chat shows its profile default independently of the selected chat", Equals(view.GatewayLevels.SelectedItem, "Profile default (high)"));
         Toggle(view.NewChat);
-        check("Leaving new-chat mode restores the existing chat's staged effort", Equals(view.HermesLevels.SelectedItem, "high") && gateway.Count("config.set") == 0);
+        check("Leaving new-chat mode restores the existing chat's staged effort", Equals(view.GatewayLevels.SelectedItem, "high") && gateway.Count("config.set") == 0);
         Invoke(view.Primary);
         await Connected();
         check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
@@ -185,7 +185,7 @@ internal static partial class LauncherChecks
         Logout();
         await SignedOut();
         check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&
-            controller.State == ConnectionState.Disconnected && view.HermesUrl.IsEnabled && store.Load().ConversationId == "gui");
+            controller.State == ConnectionState.Disconnected && view.GatewayUrl.IsEnabled && store.Load().ConversationId == "gui");
         SetUrl(other.Url);
         await Ready();
         Select("gui");
@@ -194,22 +194,22 @@ internal static partial class LauncherChecks
         Invoke(view.Primary);
         await SignedOut();
         check("FOX IT! rechecks an expired grant before any handshake and returns to Sign in", !view.NewChat.IsEnabled &&
-            !view.HermesLevels.IsEnabled && !signOut.IsEnabled && other.Count("prompt.submit") == 0);
+            !view.GatewayLevels.IsEnabled && !signOut.IsEnabled && other.Count("prompt.submit") == 0);
         other.GrantExpired = false;
         other.Mode = "no-profiles";
-        Invoke(view.TestHermes);
+        Invoke(view.TestGateway);
         await Until(() => controller.PickerFailed && view.Status.Text.Contains("no accessible profiles"));
         check("An authorized Webapp without accessible profiles permits sign-out and address recovery",
-            signOut.IsEnabled && view.TestHermes.IsEnabled && !view.Primary.IsEnabled && !view.NewChat.IsEnabled);
+            signOut.IsEnabled && view.TestGateway.IsEnabled && !view.Primary.IsEnabled && !view.NewChat.IsEnabled);
         other.Mode = "no-effort";
-        Invoke(view.TestHermes);
+        Invoke(view.TestGateway);
         await Ready();
         Select("gui");
         await Until(() => view.Primary.IsEnabled);
-        check("Missing reasoning support leaves an existing chat usable", !view.HermesLevels.IsEnabled && Equals(view.HermesLevels.SelectedItem, "Unavailable"));
+        check("Missing reasoning support leaves an existing chat usable", !view.GatewayLevels.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "Unavailable"));
         Toggle(view.NewChat);
         check("New-chat mode disables the existing list and permits default creation with unavailable reasoning",
-            !view.Conversation.IsEnabled && view.Primary.IsEnabled && !view.HermesLevels.IsEnabled);
+            !view.Conversation.IsEnabled && view.Primary.IsEnabled && !view.GatewayLevels.IsEnabled);
         Invoke(view.Primary);
         await Connected();
         var newId = store.Load().ConversationId;
@@ -231,7 +231,7 @@ internal static partial class LauncherChecks
         check("An incomplete creation receipt retains its candidate ID for recovery and sends no handshake",
             view.NewChat.IsChecked == false && other.Count("session.create") == 3 && other.Count("prompt.submit") == 2);
         other.Mode = "incompatible";
-        Invoke(view.TestHermes);
+        Invoke(view.TestGateway);
         await Until(() => controller.PickerFailed && view.Status.Text.Contains("lacks"));
         window.Size = window.MinimumSize;
         view.UpdateLayout();

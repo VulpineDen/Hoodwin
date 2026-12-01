@@ -27,7 +27,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         this.controller = controller;
         InitializeComponent();
         InitializeCodexCard(chooseFolder, browseCli);
-        InitializeHermesCard();
+        InitializeGatewayCard();
         Fox.Source = Artwork("fox-header-main");
         Provider.ItemsSource = controller.Providers.Select(p => new ProviderRow(p, Artwork("provider-" + p.DefaultScope.ProviderId))).ToArray();
         Provider.SelectedIndex = 0;
@@ -44,6 +44,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 editingId = choice == ManualEntry;
                 if (!editingId) selectedId = choice.Id;
+                if (Current is OpenClawProvider) selectedClawSessionId = choice.BackingSessionId;
                 notice = null;
                 Render();
                 if (editingId) Manual.Focus();
@@ -83,7 +84,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         options.Click += (_, _) => preferences();
         signOut.Click += async (_, _) => await RunAsync(async () =>
         {
-            if (Current is not HermesProvider || hermesScope == null || !controller.CanSignOutHermes) return;
+            if (Current is not HermesProvider || gatewayScope == null || !controller.CanSignOutHermes) return;
             notice = null;
             try { await controller.SignOutHermesAsync(); }
             finally { await ResumeBrowsingAsync(); }
@@ -126,7 +127,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     ITransportProvider? Current => (Provider.SelectedItem as ProviderRow)?.Transport;
     string Input => editingId ? Manual.Text : selectedId ?? "";
     bool Authorized => Current?.DefaultScope.ProviderId == controller.PickerScope.ProviderId && controller.PickerReady &&
-        (Current is not HermesProvider || HermesAddressMatches);
+        (!IsGateway || GatewayAddressMatches);
     bool Creating => NewChat.IsChecked == true;
     bool EndingConnection => returningToPicker && !controller.ChatPickerOpen;
 
@@ -138,7 +139,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         editingId = false;
         selectedId = Current?.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId ? RememberedId : null;
         ClearCodexDraft();
-        ResetHermesAddress();
+        ResetGatewayAddress();
         Manual.Clear();
         listed = null;
         notice = null;
@@ -155,7 +156,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     async Task ResumeBrowsingAsync()
     {
         if (!controller.CanEditDestination || !controller.CanOpenChatPicker || Current == null) return;
-        var scope = Current is HermesProvider ? hermesScope : controller.Settings.PickerStartScope(Current.DefaultScope);
+        var scope = IsGateway ? gatewayScope : controller.Settings.PickerStartScope(Current.DefaultScope);
         if (scope != null) await controller.BrowseAsync(scope);
     }
 
@@ -179,9 +180,9 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         notice = null;
         if (!disconnect && !Authorized)
         {
-            if (Current is HermesProvider)
+            if (IsGateway)
             {
-                if (HermesAddressMatches && controller.PickerSignInRequired) await controller.SignInToPickerAsync();
+                if (GatewayAddressMatches && controller.PickerSignInRequired) await controller.SignInToPickerAsync();
                 return;
             }
             if (controller.PickerFailed || !controller.ChatPickerOpen) await ResumeBrowsingAsync();
@@ -203,13 +204,14 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             else
             {
                 var (created, completionNotice) = await controller.ConnectFromLauncherAsync(Creating, Input,
-                    Current is CodexProvider ? DisplayedCodexChoice : null, stagedFolder, SelectedHermesEffort);
+                    Current is CodexProvider ? DisplayedCodexChoice : null, stagedFolder, SelectedGatewayEffort);
                 if (created != null || controller.LauncherConnected ||
-                    Current is CodexProvider or HermesProvider && Creating && completionNotice != null)
+                    (Current is CodexProvider || IsGateway) && Creating && completionNotice != null)
                 {
                     NewChat.IsChecked = false;
                     editingId = false;
-                    selectedId = created ?? (Current is HermesProvider && retryScope != controller.Settings.Scope ? null : RememberedId);
+                    selectedId = created ?? (IsGateway && retryScope != controller.Settings.Scope ? null : RememberedId);
+                    if (Current is OpenClawProvider) selectedClawSessionId = controller.Settings.OpenClawSessionId;
                     listed = null;
                 }
                 notice = completionNotice;
@@ -239,20 +241,34 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 restored = true;
                 Provider.SelectedItem = Provider.Items.Cast<ProviderRow>().FirstOrDefault(p => p.Transport.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId);
                 selectedId = RememberedId;
-                ResetHermesAddress();
+                ResetGatewayAddress();
             }
             string name = Current?.DisplayName ?? "ChatGPT";
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;
             bool edit = controller.CanEditDestination && !EndingConnection;
             bool ready = Authorized && edit;
+            bool readOnly = Current is OpenClawProvider && controller.PickerClaw is { Authenticated: true, CanSend: false };
             // Cancel and Disconnect retire the transport and keep the provider session during picker refresh.
             bool retainedSignIn = returningToPicker && !controller.PickerSignInRequired && !controller.PickerFailed;
             bool signedIn = !controller.SigningIn && (Authorized || attempting || connected || retainedSignIn ||
-                Current is HermesProvider && HermesAddressMatches && controller.HermesPicker is { Authenticated: true } && controller.PickerFailed);
-            if (Current is HermesProvider && Authorized)
+                IsGateway && GatewayAddressMatches && controller.PickerFailed && !controller.PickerSignInRequired &&
+                (controller.HermesPicker is { Authenticated: true } || controller.PickerClaw is { Authenticated: true }));
+            if (IsGateway && Authorized)
             {
-                if (hermesScope?.AgentId != null && hermesScope != controller.PickerScope) selectedId = null;
-                hermesScope = controller.PickerScope;
+                if (controller.PickerClaw is { CanCreate: false }) NewChat.IsChecked = false;
+                if (gatewayScope?.AgentId != null && gatewayScope != controller.PickerScope)
+                {
+                    if (Current is OpenClawProvider && selectedId != null) notice = "The selected agent is unavailable. Choose a conversation again.";
+                    selectedId = selectedClawSessionId = null;
+                    NewChat.IsChecked = false;
+                }
+                gatewayScope = controller.PickerScope;
+                if (Current is OpenClawProvider && selectedId != null && !controller.PickerChats.Any(row =>
+                    row.Id == selectedId && row.BackingSessionId == selectedClawSessionId))
+                {
+                    selectedId = selectedClawSessionId = null;
+                    notice = OpenClawChannel.Replaced().Message;
+                }
             }
             Provider.IsEnabled = edit;
             Startup.IsEnabled = restored;
@@ -263,8 +279,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Conversation.ToolTip = (Conversation.SelectedItem as ChatChoice)?.DisplayTitle;
             Manual.Visibility = editingId && !Creating ? Visibility.Visible : Visibility.Collapsed;
             Manual.IsEnabled = Conversation.IsEnabled;
-            NewChat.IsEnabled = ready;
-            signOut.IsEnabled = Current is HermesProvider && (HermesAddressMatches || connected) && controller.CanSignOutHermes;
+            NewChat.IsEnabled = ready && (Current is not OpenClawProvider || controller.PickerClaw is { CanCreate: true });
+            signOut.IsEnabled = Current is HermesProvider && (GatewayAddressMatches || connected) && controller.CanSignOutHermes;
             Placeholder.Text = Conversation.SelectedItem != null ? "" : Creating ? "New chat" :
                 signedIn ? "Choose a conversation" : "Sign in to choose a conversation";
             CardTitle.Text = signedIn ? name + " account" : "Connect your " + name + " account";
@@ -274,17 +290,18 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
             RenderCodexCard(ready, signedIn, edit);
-            RenderHermesCard(ready, signedIn, edit);
+            RenderGatewayCard(ready, signedIn, edit);
             bool canCancel = attempting && !controller.CancellingConnection;
             bool canDisconnect = connected && !returningToPicker;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
-            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && CodexChoiceAvailable && (Creating || hermesReading == null && controller.ParsePickerInput(Input) != null) :
-                    Current is HermesProvider ? HermesAddressMatches && controller.PickerSignInRequired :
+            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && !readOnly && CodexChoiceAvailable &&
+                    (Creating ? NewChat.IsEnabled : hermesReading == null && controller.ParsePickerInput(Input) != null) :
+                    IsGateway ? GatewayAddressMatches && controller.PickerSignInRequired :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
             Status.Text = StatusMessage(name, ready);
-            bool readySignal = Current is HermesProvider ? notice == null : Current is CodexProvider ? notice == null && !CheckingProvisional && CodexChoiceAvailable :
+            bool readySignal = IsGateway ? notice == null : Current is CodexProvider ? notice == null && !CheckingProvisional && CodexChoiceAvailable :
                 lastFailure == null || notice == null;
-            Signal.Fill = connected || ready && readySignal ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
+            Signal.Fill = connected || ready && readySignal && !readOnly ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
             Stop.Visibility = !attempting && !EndingConnection && controller.CanStopWaiting ? Visibility.Visible : Visibility.Collapsed;
             Discard.Visibility = !attempting && !EndingConnection && controller.CanDiscardIdleImage ? Visibility.Visible : Visibility.Collapsed;
             Inspect.Visibility = !attempting && !EndingConnection && Current is ChatGptProvider && controller.Settings.Scope == ChatGptProvider.SignedInAccount &&
@@ -301,12 +318,17 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         if (controller.ConnectingFromLauncher || (EndingConnection && controller.State != ConnectionState.Disconnected))
             return controller.SettingsStatus;
         if (controller.LauncherConnected) return "Connected to " + name;
-        if (Current is HermesProvider && hermesScope == null) return notice ?? "Choose Test to check this Webapp address.";
+        if (Current is OpenClawProvider && gatewayScope == null) return notice ?? "Choose Test to check this Gateway address.";
+        if (Current is HermesProvider && gatewayScope == null) return notice ?? "Choose Test to check this Webapp address.";
         if (controller.PickerFailed) return controller.PickerMessage;
         if (controller.SigningIn) return "Complete sign-in in the opened window.";
         if (controller.PickerSignInRequired) return Current is CodexProvider ? "Sign in required. Use your local Codex account." :
+            Current is OpenClawProvider ? controller.PickerMessage :
             Current is HermesProvider ? "Hermes Webapp is reachable. Sign in required." : "Sign in required";
         if (!string.IsNullOrEmpty(notice)) return notice;
+        if (ready && Current is OpenClawProvider && controller.PickerClaw is { CanSend: false }) return OpenClawChannel.ReadOnlyMessage;
+        if (ready && Current is OpenClawProvider && !Creating && controller.PickerChats.Count == 0)
+            return NewChat.IsEnabled ? "No sessions for this agent. Choose + New chat to create one." : "This agent has no available sessions.";
         if (ready && CheckingProvisional)
             return $"Codex chat creation is unconfirmed. Press FOX IT! to check thread {selectedId}.";
         if (ready && !CodexChoiceAvailable)
@@ -319,10 +341,10 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         var rows = controller.PickerChats;
         var settings = controller.Settings;
         bool sameProvider = Current?.DefaultScope.ProviderId == settings.Scope.ProviderId;
-        if (Current is HermesProvider)
+        if (IsGateway)
         {
             if (controller.ConnectingFromLauncher && !controller.ChatPickerOpen) return;
-            sameProvider = hermesScope == settings.Scope && (controller.LauncherConnected || rows.Any(row => row.Id == settings.ConversationId));
+            sameProvider = gatewayScope == settings.Scope && (controller.LauncherConnected || rows.Any(row => row.Id == settings.ConversationId));
         }
         if (Current is CodexProvider && Authorized && controller.PickerScope != settings.Scope) sameProvider = false;
         if (Current is CodexProvider && controller.ConnectingFromLauncher && !controller.ChatPickerOpen) return;
@@ -338,7 +360,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Conversation.ItemsSource = choices;
         }
         if (savedId != null && controller.LauncherConnected) selectedId = savedId;
-        Conversation.SelectedItem = !signedIn || Current is CodexProvider or HermesProvider && Creating && !controller.LauncherConnected ? null : editingId ? ManualEntry :
+        Conversation.SelectedItem = !signedIn || (Current is CodexProvider || IsGateway) && Creating && !controller.LauncherConnected ? null : editingId ? ManualEntry :
             Conversation.Items.Cast<ChatChoice>().FirstOrDefault(c => c.Id == selectedId);
     }
 }

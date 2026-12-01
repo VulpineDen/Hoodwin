@@ -16,7 +16,7 @@ internal sealed class OpenClawFixture : IDisposable
     public readonly List<(string Method, JsonElement Args, int Bytes)> Calls = [];
     public readonly List<string> Faults = [];
     string? lastRunningSubmission;
-    public Task? BeforeHello;
+    public Func<string, Task>? BeforeReply;
     public string Mode = "";
     public const string MediaPath = "/workspace/media/inbound/region 1 & 2.png";
     public byte[] Image = [];
@@ -120,6 +120,7 @@ internal sealed class OpenClawFixture : IDisposable
             var p = frame.GetProperty("params");
             var method = frame.Field("method")!;
             Calls.Add((method, p.Clone(), (int)message.Length));
+            if (BeforeReply != null) await BeforeReply(method).WaitAsync(stopping.Token);
             var agent = p.Field("agentId") ?? "";
             var key = p.Field("key") ?? p.Field("sessionKey") ?? "";
             Task Result(object payload) => Write(new { type = "res", id, ok = true, payload });
@@ -131,7 +132,6 @@ internal sealed class OpenClawFixture : IDisposable
             switch (method)
             {
                 case "connect":
-                    if (BeforeHello != null) await BeforeHello.WaitAsync(stopping.Token);
                     var device = p.Member("device");
                     var pub = Decode(device.Field("publicKey")!);
                     var deviceId = Convert.ToHexStringLower(SHA256.HashData(pub));
@@ -142,15 +142,19 @@ internal sealed class OpenClawFixture : IDisposable
                     Signatures++;
                     if (auth.Field("deviceToken") == "fixture-grant") ReturningDevices++;
                     if (Mode == "needs-pair") { await Refuse("NOT_PAIRED"); break; }
+                    if (Mode == "denied") { await Refuse("UNAUTHORIZED"); break; }
                     string[] methods = ["agents.list","sessions.list","sessions.describe","sessions.messages.subscribe","sessions.create","models.list","artifacts.download","sessions.patch","chat.send","chat.abort"];
-                    await Result(new { type = "hello-ok", protocol = 4, features = new { methods = methods.Where(m => Mode != "no-create" || m != "sessions.create"),
+                    string[] scopes = Mode switch { "read-only" => ["operator.read"], "session-writer" => ["operator.read", "operator.sessions.write"], _ => ["operator.read", "operator.write"] };
+                    await Result(new { type = "hello-ok", protocol = 4, features = new { methods = methods.Where(m =>
+                        (Mode != "no-create" || m != "sessions.create") && (Mode != "no-edit" || m != "sessions.patch")),
                         events = new[] { "chat","session.message" }, capabilities = Mode == "no-custody" ? Array.Empty<string>() : ["chat-input-custody-v1"] },
-                        auth = new { role = "operator", scopes = new[] { "operator.read","operator.write" }, deviceToken = "fixture-grant" },
+                        auth = new { role = "operator", scopes, deviceToken = "fixture-grant" },
                         policy = new { maxPayload = FrameLimit, attachments = new { maxBytes = ImageLimit, maxImageBytes = ImageLimit } } });
                     break;
                 case "agents.list":
                     await Result(new { selectionRequired = true, agents = (Mode == "no-agents" ? Array.Empty<string>() : Mode == "one-agent" ? ["alpha"] : new[] { "alpha","beta","gamma","delta" }).Select(id => new { id, name = id, thinkingLevels = Levels("low", "high"), thinkingDefault = "low" }) }); break;
                 case "sessions.list":
+                    if (Mode == "limited-list" && agent == "beta") { await Refuse("FORBIDDEN"); break; }
                     await Result(new { sessions = Sessions.Keys.Where(k => k.Item1 == agent).Select(k => Row(k.Item2)), hasMore = false }); break;
                 case "sessions.describe":
                     if (Mode == "compete-before-abort")
@@ -171,10 +175,12 @@ internal sealed class OpenClawFixture : IDisposable
                     if (p.Field("expectedSessionId") != Sessions[(agent,key)]) { await Refuse("INVALID_REQUEST"); break; }
                     efforts[(agent,key)] = p.Field("thinkingLevel"); await Result(new { ok = true }); break;
                 case "sessions.create":
+                    if (Mode == "deny-create") { await Refuse("FORBIDDEN"); break; }
                     key = "agent:" + agent + ":" + Guid.NewGuid();
                     var created = Sessions[(agent,key)] = Guid.NewGuid().ToString();
                     efforts[(agent,key)] = p.Field("thinkingLevel");
                     if (Mode == "lost-create") { ws.Abort(); return; }
+                    if (Mode == "partial-create") { await Result(new { key }); break; }
                     await Result(new { ok = true, key, sessionId = created }); break;
                 case "chat.abort": await Result(new { ok = true, aborted = true, runIds = new[] { p.Field("runId") } }); break;
                 case "chat.send":

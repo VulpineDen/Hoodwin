@@ -223,20 +223,24 @@ internal static class OpenClawChecks
                 controller.Settings.OpenClawSessionId == second.OpenClawSessionId && controller.Settings.ConversationId == second.ConversationId && feed.History.Count == 0 && gateway.ReturningDevices > 0);
             await controller.DisconnectAsync();
             var releaseHello = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            gateway.BeforeHello = releaseHello.Task;
+            var releaseHandshake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            gateway.BeforeReply = method => method switch { "connect" => releaseHello.Task, "chat.send" => releaseHandshake.Task, _ => Task.CompletedTask };
             gateway.FrameLimit = 1850;
             var connecting = controller.ConnectAsync();
             await Until(() => controller.BackgroundHandshake);
+            Require("Attach waits for access to the selected physical session", !controller.CanAttach);
+            releaseHello.SetResult();
+            await Until(() => controller.CanAttach);
             var attaching = controller.AttachAsync(processes.Process);
             try
             {
                 await Until(() => controller.CanQueueMessage);
                 await controller.SendTextAsync("wait for Gateway");
                 await controller.SendTextAsync("second waiting message");
-                Require("Exactly one explicit text send can wait before the Gateway has advertised its limits",
+                Require("Exactly one explicit text send can wait after session access and before handshake completion",
                     controller.HasQueuedMessage && feed.Waiting?.Turn.Text == "wait for Gateway");
             }
-            finally { releaseHello.TrySetResult(); gateway.BeforeHello = null; }
+            finally { releaseHandshake.TrySetResult(); gateway.BeforeReply = null; }
             await Task.WhenAll(connecting, attaching);
             Require("The waiting message is delivered once after verification", !controller.HasQueuedMessage &&
                 feed.History.Last() is { Text: "wait for Gateway", GenerationComplete: true } &&
@@ -391,6 +395,7 @@ internal static class OpenClawChecks
                 kinds.SelectedItem = label;
                 Children(dialog).OfType<TextBox>().Single().Text = "fixture-secret";
                 Button(dialog, "Use credential").PerformClick();
+                await Until(() => !dialog.Visible);
                 return choices;
             }
             finally { if (dialog.Visible) dialog.Close(); }

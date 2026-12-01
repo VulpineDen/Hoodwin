@@ -20,6 +20,11 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     internal string? ExpectedSessionId { get; set; }
     internal bool CanCreate => canWrite && methods.Contains("sessions.create");
     internal bool CanEdit => canWrite && methods.Contains("sessions.patch");
+    internal bool Authenticated { get; private set; }
+    internal bool CanSend { get; private set; }
+    internal const string ReadOnlyMessage = "OpenClaw granted read-only access. Sending requires write permission on this Gateway.";
+    internal bool PairingPending { get; private set; }
+    internal bool CreationDispatched { get; private set; }
     internal int MaxImageBytes { get; private set; }
     internal OpenClawReasoning? CurrentReasoning { get; private set; }
     internal OpenClawReasoning? AgentReasoning => visibleAgents.FirstOrDefault(agent => agent.Id == Scope?.AgentId)?.OpenClawReasoning;
@@ -33,6 +38,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         var target = OpenClawAccess.Endpoint(scope.AccountOrEndpoint) ?? throw new IOException("Enter a valid Gateway WebSocket URL.");
         if (endpoint == target && rpc is { Closed: false } && !authRequired) return true;
         CloseSocket();
+        Authenticated = CanSend = PairingPending = canWrite = false;
         endpoint = target;
         var socket = rpc = new();
         try
@@ -40,16 +46,21 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
             var hello = await socket.ConnectAsync(target, access, token);
             if (hello.Field("type") != "hello-ok" || hello.Number("protocol") != OpenClawAccess.Protocol)
                 throw new IOException("This endpoint does not support OpenClaw Gateway protocol v4.");
-            var features = hello.Member("features");
-            methods = Strings(features.Member("methods"));
-            if (RequiredMethods.Except(methods).Any() || !Strings(features.Member("capabilities")).Contains("chat-input-custody-v1") ||
-                !new[] { "chat", "session.message" }.All(Strings(features.Member("events")).Contains))
-                throw new IOException("The Gateway lacks the required session, input custody or live reply capabilities.");
             var auth = hello.Member("auth");
             var scopes = Strings(auth.Member("scopes"));
+            Authenticated = auth.Field("role") == "operator";
             canWrite = scopes.Contains("operator.write") || scopes.Contains("operator.admin");
-            if (auth.Field("role") != "operator" || !(canWrite || scopes.Contains("operator.sessions.write")))
-                throw new IOException("The authorized OpenClaw operator cannot send messages. Check its granted scopes.");
+            CanSend = Authenticated && (canWrite || scopes.Contains("operator.sessions.write"));
+            if (!CanSend && !(Authenticated && scopes.Contains("operator.read")))
+                throw new IOException("The OpenClaw Gateway granted insufficient access to send messages. Check this device's operator permissions and choose Test.");
+            if (!CanSend && !picker) throw new IOException(ReadOnlyMessage);
+            var features = hello.Member("features");
+            methods = Strings(features.Member("methods"));
+            if (!methods.Contains("agents.list") || !methods.Contains("sessions.list"))
+                throw new IOException("The OpenClaw Gateway does not provide the agent and session lists.");
+            if (CanSend && (RequiredMethods.Except(methods).Any() || !Strings(features.Member("capabilities")).Contains("chat-input-custody-v1") ||
+                !new[] { "chat", "session.message" }.All(Strings(features.Member("events")).Contains)))
+                throw new IOException("The Gateway lacks the required session, input custody or live reply capabilities.");
             var policy = hello.Member("policy");
             if (policy.Number("maxPayload") is not (> 0 and <= int.MaxValue))
                 throw new IOException("OpenClaw did not provide a usable WebSocket frame limit.");
@@ -67,7 +78,9 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         {
             CloseSocket();
             authRequired = true;
-            AccessMessage = ex.Message + " Approve the GameFox device in OpenClaw and refresh, or enter a Gateway credential.";
+            PairingPending = ex.PairingPending;
+            AccessMessage = PairingPending ? "Pairing pending. Approve the GameFox device in OpenClaw, then retry." :
+                "OpenClaw Gateway access denied. Use Sign in to enter a Gateway token or password. " + ex.Message;
             return false;
         }
         catch { CloseSocket(); throw; }
@@ -77,7 +90,9 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     {
         Scope = scope;
         if (!await ConnectAsync(scope, token)) return [];
-        var list = await Rpc.CallAsync("agents.list", new { }, token);
+        JsonElement list;
+        try { list = await Rpc.CallAsync("agents.list", new { }, token); }
+        catch (OpenClawRefusal ex) { throw new IOException("Cannot read the OpenClaw agent list. Check the operator's permissions. " + ex.Message, ex); }
         return visibleAgents = Items(list.Member("agents")).Where(x => x.Field("id") is { Length: > 0 } && x.Field("status") != "degraded")
             .Select(x => new ProviderAgent(x.Field("id")!, x.Field("name") ?? x.Field("id")!) { OpenClawReasoning = OpenClawReasoning.Read(x) }).ToArray();
     }
@@ -124,7 +139,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     ChatChoice? Chat(JsonElement row)
     {
         if (row.Field("key") is not { Length: > 0 } key || row.Field("sessionId") is not { Length: > 0 } sid ||
-            row.Field("agentId") != Scope?.AgentId || row.Flag("archived") || row.Field("sendDisabledReason") is { Length: > 0 }) return null;
+            row.Field("agentId") != Scope?.AgentId || row.Flag("archived") || CanSend && row.Field("sendDisabledReason") is { Length: > 0 }) return null;
         var title = row.Field("displayName") ?? row.Field("label") ?? key;
         return new(key, title) { BackingSessionId = sid, OpenClawReasoning = OpenClawReasoning.Read(row) };
     }
@@ -135,8 +150,16 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         long offset = 0;
         while (true)
         {
-            var page = await Rpc.CallAsync("sessions.list", new { agentId = Scope!.AgentId, includeGlobal = true, excludeSystem = true,
-                includeDerivedTitles = false, includeLastMessage = false, limit = PageSize, offset }, token);
+            JsonElement page;
+            try
+            {
+                page = await Rpc.CallAsync("sessions.list", new { agentId = Scope!.AgentId, includeGlobal = true, excludeSystem = true,
+                    includeDerivedTitles = false, includeLastMessage = false, limit = PageSize, offset }, token);
+            }
+            catch (OpenClawRefusal ex)
+            {
+                throw new IOException("Cannot read sessions for this OpenClaw agent. Check permissions or choose another agent. " + ex.Message, ex);
+            }
             foreach (var item in Items(page.Member("sessions")))
                 if (Chat(item) is { } row) rows[row.Id] = row;
             if (!page.Flag("hasMore")) break;
@@ -173,10 +196,26 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
             if (AgentReasoning?.Allows(effort) != true)
                 throw new IOException("This agent does not support the selected reasoning level for new chats.");
         }
-        var reply = await Rpc.CallAsync("sessions.create", new { agentId = Scope!.AgentId, idempotencyKey = OpenClawRpc.NewId(),
-            thinkingLevel = effort, displayName = "GameFox Chat" }, token);
-        if (reply.Field("key") is not { Length: > 0 } key || reply.Field("sessionId") is not { Length: > 0 } sid)
-            throw new IOException("The Gateway did not confirm the new session.");
+        JsonElement reply;
+        try
+        {
+            reply = await Rpc.CallAsync("sessions.create", new { agentId = Scope!.AgentId, idempotencyKey = OpenClawRpc.NewId(),
+                thinkingLevel = effort, displayName = "GameFox Chat" }, token, () => CreationDispatched = true);
+        }
+        catch (OpenClawRefusal ex)
+        {
+            throw new DestinationUnavailableException("The Gateway declined session creation. " + ex.Message);
+        }
+        catch (Exception ex) when (CreationDispatched && ex is IOException or OperationCanceledException or System.Net.WebSockets.WebSocketException)
+        {
+            throw new DestinationUnavailableException("OpenClaw creation was not confirmed. Check the session list before trying again. " + ex.Message);
+        }
+        finally { CreationDispatched = false; }
+        var key = reply.Field("key");
+        var sid = reply.Field("sessionId");
+        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(sid))
+            throw new DestinationUnavailableException("OpenClaw creation was not confirmed. Check the session list." +
+                (key == null ? "" : " Reported key: " + key) + (sid == null ? "" : " Reported session ID: " + sid));
         ExpectedSessionId = sid;
         return new(key) { BackingSessionId = sid };
     }
@@ -192,8 +231,23 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     internal bool SessionChanged => invalidated;
     void Ended() { if (!Exchanging) Failed?.Invoke(); }
     public Task<DestinationView> ReadAsync(CancellationToken token) => Task.FromResult(invalidated ? new DestinationView("unavailable", [], null, false, null) : view);
-    public bool ShowSignIn() => endpoint != null && access.Prompt(endpoint);
-    public void HideSignIn() { }
+    public bool ShowSignIn()
+    {
+        if (endpoint == null || Scope is not { } scope) return false;
+        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token));
+        form.ShowDialog();
+        return form.Result();
+    }
+    OpenClawSignInForm? login;
+    internal async Task<bool> SignInAsync()
+    {
+        if (endpoint == null || Scope is not { } scope || login != null) return false;
+        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token));
+        login = form;
+        try { return await form.RunAsync(); }
+        finally { login = null; }
+    }
+    public void HideSignIn() => login?.Close();
     void CloseSocket()
     {
         if (rpc == null) return;
@@ -204,8 +258,9 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     public Task ReleaseAsync(CancellationToken token) { Dispose(); return Task.CompletedTask; }
     public void Dispose()
     {
+        HideSignIn();
         CloseSocket();
-        Scope = null; ExpectedSessionId = null; authRequired = invalidated = false; visibleAgents = []; CurrentReasoning = null;
+        Scope = null; ExpectedSessionId = null; Authenticated = authRequired = invalidated = false; visibleAgents = []; CurrentReasoning = null;
         view = new("loading", [], null, true, null);
     }
 }

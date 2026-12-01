@@ -7,6 +7,7 @@ using Org.BouncyCastle.Math.EC.Rfc8032;
 internal sealed class OpenClawAccess(string directory)
 {
     internal const int Protocol = 4;
+    internal const string AddressGuidance = "Enter a Gateway WebSocket URL. Remote connections require wss://.";
     const string ClientId = "gateway-client", Mode = "ui", Platform = "win32", Role = "operator";
     static readonly string[] Scopes = ["operator.read", "operator.write"];
 
@@ -81,24 +82,5 @@ internal sealed class OpenClawAccess(string directory)
                 device = new { id, publicKey = Base64Url(publicKey), signature = Base64Url(signature), signedAt, nonce } };
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
-    }
-
-    internal bool Prompt(Uri endpoint)
-    {
-        const int FieldWidth = 400;
-        using var dialog = new GameFoxForm { Text = "Authorize GameFox · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent,
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimizeBox = false, MaximizeBox = false };
-        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = SettingsLayout.PagePadding };
-        var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "OpenClaw credential type" };
-        kind.Items.AddRange(["Gateway token", "Gateway password"]); kind.SelectedIndex = 0;
-        var value = new TextBox { UseSystemPasswordChar = true, Width = FieldWidth, AccessibleName = "Gateway credential" };
-        var ok = new Button { Text = "Use credential", AutoSize = true, Enabled = false, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
-        value.TextChanged += (_, _) => ok.Enabled = !string.IsNullOrWhiteSpace(value.Text);
-        panel.Controls.AddRange([new Label { AutoSize = true, Text = endpoint.AbsoluteUri }, kind, value, ok, cancel]);
-        dialog.Controls.Add(panel); dialog.AcceptButton = ok; dialog.CancelButton = cancel;
-        if (dialog.ShowDialog() != DialogResult.OK) return false;
-        SaveCredential(endpoint, kind.SelectedIndex == 0 ? "token" : "password", value.Text);
-        return true;
     }
 }

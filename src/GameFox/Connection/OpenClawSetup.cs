@@ -2,7 +2,7 @@ internal sealed partial class SetupController
 {
     internal OpenClawChannel? PickerClaw => _pickerChannel as OpenClawChannel;
     internal OpenClawChannel? ActiveClaw => provider is OpenClawProvider claw ? claw.Channel : null;
-    internal bool CanSetClawEffort => ActiveClaw is { CanEdit: true, CurrentReasoning.Levels.Length: > 0, SessionKey: not null } && HandshakeReady && !Busy && !HasPendingComposerWork;
+    internal bool CanSetClawEffort => !_launcherOwnsSelection && ActiveClaw is { CanEdit: true, CurrentReasoning.Levels.Length: > 0, SessionKey: not null } && HandshakeReady && !Busy && !HasPendingComposerWork;
     internal int DraftImageBudget
     {
         get
@@ -18,7 +18,7 @@ internal sealed partial class SetupController
         if (_pickerProvider is not OpenClawProvider) return Task.CompletedTask;
         if (OpenClawAccess.Endpoint(address) is not { } uri)
         {
-            PickerMessage = "Enter a Gateway WebSocket URL. Remote connections require wss://.";
+            PickerMessage = OpenClawAccess.AddressGuidance;
             Changed?.Invoke();
             return Task.CompletedTask;
         }

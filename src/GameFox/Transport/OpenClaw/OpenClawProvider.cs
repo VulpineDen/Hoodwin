@@ -20,13 +20,8 @@ internal sealed class OpenClawProvider(OpenClawAccess access) : ITransportProvid
         if (!explicitCreation) throw new DestinationUnavailableException("OpenClaw creation is unconfirmed. Refresh the list before selecting or creating a chat.");
         return Task.FromResult(selection.ReasoningEffort);
     }
-    public async Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
-        TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress)
-    {
-        try { return await Channel.CreateAsync(preparation, token); }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.WebSockets.WebSocketException)
-        { throw new DestinationUnavailableException("OpenClaw creation was not confirmed. Refresh the session list. " + ex.Message); }
-    }
+    public Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
+        TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress) => Channel.CreateAsync(preparation, token);
     OpenClawTurn? active;
     public bool CancelOrdinary() => active?.CancelUser() == true;
     public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) => Task.CompletedTask;
