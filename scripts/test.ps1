@@ -52,27 +52,31 @@ $report = [ordered]@{
 }
 function Write-RunFile([string]$Name, [string]$Content, [switch]$Final) {
     $path = Join-Path $runDir $Name
+    $retryLimit = if ($Final) { 4 } else { 2 }
+    $retryDelayMs = if ($Final) { 50 } else { 20 }
+    $previous = $writeErrors[$Name]
     for ($attempt = 0; ; $attempt++) {
         try {
             [GameFoxReportOutput]::WriteFile($path, $Content)
-            $writeErrors.Remove($Name)
-            return
         }
         catch {
             $cause = $_.Exception.GetBaseException()
             $code = if ($cause -is [ComponentModel.Win32Exception]) { $cause.NativeErrorCode }
                     else { $cause.HResult -band 0xffff }
-            if ($Final -and $attempt -lt 4 -and $code -in 5,32,33) {
-                Start-Sleep -Milliseconds (50 * ($attempt + 1))
+            $contention = $code -in 5,32,33
+            if ($attempt -lt $retryLimit -and $contention) {
+                Start-Sleep -Milliseconds ($retryDelayMs * ($attempt + 1))
                 continue
             }
             $message = "$path (Windows error ${code}): $($cause.Message)"
-            if (!$Final -and $writeErrors[$Name] -ne $message) {
+            if (!$Final -and $previous -ne $message) {
                 Write-Warning "Could not save checkpoint: $message" -WarningAction Continue
             }
             $writeErrors[$Name] = $message
             return
         }
+        $writeErrors.Remove($Name)
+        return
     }
 }
 function Write-TerminalLine([string]$Text, [ConsoleColor]$Color, [uri]$Link) {
@@ -86,15 +90,23 @@ function Write-TerminalLine([string]$Text, [ConsoleColor]$Color, [uri]$Link) {
         [Console]::ForegroundColor = $previous
     }
 }
+function Write-GroupResult($Row, [switch]$ForTerminal) {
+    $ok = @($Row.results | Where-Object { $_.pass -eq $true }).Count
+    $line = "$($Row.name) | $($Row.status) | $ok/$($Row.results.Count) checks passed | $($Row.durationMs) ms"
+    if (!$ForTerminal) { $line; return }
+    $color = switch ($Row.status) {
+        'passed' { 'Green' }
+        'failed' { 'Red' }
+        default  { 'Yellow' }
+    }
+    Write-TerminalLine $line $color
+}
 function Get-ReportSummary([switch]$ForTerminal) {
     "GameFox tests $($report.runner.version) | $($report.status) | $($report.durationMs) ms"
     "GameFox $($report.gameFox.revision) | dirty=$($report.gameFox.dirty) | $GameFoxRoot"
     "Build $($report.build.status) | $($report.build.durationMs) ms"
     foreach ($row in $rows) {
-        $ok = @($row.results | Where-Object { $_.pass -eq $true }).Count
-        $line = "$($row.name) | $($row.status) | $ok/$($row.results.Count) checks passed | $($row.durationMs) ms"
-        if ($ForTerminal -and $row.status -eq 'passed') { Write-TerminalLine $line Green }
-        else { $line }
+        Write-GroupResult $row -ForTerminal:$ForTerminal
         if ($row.reason) { "  $(($row.reason -split '\r?\n', 2)[0])" }
         foreach ($check in @($row.results | Where-Object { !$_.pass } | Select-Object -First 3)) {
             "  Failed check: $($check.name)"
@@ -232,12 +244,15 @@ try {
         $groupNumber++
         if ($row.requiresDesktop -and !$report.environment.inputDesktop) {
             $row.status = 'skipped'; $row.reason = 'An interactive Windows input desktop is unavailable'
+            Write-GroupResult $row -ForTerminal:$terminal
             Save-Report
             continue
         }
         $folder = Join-Path $runDir $row.name
         [IO.Directory]::CreateDirectory($folder) | Out-Null
-        Write-Output "Running $groupNumber/$($rows.Count): $($row.name)"
+        $progress = "Running $groupNumber/$($rows.Count): $($row.name)"
+        if ($terminal) { Write-TerminalLine $progress Blue }
+        else { Write-Output $progress }
         $row.reason = 'Started without a terminal report'
         try {
             $workerArgs = @($row.name, $folder)
@@ -248,6 +263,7 @@ try {
             $row.reason = $_.Exception.Message
             Read-PartialChecks $row $folder
         }
+        Write-GroupResult $row -ForTerminal:$terminal
         Save-Report
     }
     $report.status = 'passed'

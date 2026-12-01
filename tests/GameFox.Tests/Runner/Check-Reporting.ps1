@@ -27,7 +27,7 @@ function Read-Line {
     $console.Add($read.Result)
     $read.Result
 }
-function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck) {
+function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck, [switch]$ShareDelete) {
     $group = if ($Phase -eq 'worker' -and !$FailCheck) { 'connection-failures' } else { 'runtime-assets' }
     $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe',
         "-NoProfile -ExecutionPolicy Bypass -File `"$runner`" -Group $group -NoRestore -WarningAction Stop")
@@ -59,7 +59,8 @@ function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck)
             }
         }
         Wait-Until { [IO.File]::Exists($path) }
-        $handle = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+        $sharing = if ($ShareDelete) { [IO.FileShare]'ReadWrite, Delete' } else { [IO.FileShare]::Read }
+        $handle = [IO.File]::Open($path, 'Open', 'Read', $sharing)
         $before = (Get-FileHash -LiteralPath $path).Hash
         if ($FailCheck) {
             # The real runtime-assets worker rejects loose JS in its own run bundle.
@@ -88,7 +89,10 @@ function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck)
         [IO.File]::WriteAllText((Join-Path $evidence "$Name.stderr.txt"), $errors.Result)
         $code = $process.ExitCode
         if ($Persist) {
-            Assert-True ($before -eq (Get-FileHash -LiteralPath $path).Hash) "Previous $File was modified"
+            Assert-True ($before -eq (Get-FileHash -InputStream $handle).Hash) "Open snapshot of $File was modified"
+            if (!$ShareDelete) {
+                Assert-True ($before -eq (Get-FileHash -LiteralPath $path).Hash) "Previous $File was replaced"
+            }
             $handle.Dispose()
             $handle = $null
         }
@@ -100,7 +104,7 @@ function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck)
         Assert-True ($checks -gt 0 -and $journal.Count -eq $checks -and $groupReport.status -eq $status) 'Wrong worker outcome'
         $expectedFailures = [int]$FailCheck.IsPresent
         Assert-True ($checks - $passed -eq $expectedFailures) 'Wrong failed check count'
-        $requiredFailure = $Persist -and $File -ne 'report.html'
+        $requiredFailure = $Persist -and !$ShareDelete -and $File -ne 'report.html'
         $expectedExit = if ($FailCheck) { 1 } elseif ($requiredFailure) { 3 } else { 0 }
         Assert-True ($code -eq $expectedExit) "Unexpected exit $code in $Name"
         $finalJson = !($requiredFailure -and $File -eq 'report.json')
@@ -119,7 +123,11 @@ function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck)
         $heading = [Array]::IndexOf($lines, 'Final summary')
         $progress = [Array]::IndexOf($lines, "Running 1/1: $group")
         Assert-True ($progress -ge 0 -and $heading -gt $progress -and @($lines -eq 'Final summary').Count -eq 1 -and
+            @($lines[$progress..($heading-1)] -like "$row*").Count -eq 1 -and
             ($lines[$heading..($lines.Count-1)] -like "$row*").Count -eq 1) 'Wrong console summary or order'
+        if ($ShareDelete) {
+            Assert-True (!$output.Contains('Could not save') -and !$output.Contains('WARNING:')) 'A compatible reader blocked publication'
+        }
         Assert-True (!$output.Contains([char]27) -and !$plain.Contains([char]27)) 'Escape code in redirected or saved output'
         if ($FailCheck) {
             $failedCheck = ($journal | Where-Object pass -eq $false).name
@@ -148,6 +156,7 @@ function Invoke-Case($Name, $File, $Phase, [switch]$Persist, [switch]$FailCheck)
 }
 
 $cases = @(
+    Invoke-Case 'reader-allows-replacement' 'summary.txt' 'build' -Persist -ShareDelete
     Invoke-Case 'temporary-build' 'report.json' 'build'
     Invoke-Case 'temporary-worker' 'summary.txt' 'worker'
     Invoke-Case 'temporary-worker-failed-check' 'summary.txt' 'worker' -FailCheck
