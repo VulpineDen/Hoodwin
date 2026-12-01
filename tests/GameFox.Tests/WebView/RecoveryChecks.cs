@@ -185,22 +185,28 @@ internal static class RecoveryChecks
         await Until(() => user.Pending?.MessageId != null && user.History.Last().Response.Length > 0);
         var request = user.Pending!;
         await Crash();
-        try { await receive; } catch (Exception) when (host.NeedsRecovery) { }
+        try { await receive; } catch (OrdinaryTurnException ex) when (ex.Failure == OrdinaryTurnFailure.ReplyInterrupted) { }
         hold = false;
         await controller.MonitorAsync();
-        check("native interrupted receipt remains local and incomplete while waiting for reconnect", controller.State == ConnectionState.Error &&
-            user.Pending?.Id == request.Id && !user.History.Single().Complete && sends == 1 && generations == 2);
+        var interrupted = user.History.Single();
+        check("browser crash retains the received text and marks the reply interrupted", controller.State == ConnectionState.Error &&
+            user.Pending == null && interrupted.Id == request.Id && interrupted.Complete && interrupted.Failure == OrdinaryTurnFailure.ReplyInterrupted &&
+            interrupted.Response == "Recovered\nanswer" && sends == 1 && generations == 2);
         await controller.ReconnectAsync();
-        check("native reconnect retires the old receipt and replaces browser without a send", controller.CanContinue &&
-            user.Pending == null && controller.LastRecoveryRecord != null && sends == 1 && generations == 3 && failures == 2 && host.Controls.Count == 1);
+        check("native reconnect replaces the browser without resending the interrupted message", controller.CanContinue &&
+            user.Pending == null && sends == 1 && generations == 3 && failures == 2 && host.Controls.Count == 1);
         bool oldRefused = false;
         await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const p of ['innerText','textContent'])Object.defineProperty(e,p,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
         try { await host.SendUserAsync(request, _ => { }, _ => { }, CancellationToken.None); }
-        catch (IOException ex) { oldRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         check("the old native receipt cannot reopen its answer", oldRefused && sends == 1 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
+        var turnsBeforeSend = user.History.Count;
         await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
-        check("subsequent explicitly sent repeated text is a fresh operation without old text reads", user.History.Count == 1 && user.History.Single().Complete && sends == 2 &&
+        var repeated = user.History.Last();
+        check("subsequent explicitly sent repeated text is a fresh operation without old text reads",
+            user.History.Count == turnsBeforeSend + 1 && repeated.Id != request.Id &&
+            repeated.Complete && repeated.Failure == null && sends == 2 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
 
         var rejectInitialization = true;
