@@ -75,6 +75,8 @@ internal static class LauncherChecks
         check("launcher: successful sign-in with empty sidebar enables remembered chat, URL and new chat", !login.SignInVisible &&
             view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Saved } && view.NewChat.IsEnabled && view.Primary.IsEnabled);
         Capture(view, root, "ready");
+        var actionFill = view.Primary.Background;
+        var actionBorder = view.Primary.BorderBrush;
         check("launcher: Sign in and FOX IT! occupy the same position", Math.Abs(view.Primary.TranslatePoint(new System.Windows.Point(), view).Y - primaryTop) < 1);
         view.Conversation.SelectedIndex = view.Conversation.Items.Count - 1;
         view.Manual.Text = "not a chat";
@@ -132,10 +134,46 @@ internal static class LauncherChecks
         Invoke(view.Primary);
         await Until(() => view.Primary.Content.Equals("Disconnect"));
         Capture(view, root, "connected");
+        check("launcher: Disconnect uses the FOX IT! orange gradient, border and white text",
+            view.Primary.Background == actionFill && view.Primary.BorderBrush == actionBorder &&
+            actionFill is LinearGradientBrush gradient && gradient.GradientStops.Select(stop => stop.Color)
+                .SequenceEqual([System.Windows.Media.Color.FromRgb(255, 151, 34), System.Windows.Media.Color.FromRgb(250, 113, 19)]) &&
+            view.Primary.Foreground is SolidColorBrush foreground && foreground.Color == Colors.White);
         check("launcher: reconnect reuses chat, names provider and locks destination until Disconnect", view.Status.Text == "Connected to ChatGPT" &&
             !view.Provider.IsEnabled && !view.Manual.IsEnabled && !view.NewChat.IsEnabled && connection.Requests.Count(r => r.Kind == "introduction") == 1);
-        Invoke(view.Primary);
-        await Until(() => controller.PickerReady && view.Provider.IsEnabled);
+        login.Delay = new();
+        login.Reading = false;
+        var labels = new List<string>();
+        bool switchedDuringCleanup = false;
+        void ObserveDisconnect()
+        {
+            if (controller.State == ConnectionState.Checking && controller.Message == "Disconnecting…")
+                switchedDuringCleanup = view.Primary.Content.Equals("FOX IT!") && !view.Primary.IsEnabled && !view.Provider.IsEnabled;
+        }
+        var content = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+            System.Windows.Controls.ContentControl.ContentProperty, view.Primary.GetType());
+        void RecordLabel(object? sender, EventArgs args) => labels.Add((string)view.Primary.Content);
+        content.AddValueChanged(view.Primary, RecordLabel);
+        controller.Changed += ObserveDisconnect;
+        try
+        {
+            Invoke(view.Primary);
+            await Until(() => login.Reading);
+            check("launcher: pressing Disconnect switches to FOX IT! before transport cleanup finishes", switchedDuringCleanup);
+            check("launcher: disconnect immediately offers FOX IT! while the authorized picker reloads",
+                labels.SequenceEqual(["FOX IT!"]) && !view.Primary.IsEnabled && view.CardState.Text == "Signed in" &&
+                view.Conversation.SelectedItem is ChatChoice { Id: Created } && !view.Conversation.IsEnabled && view.Provider.IsEnabled);
+            login.Delay.SetResult();
+            await Until(() => controller.PickerReady && view.Primary.IsEnabled);
+            check("launcher: disconnect goes directly to enabled FOX IT! without asking for sign-in",
+                labels.SequenceEqual(["FOX IT!"]) && view.Conversation.IsEnabled && controller.State == ConnectionState.Disconnected);
+        }
+        finally
+        {
+            controller.Changed -= ObserveDisconnect;
+            content.RemoveValueChanged(view.Primary, RecordLabel);
+            login.Delay = null;
+        }
         Toggle(view.NewChat);
         connection.RefuseCreation = "The fixture rejected the introduction.";
         Invoke(view.Primary);
@@ -200,6 +238,13 @@ internal static class LauncherChecks
         check("launcher: a long chat at 150% layout scale retains a reachable primary action", view.Primary.ActualWidth > 100 &&
             view.Primary.IsEnabled && view.Primary.TranslatePoint(new System.Windows.Point(view.Primary.ActualWidth, 0), scaledRoot).X <= scaledRoot.ActualWidth &&
             view.Conversation.SelectedItem is ChatChoice { Id: Saved });
+        Invoke(view.Primary);
+        await Until(() => view.Primary.Content.Equals("Disconnect"));
+        login.State = "signIn";
+        Invoke(view.Primary);
+        await Until(() => controller.PickerSignInRequired && view.Primary.IsEnabled);
+        check("launcher: an expired provider session discovered after disconnect offers Sign in",
+            view.Primary.Content.Equals("Sign in") && view.Status.Text == "Sign in required" && !view.Conversation.IsEnabled);
         await controller.PrepareExitAsync();
     }
 

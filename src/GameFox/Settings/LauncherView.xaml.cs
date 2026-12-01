@@ -1,5 +1,4 @@
 using System.Windows;
-using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using MenuItem = System.Windows.Controls.MenuItem;
 using WpfBrush = System.Windows.Media.Brush;
@@ -15,11 +14,9 @@ internal sealed record ProviderRow(ITransportProvider Transport, BitmapImage Ico
 public partial class LauncherView : System.Windows.Controls.UserControl
 {
     static readonly ChatChoice ManualEntry = new("", "Enter conversation URL or ID…");
-    static readonly WpfBrush ActionFill = new LinearGradientBrush(System.Windows.Media.Color.FromRgb(255, 151, 34),
-        System.Windows.Media.Color.FromRgb(250, 113, 19), new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
     readonly SetupController controller;
     readonly MenuItem signOut = new() { Header = "Sign Out" };
-    bool rendering, restored, editingId, disconnecting;
+    bool rendering, restored, editingId, returningFromDisconnect;
     string? selectedId, notice, lastFailure;
     IReadOnlyList<ChatChoice>? listed;
     string? listedSavedId, listedSavedTitle;
@@ -119,10 +116,12 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     string Input => editingId ? Manual.Text : selectedId ?? "";
     bool Authorized => Current?.DefaultScope.ProviderId == controller.PickerScope.ProviderId && controller.PickerReady;
     bool Creating => NewChat.IsChecked == true;
+    bool Disconnecting => returningFromDisconnect && !controller.ChatPickerOpen;
 
     void ResetChoice()
     {
         rendering = true;
+        returningFromDisconnect = false;
         NewChat.IsChecked = false;
         editingId = false;
         selectedId = Current?.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId ? controller.Settings.ConversationId : null;
@@ -157,10 +156,14 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         if (controller.ConnectingFromLauncher) { controller.CancelConnectionAttempt(); return; }
         if (controller.LauncherConnected)
         {
-            disconnecting = true;
-            try { await controller.DisconnectAsync(); notice = controller.Message; }
-            finally { disconnecting = false; }
-            await ResumeBrowsingAsync();
+            returningFromDisconnect = true;
+            try
+            {
+                await controller.DisconnectAsync();
+                notice = controller.Message;
+                await ResumeBrowsingAsync();
+            }
+            finally { returningFromDisconnect = false; }
             return;
         }
         if (!controller.CanEditDestination) return;
@@ -205,15 +208,16 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             }
             string name = Current?.DisplayName ?? "ChatGPT";
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;
-            bool locked = attempting || connected || disconnecting;
-            bool edit = controller.CanEditDestination && !disconnecting;
+            bool edit = controller.CanEditDestination && !Disconnecting;
             bool ready = Authorized && edit;
-            bool signedIn = Authorized || locked;
+            // Disconnect closes the chat transport. The provider session survives while the picker reloads.
+            bool retainedSignIn = returningFromDisconnect && !controller.PickerSignInRequired && !controller.PickerFailed;
+            bool signedIn = Authorized || attempting || connected || retainedSignIn;
             Provider.IsEnabled = edit;
             Startup.IsEnabled = restored;
             Startup.IsChecked = controller.Settings.ConnectOnStartup;
             bool manualAllowed = Current is ChatGptProvider;
-            UpdateRows(manualAllowed, locked);
+            UpdateRows(manualAllowed, signedIn);
             Conversation.IsEnabled = ready && !Creating;
             Manual.Visibility = editingId && !Creating ? Visibility.Visible : Visibility.Collapsed;
             Manual.IsEnabled = Conversation.IsEnabled;
@@ -227,17 +231,15 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             CardState.Text = connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
                 controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
-            Primary.Content = attempting ? "Cancel" : connected || disconnecting ? "Disconnect" : ready ? "FOX IT!" : "Sign in";
-            Primary.Background = connected || disconnecting ? (WpfBrush)FindResource("Surface") : ActionFill;
-            Primary.BorderBrush = (WpfBrush)FindResource(connected || disconnecting ? "Edge" : "Orange");
-            Primary.IsEnabled = attempting ? !controller.CancellingConnection : connected ? !disconnecting :
-                edit && (ready ? Creating || controller.ParsePickerInput(Input) != null :
+            Primary.Content = attempting ? "Cancel" : connected && !returningFromDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
+            Primary.IsEnabled = attempting ? !controller.CancellingConnection : connected ? !returningFromDisconnect :
+                edit && (signedIn ? ready && (Creating || controller.ParsePickerInput(Input) != null) :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
             Status.Text = StatusMessage(name, ready);
             Signal.Fill = connected || ready && (lastFailure == null || notice == null) ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
-            Stop.Visibility = !attempting && !disconnecting && controller.CanStopWaiting ? Visibility.Visible : Visibility.Collapsed;
-            Discard.Visibility = !attempting && !disconnecting && controller.CanDiscardIdleImage ? Visibility.Visible : Visibility.Collapsed;
-            Inspect.Visibility = !attempting && !disconnecting && Current is ChatGptProvider && controller.Settings.Scope == ChatGptProvider.SignedInAccount &&
+            Stop.Visibility = !attempting && !Disconnecting && controller.CanStopWaiting ? Visibility.Visible : Visibility.Collapsed;
+            Discard.Visibility = !attempting && !Disconnecting && controller.CanDiscardIdleImage ? Visibility.Visible : Visibility.Collapsed;
+            Inspect.Visibility = !attempting && !Disconnecting && Current is ChatGptProvider && controller.Settings.Scope == ChatGptProvider.SignedInAccount &&
                 controller.CanOpenRecoveryBrowser ? Visibility.Visible : Visibility.Collapsed;
             Recovery.Visibility = Stop.Visibility == Visibility.Visible || Discard.Visibility == Visibility.Visible || Inspect.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -248,7 +250,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     string StatusMessage(string name, bool ready)
     {
         if (controller.CancellingConnection) return "Cancelling connection…";
-        if (controller.ConnectingFromLauncher || disconnecting) return controller.SettingsStatus;
+        if (controller.ConnectingFromLauncher || Disconnecting) return controller.SettingsStatus;
         if (controller.LauncherConnected) return "Connected to " + name;
         if (controller.PickerFailed) return controller.PickerMessage;
         if (controller.SigningIn) return "Complete sign-in in the opened window.";
@@ -257,7 +259,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         return ready ? "Ready to connect" : "Checking authorization…";
     }
 
-    void UpdateRows(bool manualAllowed, bool locked)
+    void UpdateRows(bool manualAllowed, bool signedIn)
     {
         var rows = controller.PickerChats;
         var settings = controller.Settings;
@@ -272,8 +274,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             if (manualAllowed) choices.Add(ManualEntry);
             Conversation.ItemsSource = choices;
         }
-        if (locked && savedId != null && controller.LauncherConnected) selectedId = savedId;
-        Conversation.SelectedItem = !Authorized && !locked ? null : editingId ? ManualEntry :
+        if (savedId != null && controller.LauncherConnected) selectedId = savedId;
+        Conversation.SelectedItem = !signedIn ? null : editingId ? ManualEntry :
             Conversation.Items.Cast<ChatChoice>().FirstOrDefault(c => c.Id == selectedId);
     }
 }
