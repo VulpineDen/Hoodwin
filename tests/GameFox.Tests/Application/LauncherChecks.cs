@@ -104,20 +104,39 @@ internal static class LauncherChecks
         await Until(() => controller.BackgroundHandshake);
         check("launcher: while verifying access the Cancel action locks destination controls and Attach", view.Primary.Content.Equals("Cancel") &&
             !view.Provider.IsEnabled && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled && view.Startup.IsEnabled && !controller.CanAttach);
+        var labels = new List<string>();
+        var content = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+            System.Windows.Controls.ContentControl.ContentProperty, view.Primary.GetType());
+        void RecordLabel(object? sender, EventArgs args) => labels.Add((string)view.Primary.Content);
+        content.AddValueChanged(view.Primary, RecordLabel);
+        bool ReadyAfterCancel() => labels.SequenceEqual(["FOX IT!"]) && view.Primary.IsEnabled &&
+            view.Status.Text == "Ready to connect" && view.Signal.Fill == readySignal;
+        login.Delay = new();
+        login.Reading = false;
         Invoke(view.Primary);
+        await Until(() => login.Reading);
+        check("launcher: Cancel retains sign-in during a delayed picker refresh",
+            labels.SequenceEqual(["FOX IT!"]) && !view.Primary.IsEnabled && view.CardState.Text == "Signed in" &&
+            view.Status.Text == "Checking authorization…");
+        login.Delay.SetResult();
         await Until(() => !controller.ConnectingFromLauncher && controller.PickerReady);
+        login.Delay = null;
+        check("launcher: cancellation before creation restores the ready status without a Sign in transition", ReadyAfterCancel());
         check("launcher: cancel before creation preserves previous chat and sends nothing", connection.Requests.Count == 0 && store.Load().ConversationId == Saved);
         connection.PageGate = null;
         connection.IntroductionGate = new();
         Invoke(view.Primary);
         await Until(() => services.Pending is { Kind: "introduction", MayHaveSent: true });
+        labels.Clear();
         Invoke(view.Primary);
         await Until(() => controller.CancellingConnection);
-        check("launcher: in-flight creation stays pending under Cancel", controller.ConnectingFromLauncher && !view.Primary.IsEnabled && !controller.CanAttach);
+        check("launcher: cancellation waits for in-flight creation with FOX IT! disabled", controller.ConnectingFromLauncher &&
+            view.Primary.Content.Equals("FOX IT!") && view.Status.Text == "Cancelling connection…" && !view.Primary.IsEnabled && !controller.CanAttach);
         connection.IntroductionGate.SetResult(true);
         await Until(() => !controller.ConnectingFromLauncher && controller.PickerReady);
         check("launcher: one introduction and no handshake after cancellation, created chat selected", connection.Requests.Select(r => r.Kind).SequenceEqual(["introduction"]) &&
             controller.State == ConnectionState.Disconnected && view.NewChat.IsChecked == false && view.Conversation.SelectedItem is ChatChoice { Id: Created } && store.Load().ConversationId == Created);
+        check("launcher: cancellation with a confirmed new chat restores the ready status without a Sign in transition", ReadyAfterCancel());
 
         connection.HandshakeGate = new();
         Invoke(view.Primary);
@@ -126,9 +145,12 @@ internal static class LauncherChecks
         var attach = controller.AttachAsync(processes.Process);
         await Until(() => controller.CanSend);
         await controller.SendTextAsync("Queue only for this fixture");
+        labels.Clear();
         Invoke(view.Primary);
         await Until(() => !controller.ConnectingFromLauncher && controller.PickerReady);
         await attach;
+        check("launcher: handshake cancellation restores the ready status without a Sign in transition", ReadyAfterCancel());
+        Capture(view, root, "ready-after-cancel");
         check("launcher: cancelling handshake retires unsent turn and game, sends no duplicate creation", gameplay.UserCalls == 0 &&
             !controller.HasQueuedMessage && games.Current == null && !controller.CanAttach && connection.Requests.Count == 2 && !controller.LauncherConnected);
         connection.HandshakeGate = null;
@@ -144,17 +166,13 @@ internal static class LauncherChecks
             !view.Provider.IsEnabled && !view.Manual.IsEnabled && !view.NewChat.IsEnabled && connection.Requests.Count(r => r.Kind == "introduction") == 1);
         login.Delay = new();
         login.Reading = false;
-        var labels = new List<string>();
+        labels.Clear();
         bool switchedDuringCleanup = false;
         void ObserveDisconnect()
         {
             if (controller.State == ConnectionState.Checking && controller.Message == "Disconnecting…")
                 switchedDuringCleanup = view.Primary.Content.Equals("FOX IT!") && !view.Primary.IsEnabled && !view.Provider.IsEnabled;
         }
-        var content = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
-            System.Windows.Controls.ContentControl.ContentProperty, view.Primary.GetType());
-        void RecordLabel(object? sender, EventArgs args) => labels.Add((string)view.Primary.Content);
-        content.AddValueChanged(view.Primary, RecordLabel);
         controller.Changed += ObserveDisconnect;
         try
         {
@@ -251,6 +269,16 @@ internal static class LauncherChecks
         await Until(() => controller.PickerSignInRequired && view.Primary.IsEnabled);
         check("launcher: an expired provider session discovered after disconnect offers Sign in",
             view.Primary.Content.Equals("Sign in") && view.Status.Text == "Sign in required" && !view.Conversation.IsEnabled);
+        login.State = "signedIn";
+        await controller.MonitorAsync();
+        connection.PageGate = new();
+        Invoke(view.Primary);
+        await Until(() => controller.BackgroundHandshake);
+        login.State = "signIn";
+        Invoke(view.Primary);
+        await Until(() => controller.PickerSignInRequired && view.Primary.IsEnabled);
+        check("launcher: an expired provider session discovered after Cancel asks for sign-in",
+            view.Primary.Content.Equals("Sign in") && view.Status.Text == "Sign in required" && !view.NewChat.IsEnabled);
         await controller.PrepareExitAsync();
     }
 

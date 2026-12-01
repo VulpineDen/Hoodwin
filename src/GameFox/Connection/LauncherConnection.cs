@@ -30,11 +30,11 @@ internal sealed partial class SetupController
         Changed?.Invoke();
     }
 
-    internal async Task<string?> ConnectFromLauncherAsync(bool create, string input)
+    internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input)
     {
-        if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return null;
+        if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return default;
         var id = create ? null : ParsePickerInput(input);
-        if (!create && id == null) return null;
+        if (!create && id == null) return default;
         var row = PickerChats.FirstOrDefault(c => c.Id == id);
         var scope = PickerScope;
         var directory = row?.WorkingDirectory;
@@ -48,11 +48,11 @@ internal sealed partial class SetupController
         {
             await RestartConnectionAsync(selection);
             if (attempt.Cancelled && !_preparingExit && !_lifetime.IsCancellationRequested)
-                await FinishCancellationAsync(attempt, previous);
-            else if (create && attempt.CreatedId == null && ConnectionNeedsAttention && previous is { Id: not null } &&
+                return (attempt.CreatedId, await FinishCancellationAsync(attempt, previous));
+            if (create && attempt.CreatedId == null && ConnectionNeedsAttention && previous is { Id: not null } &&
                 previous.Scope == Settings.Scope && Settings.NewChatPending)
                 SaveSelection(previous);
-            return attempt.CreatedId;
+            return (attempt.CreatedId, LauncherConnected ? null : Message);
         }
         finally
         {
@@ -61,16 +61,15 @@ internal sealed partial class SetupController
         }
     }
 
-    async Task FinishCancellationAsync(ManualAttempt attempt, ChatSelection? previous)
+    async Task<string?> FinishCancellationAsync(ManualAttempt attempt, ChatSelection? previous)
     {
-        string outcome = attempt.CreatedId != null ? "Chat created. Disconnected." : "Connection cancelled. Disconnected.";
-        if (ConnectionNeedsAttention && !_cancelledByUser) outcome = Message;
+        string? error = ConnectionNeedsAttention && !_cancelledByUser ? Message : null;
         if (attempt.Create && attempt.CreatedId == null && services?.Pending is { Kind: "introduction", MayHaveSent: true } pending)
         {
-            outcome = UnconfirmedCreationMessage(pending);
+            error = UnconfirmedCreationMessage(pending);
         }
         if (State != ConnectionState.Disconnected) await RestartConnectionAsync(disconnect: true);
-        if (State != ConnectionState.Disconnected) return;
+        if (State != ConnectionState.Disconnected) return Message;
         if (attempt.Create && attempt.CreatedId == null && Settings.ConversationId == null)
         {
             if (previous is { Id: not null })
@@ -80,7 +79,8 @@ internal sealed partial class SetupController
             }
             else ApplySettings(Settings with { NewChatPending = false, ConversationTitle = null, ConversationTitlePending = false });
         }
-        Set(ConnectionState.Disconnected, outcome);
+        Set(ConnectionState.Disconnected, error ?? (attempt.CreatedId != null ? "Chat created. Disconnected." : "Connection cancelled. Disconnected."));
+        return error;
     }
 
     static string UnconfirmedCreationMessage(ServiceRequest request)
