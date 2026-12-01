@@ -75,6 +75,7 @@ internal static class LauncherChecks
         check("launcher: successful sign-in with empty sidebar enables remembered chat, URL and new chat", !login.SignInVisible &&
             view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Saved } && view.NewChat.IsEnabled && view.Primary.IsEnabled);
         Capture(view, root, "ready");
+        var readySignal = view.Signal.Fill;
         var actionFill = view.Primary.Background;
         var actionBorder = view.Primary.BorderBrush;
         check("launcher: Sign in and FOX IT! occupy the same position", Math.Abs(view.Primary.TranslatePoint(new System.Windows.Point(), view).Y - primaryTop) < 1);
@@ -163,10 +164,15 @@ internal static class LauncherChecks
             check("launcher: disconnect immediately offers FOX IT! while the authorized picker reloads",
                 labels.SequenceEqual(["FOX IT!"]) && !view.Primary.IsEnabled && view.CardState.Text == "Signed in" &&
                 view.Conversation.SelectedItem is ChatChoice { Id: Created } && !view.Conversation.IsEnabled && view.Provider.IsEnabled);
+            check("launcher: the status shows the pending authorization check while the picker reloads",
+                view.Status.Text == "Checking authorization…" && view.Signal.Fill != readySignal);
             login.Delay.SetResult();
             await Until(() => controller.PickerReady && view.Primary.IsEnabled);
             check("launcher: disconnect goes directly to enabled FOX IT! without asking for sign-in",
                 labels.SequenceEqual(["FOX IT!"]) && view.Conversation.IsEnabled && controller.State == ConnectionState.Disconnected);
+            check("launcher: completed disconnect restores the initial ready status and indicator",
+                view.Status.Text == "Ready to connect" && view.Signal.Fill == readySignal);
+            Capture(view, root, "ready-after-disconnect");
         }
         finally
         {

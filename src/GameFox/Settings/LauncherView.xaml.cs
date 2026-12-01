@@ -160,7 +160,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             try
             {
                 await controller.DisconnectAsync();
-                notice = controller.Message;
+                notice = controller.State == ConnectionState.Disconnected ? null : controller.Message;
                 await ResumeBrowsingAsync();
             }
             finally { returningFromDisconnect = false; }
@@ -250,7 +250,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     string StatusMessage(string name, bool ready)
     {
         if (controller.CancellingConnection) return "Cancelling connection…";
-        if (controller.ConnectingFromLauncher || Disconnecting) return controller.SettingsStatus;
+        if (controller.ConnectingFromLauncher || (Disconnecting && controller.State != ConnectionState.Disconnected))
+            return controller.SettingsStatus;
         if (controller.LauncherConnected) return "Connected to " + name;
         if (controller.PickerFailed) return controller.PickerMessage;
         if (controller.SigningIn) return "Complete sign-in in the opened window.";
