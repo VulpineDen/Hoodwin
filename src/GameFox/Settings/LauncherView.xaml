@@ -114,6 +114,35 @@
             <TextBlock x:Name="CardState" Foreground="{StaticResource Orange}" FontSize="13" TextWrapping="Wrap"/>
           </Border>
         </Grid>
+        <StackPanel x:Name="HermesCard" Visibility="Collapsed">
+          <TextBlock Text="Server URL" Margin="0,0,0,4"/>
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Border CornerRadius="7" Background="#262930" BorderThickness="1">
+              <Border.Style><Style TargetType="Border">
+                <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
+                <Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True">
+                  <Setter Property="BorderBrush" Value="White"/>
+                </Trigger></Style.Triggers>
+              </Style></Border.Style>
+              <TextBox x:Name="HermesUrl" AutomationProperties.Name="Hermes Webapp URL" MinHeight="34" Padding="8,3"
+                       Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White"
+                       VerticalContentAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True"/>
+            </Border>
+            <Button x:Name="TestHermes" Grid.Column="1" Content="Test" MinWidth="65" Margin="8,0,0,0"/>
+          </Grid>
+          <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,5,0"><TextBlock Text="Agent / Profile" Margin="0,0,0,4"/>
+              <ComboBox x:Name="HermesProfiles" AutomationProperties.Name="Hermes profile"
+                        ToolTip="{Binding SelectedItem.Title, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True">
+                <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
+              </ComboBox>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="5,0,0,0"><TextBlock Text="Reasoning" Margin="0,0,0,4"/>
+              <ComboBox x:Name="HermesLevels" AutomationProperties.Name="Hermes reasoning level"
+                        ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True"/>
+            </StackPanel>
+          </Grid>
+        </StackPanel>
         <StackPanel x:Name="CodexCard" Visibility="Collapsed">
           <Grid x:Name="CodexFields" SizeChanged="ResizeCodexFields">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -158,7 +187,7 @@
         <Grid>
           <ComboBox x:Name="Conversation" AutomationProperties.Name="Conversation" Padding="24,0,0,0"
                     ToolTipService.ShowOnDisabled="True" ToolTipService.ShowsToolTipOnKeyboardFocus="True">
-            <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayTitle}"/></DataTemplate></ComboBox.ItemTemplate>
+            <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding LauncherTitle}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayTitle}"/></DataTemplate></ComboBox.ItemTemplate>
           </ComboBox>
           <Path Data="M 4,15 L 5,11 C -2,4 4,-2 10,1 C 18,4 15,13 8,12 Z" Margin="13,0" HorizontalAlignment="Left"
                 VerticalAlignment="Center" Stroke="{StaticResource Orange}" StrokeThickness="1.55" IsHitTestVisible="False"/>

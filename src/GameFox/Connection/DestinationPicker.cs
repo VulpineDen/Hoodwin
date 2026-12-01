@@ -45,7 +45,14 @@ internal sealed partial class SetupController
             bool completed = channel.ShowSignIn();
             if (_pickerProvider is not ChatGptProvider) SigningIn = false;
             if (completed && PickerOpen && channel == _pickerChannel)
+            {
+                var loginEndpoint = _pickerProvider is HermesProvider ? PickerScope.AccountOrEndpoint : null;
+                var refreshRevision = _pickerRevision + 1;
                 await OpenChatPickerAsync();
+                if (_pickerRevision == refreshRevision && loginEndpoint == PickerScope.AccountOrEndpoint &&
+                    PickerSignInRequired && _pickerChannel is HermesChannel checkedChannel)
+                    PickerSignInFailed(checkedChannel, "Hermes still requires sign-in for this Webapp. Choose Sign in to try again.");
+            }
         }
         catch (Exception ex) { if (channel == _pickerChannel) PickerSignInFailed(channel, ex.Message); }
         finally { Changed?.Invoke(); }
@@ -124,7 +131,8 @@ internal sealed partial class SetupController
                 PickerAgents = agents;
                 if (agents.Count != 0 && !agents.Any(agent => agent.Id == scope.AgentId))
                     _pickerScope = scope = scope with { AgentId = agents[0].Id };
-                view = await channel.OpenAsync(scope, null, token);
+                view = channel is HermesChannel { Authenticated: true } && agents.Count == 0
+                    ? new("unavailable", [], null, true, null) : await channel.OpenAsync(scope, null, token);
             }
             token.ThrowIfCancellationRequested();
             if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
@@ -156,7 +164,9 @@ internal sealed partial class SetupController
                 PickerSignInRequired && channel is OpenClawChannel claw ? claw.AccessMessage :
                 PickerSignInRequired && selected is CodexProvider ? "Sign in using the local Codex client, then refresh." :
                 PickerSignInRequired && selected is HermesProvider ? "Sign in to load Hermes profiles and chats." :
-                PickerSignInRequired ? "Complete sign-in, then refresh the list." : "Conversations are unavailable. Refresh to try again.";
+                PickerSignInRequired ? "Complete sign-in, then refresh the list." :
+                selected is HermesProvider && PickerAgents.Count == 0 ? "Signed in, but this Webapp has no accessible profiles." :
+                "Conversations are unavailable. Refresh to try again.";
             if (PickerReady) RememberPickerUrl(scope);
         }
         catch (Exception) when (channel != _pickerChannel || _lifetime.IsCancellationRequested) { }
@@ -165,7 +175,9 @@ internal sealed partial class SetupController
             if (SigningIn) { PickerSignInFailed(channel, ex.Message); return; }
             PickerFailed = true;
             PickerReady = false;
-            PickerMessage = "Could not load conversations. " + ex.Message;
+            PickerMessage = selected is HermesProvider && ex is System.Net.Http.HttpRequestException or System.Net.WebSockets.WebSocketException or OperationCanceledException
+                ? "Could not reach the Hermes Gateway Webapp. Check the server address and connection. " + ex.Message
+                : "Could not load conversations. " + ex.Message;
         }
         finally
         {
@@ -223,6 +235,15 @@ internal sealed partial class SetupController
     {
         PickerOpen = false;
         _pickerRevision++;
+        return ReleasePickerChannelAsync();
+    }
+
+    internal Task InvalidatePickerAddressAsync()
+    {
+        if (!CanEditDestination) return Task.CompletedTask;
+        _pickerRevision++;
+        // Keep the launcher in selection mode while the player types a new address.
+        PickerOpen = true;
         return ReleasePickerChannelAsync();
     }
 

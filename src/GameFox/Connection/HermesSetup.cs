@@ -4,25 +4,37 @@ internal sealed partial class SetupController
     public bool PickerUsesHermes => _pickerProvider is HermesProvider;
     public HermesChannel? HermesPicker => _pickerChannel as HermesChannel;
     bool PickerMatchesActiveEndpoint => HermesSelected && PickerScope.AccountOrEndpoint == Settings.Scope.AccountOrEndpoint;
-    public bool CanSignOutHermes => HermesPicker is { Authenticated: true } && !PickerBusy && CanOpenChatPicker &&
-        (!PickerMatchesActiveEndpoint || !Busy && !HasPendingComposerWork && !HasUnresolvedWork);
+    bool signingOutHermes;
+    bool SignOutActiveHermes => !ChatPickerOpen && LauncherConnected && ActiveHermes is { Authenticated: true };
+    public bool CanSignOutHermes => !signingOutHermes && !SigningIn && !ConnectingFromLauncher &&
+        (SignOutActiveHermes ? !Busy && !HasPendingComposerWork && !HasUnresolvedWork :
+        HermesPicker is { Authenticated: true } && !PickerBusy && CanOpenChatPicker &&
+        (!PickerMatchesActiveEndpoint || !Busy && !HasPendingComposerWork && !HasUnresolvedWork));
     public async Task SignOutHermesAsync()
     {
-        if (!CanSignOutHermes || _pickerProvider is not HermesProvider hermes) return;
-        var endpoint = new Uri(PickerScope.AccountOrEndpoint);
-        if (PickerMatchesActiveEndpoint && _connectionActive)
+        if (!CanSignOutHermes) return;
+        var active = SignOutActiveHermes;
+        var hermes = (HermesProvider)(active ? provider : _pickerProvider!);
+        var endpoint = new Uri((active ? Settings.Scope : PickerScope).AccountOrEndpoint);
+        signingOutHermes = true;
+        Changed?.Invoke();
+        try
         {
-            await DisconnectAsync();
-            if (State != ConnectionState.Disconnected) throw new IOException("GameFox could not disconnect the active Hermes chat.");
+            if (active || PickerMatchesActiveEndpoint && _connectionActive)
+            {
+                await DisconnectAsync();
+                if (State != ConnectionState.Disconnected) throw new IOException("GameFox could not disconnect the active Hermes chat.");
+            }
+            else await CloseChatPickerAsync();
+            await hermes.ForgetSignInAsync(endpoint);
         }
-        else await CloseChatPickerAsync();
-        await hermes.ForgetSignInAsync(endpoint);
+        finally { signingOutHermes = false; Changed?.Invoke(); }
     }
 
     public bool NewHermesEffortAvailable => _pickerChannel is HermesChannel { CanChooseEffort: true } && PickerReady;
     public HermesChannel? ActiveHermes => provider is HermesProvider hermes && hermes.Channel.SessionId != null &&
         hermes.Channel.Scope == Settings.Scope && hermes.Channel.SessionId == Settings.ConversationId ? hermes.Channel : null;
-    public bool CanSetHermesEffort => ActiveHermes?.CanChooseEffort == true && !Busy && !HasPendingComposerWork && HandshakeReady;
+    public bool CanSetHermesEffort => !_launcherOwnsSelection && ActiveHermes?.CanChooseEffort == true && !Busy && !HasPendingComposerWork && HandshakeReady;
 
     void SaveHermesTitle(string title)
     {
@@ -35,7 +47,7 @@ internal sealed partial class SetupController
         if (!PickerUsesHermes) return Task.CompletedTask;
         if (HermesAccess.Endpoint(address) is not { } uri)
         {
-            PickerMessage = "Enter a loopback HTTP or HTTPS Webapp URL. Remote connections require HTTPS.";
+            PickerMessage = HermesAccess.AddressGuidance;
             Changed?.Invoke();
             return Task.CompletedTask;
         }

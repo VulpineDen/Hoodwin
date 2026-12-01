@@ -302,7 +302,8 @@ internal static partial class LauncherChecks
         var bounds = new Rect(viewport.RenderSize);
         bounds.Inflate(1, 1); // Allow layout rounding at fractional scale.
         FrameworkElement[] controls = [view.Page, view.Gear, view.Provider, view.CodexAgent, view.CodexModels, view.CodexEfforts,
-            view.CodexWorkspace, view.BrowseCli, view.Conversation, view.NewChat, view.AnotherFolder, view.Status, view.Recovery, view.Primary, view.Startup];
+            view.CodexWorkspace, view.BrowseCli, view.HermesUrl, view.TestHermes, view.HermesProfiles, view.HermesLevels,
+            view.Conversation, view.NewChat, view.AnotherFolder, view.Status, view.Recovery, view.Primary, view.Startup];
         return controls.Where(element => element.IsVisible).All(element => element.ActualWidth > 0 && element.ActualHeight > 0 &&
             bounds.Contains(element.TransformToAncestor(viewport).TransformBounds(new Rect(element.RenderSize)))) &&
             !Visuals<System.Windows.Controls.Primitives.ScrollBar>(view).Any(bar => bar.IsVisible);

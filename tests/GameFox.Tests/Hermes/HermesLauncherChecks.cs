@@ -1,0 +1,251 @@
+using System.Windows.Media;
+using Brushes = System.Windows.Media.Brushes;
+using GameFox.Desktop;
+using ElementHost = System.Windows.Forms.Integration.ElementHost;
+using MenuItem = System.Windows.Controls.MenuItem;
+
+internal static partial class LauncherChecks
+{
+    internal static async Task CheckHermesLauncherAsync(string directory, Action<string, bool> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(directory, "hermes-launcher")).FullName;
+        using var gateway = new HermesFixture(false, emptyAlpha: true) { RequireGrant = true, ProfileDefault = "high" };
+        using var other = new HermesFixture(false) { RequireGrant = true };
+        var access = new HermesAccess(root);
+        string Link(HermesFixture server) => new Uri(server.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri;
+        await access.RedeemAsync(other.Url, Link(other), default);
+        var store = new SettingsStore(Path.Combine(root, "settings.json"));
+        const string claw = "ws://localhost:9009/";
+        store.Save(new() { LastHermesUrl = gateway.Url.AbsoluteUri, LastOpenClawUrl = claw, SaveHistoryEnabled = false });
+        var browser = new LoginBrowser();
+        var providers = new ProviderCatalog(new ChatGptProvider(browser, browser, () => browser), new HermesProvider(access));
+        using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
+            new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
+            new UserConversation(providers, Path.Combine(root, "feed.json")), manageLifecycle: true);
+        using var window = new LauncherForm(controller, () => { });
+        window.Show();
+        var host = window.Controls.OfType<ElementHost>().Single();
+        var view = (LauncherView)host.Child;
+        var signOut = view.Gear.ContextMenu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, "Sign Out"));
+        Task Ready() => Until(() => controller.PickerReady && view.NewChat.IsEnabled && Equals(view.Primary.Content, "FOX IT!"));
+        Task SignedOut() => Until(() => controller.PickerSignInRequired && Equals(view.Primary.Content, "Sign in") && view.Primary.IsEnabled);
+        Task Connected() => Until(() => Equals(view.Primary.Content, "Disconnect"));
+        bool Locked() => !view.Provider.IsEnabled && !view.HermesUrl.IsEnabled && !view.TestHermes.IsEnabled &&
+            !view.HermesProfiles.IsEnabled && !view.HermesLevels.IsEnabled && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled;
+        void SetUrl(Uri url) { view.HermesUrl.Text = url.AbsoluteUri; Invoke(view.TestHermes); }
+        void Logout() => signOut.RaiseEvent(new System.Windows.RoutedEventArgs(MenuItem.ClickEvent));
+        void Profile(string id) => view.HermesProfiles.SelectedItem = controller.PickerAgents.Single(a => a.Id == id);
+        void Select(string id) => view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == id);
+        async Task Login(string? link)
+        {
+            Invoke(view.Primary);
+            await Until(() => Application.OpenForms.Cast<Form>().Any(f => f.Text.StartsWith("Sign in to Hermes")));
+            var dialog = Application.OpenForms.Cast<Form>().Single(f => f.Text.StartsWith("Sign in to Hermes"));
+            try
+            {
+                check("Hermes sign-in locks the launcher and retains Sign in", Locked() && Equals(view.Primary.Content, "Sign in") && !view.Primary.IsEnabled);
+                var controls = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
+                if (link != null) controls.OfType<TextBox>().Single().Text = link;
+                controls.OfType<Button>().Single(b => b.Text == (link == null ? "Open Webapp sign-in" : "Use launch link")).PerformClick();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                while (dialog.Visible) await Task.Delay(20, timeout.Token);
+            }
+            finally { if (dialog.Visible) dialog.Close(); }
+        }
+        async Task Disconnect()
+        {
+            Invoke(view.Primary);
+            await Ready();
+            await Until(() => view.Primary.IsEnabled || view.Conversation.SelectedItem == null);
+        }
+        (Task entered, Action release) Hold(HermesFixture server, string method)
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.BeforeReply = name =>
+            {
+                if (name != method) return Task.CompletedTask;
+                entered.TrySetResult();
+                return release.Task;
+            };
+            return (entered.Task.WaitAsync(TimeSpan.FromSeconds(8)), () => { server.BeforeReply = null; release.TrySetResult(); });
+        }
+
+        await controller.StartAsync(browseOnly: true);
+        view.Provider.SelectedIndex = 1;
+        await SignedOut();
+        check("Selecting Hermes tests the remembered address and distinguishes reachable signed-out Webapp",
+            view.HermesCard.IsVisible && view.HermesUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("reachable") &&
+            view.TestHermes.IsEnabled && !view.HermesProfiles.IsEnabled && !view.NewChat.IsEnabled && !signOut.IsEnabled);
+        view.HermesUrl.Text = "http://remote.invalid/";
+        Invoke(view.TestHermes);
+        await Until(() => view.Status.Text.Contains("require HTTPS"));
+        check("An invalid URL has its own recovery with no login or old selection", !view.Primary.IsEnabled && !view.Conversation.IsEnabled);
+        SetUrl(new Uri("http://127.0.0.1:1/"));
+        await Until(() => controller.PickerFailed && view.Status.Text.Contains("Could not reach"));
+        check("An unreachable gateway keeps Test and URL editable", view.TestHermes.IsEnabled && view.HermesUrl.IsEnabled && !view.Primary.IsEnabled);
+
+        var old = Hold(other, "profiles.list");
+        SetUrl(other.Url);
+        await old.entered;
+        SetUrl(gateway.Url);
+        old.release();
+        await SignedOut();
+        check("A delayed authorized address cannot restore its rows, login or saved URL over the new address",
+            !view.NewChat.IsEnabled && !signOut.IsEnabled && controller.PickerScope.AccountOrEndpoint == gateway.Url.AbsoluteUri &&
+            store.Load().LastHermesUrl == gateway.Url.AbsoluteUri && store.Load().LastOpenClawUrl == claw);
+
+        await Login("invalid link");
+        await SignedOut();
+        check("A rejected link closes login and shows its retry reason on the launcher", view.Status.Text.Contains("Could not redeem"));
+        await Login(Link(gateway));
+        await Ready();
+        check("First accessible empty profile can stage creation with its reported default",
+            view.HermesProfiles.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
+            Equals(view.HermesLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled);
+        Logout();
+        await SignedOut();
+        check("Sign Out before FOX IT! clears only the selected grant", !signOut.IsEnabled && gateway.Count("prompt.submit") == 0);
+        SetUrl(other.Url);
+        await Ready();
+        check("A separately authorized gateway retains its sign-in after the other endpoint signs out", view.Conversation.Items.Count > 0 && other.Launches == 1);
+        SetUrl(gateway.Url);
+        await SignedOut();
+        gateway.Mode = "login-error";
+        await Login(null);
+        await SignedOut();
+        check("The Webapp's HTTP login error closes its window and offers retry", view.Status.Text.Contains("503") && view.HermesUrl.IsEnabled);
+        gateway.Mode = "normal";
+        await Login(null);
+        await Ready();
+        check("The dashboard login closes and refreshes the same endpoint", gateway.BrowserLogins == 1 && gateway.Count("prompt.submit") == 0);
+
+        var early = Hold(gateway, "runtime.describe");
+        Toggle(view.NewChat);
+        Invoke(view.Primary);
+        await early.entered;
+        Invoke(view.Primary);
+        await Until(() => controller.CancellingConnection || !controller.ConnectingFromLauncher);
+        early.release();
+        await Ready();
+        check("Cancel before dispatch creates no Hermes session", gateway.Count("session.create") == 0 && gateway.Count("prompt.submit") == 0);
+        if (view.NewChat.IsChecked != true) Toggle(view.NewChat);
+        var creation = Hold(gateway, "session.create");
+        view.HermesLevels.SelectedItem = "low";
+        Invoke(view.Primary);
+        await creation.entered;
+        check("In-flight creation locks endpoint, profile, effort and chat and offers Cancel", Locked() && Equals(view.Primary.Content, "Cancel"));
+        Invoke(view.Primary);
+        await Until(() => controller.CancellingConnection);
+        check("Cancellation waits for the single dispatched creation", Locked() && !view.Primary.IsEnabled && gateway.Count("session.create") == 1);
+        creation.release();
+        await Ready();
+        await Until(() => view.Primary.IsEnabled);
+        var created = store.Load().ConversationId!;
+        check("Confirmed cancellation selects the persistent ID and finishes ready without a prompt",
+            view.Conversation.SelectedItem is ChatChoice choice && choice.Id == created && view.NewChat.IsChecked == false &&
+            gateway.Level("alpha", created) == "low" && gateway.Count("prompt.submit") == 0 &&
+            view.Status.Text == "Ready to connect" && view.Signal.Fill == Brushes.LightGreen);
+        var handshake = Hold(gateway, "prompt.submit");
+        Invoke(view.Primary);
+        await handshake.entered;
+        check("Retry handshakes the created chat and permits Attach after verified access", Locked() && controller.CanAttach && gateway.Count("session.create") == 1);
+        handshake.release();
+        await Connected();
+        check("Connected Hermes shows its endpoint, profile, chat, reasoning and shared orange Disconnect",
+            Locked() && signOut.IsEnabled && view.Status.Text == "Connected to Hermes" && view.HermesUrl.Text == gateway.Url.AbsoluteUri &&
+            view.HermesProfiles.SelectedItem is ProviderAgent { Id: "alpha" } && Equals(view.HermesLevels.SelectedItem, "low") &&
+            view.Conversation.SelectedItem is ChatChoice c && c.Id == created && view.Primary.Background is LinearGradientBrush && LauncherFits(view, view));
+        Capture(view, root, "connected");
+        await Disconnect();
+        check("Disconnect retains login, selection and editing with green Ready to connect", view.TestHermes.IsEnabled && view.HermesProfiles.IsEnabled &&
+            view.Primary.IsEnabled && signOut.IsEnabled && view.Signal.Fill == Brushes.LightGreen && view.Status.Text == "Ready to connect");
+        view.HermesUrl.Focus();
+        check("Keyboard focus moves from the URL to Test", view.HermesUrl.IsKeyboardFocused &&
+            view.HermesUrl.MoveFocus(new System.Windows.Input.TraversalRequest(System.Windows.Input.FocusNavigationDirection.Next)) &&
+            view.TestHermes.IsKeyboardFocused);
+        Logout();
+        await SignedOut();
+        check("Sign Out after Disconnect clears the WebView login and retains the destination", store.Load().ConversationId == created && !view.NewChat.IsEnabled);
+        await Login(null);
+        await Ready();
+        Profile("beta");
+        await Until(() => controller.PickerReady && controller.PickerScope.AgentId == "beta");
+        Select("gui");
+        await Until(() => view.HermesLevels.IsEnabled && Equals(view.HermesLevels.SelectedItem, "medium"));
+        view.HermesLevels.SelectedItem = "high";
+        Toggle(view.NewChat);
+        check("Staging a new chat shows its profile default independently of the selected chat", Equals(view.HermesLevels.SelectedItem, "Profile default (high)"));
+        Toggle(view.NewChat);
+        check("Leaving new-chat mode restores the existing chat's staged effort", Equals(view.HermesLevels.SelectedItem, "high") && gateway.Count("config.set") == 0);
+        Invoke(view.Primary);
+        await Connected();
+        check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
+            gateway.Level("beta", "gui") == "high" && store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
+        Logout();
+        await SignedOut();
+        check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&
+            controller.State == ConnectionState.Disconnected && view.HermesUrl.IsEnabled && store.Load().ConversationId == "gui");
+        SetUrl(other.Url);
+        await Ready();
+        Select("gui");
+        await Until(() => view.Primary.IsEnabled);
+        other.GrantExpired = true;
+        Invoke(view.Primary);
+        await SignedOut();
+        check("FOX IT! rechecks an expired grant before any handshake and returns to Sign in", !view.NewChat.IsEnabled &&
+            !view.HermesLevels.IsEnabled && !signOut.IsEnabled && other.Count("prompt.submit") == 0);
+        other.GrantExpired = false;
+        other.Mode = "no-profiles";
+        Invoke(view.TestHermes);
+        await Until(() => controller.PickerFailed && view.Status.Text.Contains("no accessible profiles"));
+        check("An authorized Webapp without accessible profiles permits sign-out and address recovery",
+            signOut.IsEnabled && view.TestHermes.IsEnabled && !view.Primary.IsEnabled && !view.NewChat.IsEnabled);
+        other.Mode = "no-effort";
+        Invoke(view.TestHermes);
+        await Ready();
+        Select("gui");
+        await Until(() => view.Primary.IsEnabled);
+        check("Missing reasoning support leaves an existing chat usable", !view.HermesLevels.IsEnabled && Equals(view.HermesLevels.SelectedItem, "Unavailable"));
+        Toggle(view.NewChat);
+        check("New-chat mode disables the existing list and permits default creation with unavailable reasoning",
+            !view.Conversation.IsEnabled && view.Primary.IsEnabled && !view.HermesLevels.IsEnabled);
+        Invoke(view.Primary);
+        await Connected();
+        var newId = store.Load().ConversationId;
+        check("Manual new chat inherits reasoning, persists, and receives one introduction followed by one handshake",
+            newId != null && newId != "gui" && view.Conversation.SelectedItem is ChatChoice newRow && newRow.Id == newId &&
+            other.Count("session.create") == 1 && other.Requests.Single(r => r.Method == "session.create").Args.Field("reasoning") == null &&
+            other.Requests.Where(r => r.Method == "prompt.submit").Select(r => r.Args.Field("text")).ToArray() is
+                [HermesFixture.ExpectedIntroduction, { } verify] && verify.StartsWith("[GameFox service "));
+        await Disconnect();
+        Toggle(view.NewChat);
+        other.Mode = "lost-create";
+        Invoke(view.Primary);
+        await Until(() => controller.PickerReady && view.Status.Text.Contains("not confirmed"));
+        check("A lost creation receipt offers recovery without silently retrying", view.NewChat.IsChecked == false && other.Count("session.create") == 2);
+        other.Mode = "partial-create";
+        Toggle(view.NewChat);
+        Invoke(view.Primary);
+        await Until(() => controller.PickerReady && view.Status.Text.Contains("Reported ID: local-"));
+        check("An incomplete creation receipt retains its candidate ID for recovery and sends no handshake",
+            view.NewChat.IsChecked == false && other.Count("session.create") == 3 && other.Count("prompt.submit") == 2);
+        other.Mode = "incompatible";
+        Invoke(view.TestHermes);
+        await Until(() => controller.PickerFailed && view.Status.Text.Contains("lacks"));
+        window.Size = window.MinimumSize;
+        view.UpdateLayout();
+        check("A wrapped Hermes error fits at the native minimum", view.Status.ActualHeight > view.Status.FontSize * 2 && LauncherFits(view, view));
+        Capture(view, root, "minimum-error");
+        host.Child = null;
+        var scaled = new System.Windows.Controls.Grid();
+        scaled.Children.Add(view);
+        host.Child = scaled;
+        foreach (var factor in new[] { 1.25, 1.5, 2.0 })
+        {
+            view.LayoutTransform = new ScaleTransform(factor, factor);
+            check($"Hermes error and footer fit at {factor:P0} without scrolling", LauncherFits(view, scaled));
+        }
+        await controller.PrepareExitAsync();
+    }
+}

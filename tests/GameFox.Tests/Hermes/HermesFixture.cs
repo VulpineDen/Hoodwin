@@ -33,6 +33,9 @@ internal sealed class HermesFixture : IDisposable
     string browserCookie = "login-0";
     public string Mode = "normal";
     public bool RequireGrant;
+    public bool GrantExpired;
+    public Func<string, Task>? BeforeReply;
+    public string ProfileDefault = "medium";
     public const string Grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     public const string ExpectedIntroduction = "This chat is dedicated to GameFox.\nSuggested title: GameFox Chat.\nReply only with OK.";
     public const string Launch = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -99,6 +102,7 @@ internal sealed class HermesFixture : IDisposable
             }
             if (path.StartsWith("/lab/login?next=", StringComparison.Ordinal) && !tls)
             {
+                if (Mode == "login-error") { await Reply(503, new { }); return; }
                 BrowserLogins++;
                 await Reply(302, new { }, $"Location: /lab/gamefox-signin-complete\r\nSet-Cookie: gf_fixture={browserCookie}; HttpOnly; Path=/lab/; Max-Age=3600\r\n");
                 return;
@@ -109,7 +113,7 @@ internal sealed class HermesFixture : IDisposable
             if (path == "/lab/api/webapp/socket-ticket?socket=gateway")
             {
                 var refreshCookie = "";
-                if (RequireGrant && headers.GetValueOrDefault("X-Hermes-Session-Token") != Grant)
+                if (RequireGrant && (GrantExpired || headers.GetValueOrDefault("X-Hermes-Session-Token") != Grant))
                 {
                     if (headers.GetValueOrDefault("Cookie") != "gf_fixture=" + browserCookie ||
                         headers.GetValueOrDefault("Origin") != Url.GetLeftPart(UriPartial.Authority) || headers.GetValueOrDefault("Sec-Fetch-Site") != "same-origin")
@@ -193,6 +197,7 @@ internal sealed class HermesFixture : IDisposable
             var method = frame.Field("method")!;
             var p = frame.GetProperty("params");
             Requests.Add((method, p));
+            if (BeforeReply != null) await BeforeReply(method);
             Task Result(object result) => Write(new { jsonrpc = "2.0", id, result });
             Task Error(string reason) => Write(new { jsonrpc = "2.0", id, error = new { code = 4001, data = new { reason } } });
             var profile = p.Field("profile") ?? "alpha";
@@ -208,6 +213,7 @@ internal sealed class HermesFixture : IDisposable
                     await Result(new { capabilities = Mode == "incompatible" ? [] : new[] { "durable-admission-v1", "event-replay-v1", "local-cli-create-v1", "session-list-picker-v1", "session-list-cursor-v1" },
                         session_create = new { sources = new[] { "gui" }, parameters = Mode == "no-create-effort" ? Array.Empty<string>() : new[] { "reasoning" } } }); break;
                 case "profiles.list":
+                    if (Mode == "no-profiles") { await Result(new { profiles = Array.Empty<object>() }); break; }
                     await Result(new { profiles = new[] { new { name = "unserved", display_name = "Room" }, new { name = "alpha", display_name = "Alpha" }, new { name = "beta", display_name = "Beta" } } }); break;
                 case "session.list":
                     if (profile == "unserved") { await Error("profile_mismatch"); break; }
@@ -223,6 +229,7 @@ internal sealed class HermesFixture : IDisposable
                     sessions[(profile, sid)] = "gui";
                     if (p.Field("reasoning") is { } level) efforts[(profile, sid)] = level;
                     if (Mode == "lost-create") { ws.Abort(); return; }
+                    if (Mode == "partial-create") { await Result(new { session_id = sid }); break; }
                     await Result(new { session_id = sid, stored_session_id = sid }); break;
                 case "session.resume":
                     if (Mode == "missing-profile") { await Error("profile_mismatch"); break; }
@@ -233,6 +240,11 @@ internal sealed class HermesFixture : IDisposable
                 case "config.set":
                     if (Mode != "unchanged-level") efforts[(profile, sid)] = p.Field("value") == "reset" ? "medium" : p.Field("value")!;
                     await Result(new { key = "reasoning", scope = p.Field("scope"), value = p.Field("value") }); break;
+                case "config.get":
+                    if (p.Field("profile") == null || p.Field("key") != "reasoning" || p.Field("session_id") != null)
+                        await Error("invalid_params");
+                    else await Result(new { value = ProfileDefault });
+                    break;
                 case "session.info":
                     if (Mode == "missing-row-info") await Error("not_found");
                     else await Result(Info());

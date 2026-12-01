@@ -15,7 +15,7 @@ internal sealed partial class SetupController
     internal bool LauncherConnected => HandshakeReady;
     internal bool LauncherAvailable => _settingsLoaded && CanReconnect && !_resettingHistory;
     internal bool SigningIn { get; private set; }
-    internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !_connectionActive;
+    internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !signingOutHermes && !_connectionActive;
     internal void SetConnectOnStartup(bool enabled) => ApplySettings(Settings with { ConnectOnStartup = enabled });
 
     internal void CancelConnectionAttempt()
@@ -31,7 +31,7 @@ internal sealed partial class SetupController
     }
 
     internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input,
-        CodexModelChoice? modelChoice = null, string? newFolder = null)
+        CodexModelChoice? modelChoice = null, string? newFolder = null, string? hermesEffort = null)
     {
         if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return default;
         var id = create ? null : ParsePickerInput(input);
@@ -49,7 +49,7 @@ internal sealed partial class SetupController
         }
         var savedTitle = Settings.Scope == scope && Settings.ConversationId == id ? Settings.ConversationTitle : null;
         var selection = new ChatSelection(id, create ? "New chat" : row?.Title ?? savedTitle ?? id, scope, directory,
-            modelChoice ?? PickerChoice(id), BackingSessionId: row?.BackingSessionId);
+            modelChoice ?? PickerChoice(id), _pickerProvider is HermesProvider ? hermesEffort : null, row?.BackingSessionId);
         var previous = Settings.SelectedChat;
         var attempt = _attempt = new(create);
         try

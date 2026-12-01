@@ -271,6 +271,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     void BrowserFailed()
     {
         if (_lifetime.IsCancellationRequested || _reconnecting) return;
+        // The outstanding creation owns its receipt and reports uncertainty if the socket closes.
+        if (HermesSelected && _attempt is { InCreation: true }) return;
         _initialized = false;
         _sessionAvailable = false;
         services?.Invalidate();
@@ -286,7 +288,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         _messageOperation = MessageOperation.None;
         _operation = null;
         if (_lifetime.IsCancellationRequested) return;
-        if (!_reconnecting && Connection.NeedsRecovery && State != ConnectionState.Error) ReportBrowserFailure();
+        if (!_reconnecting && Connection.NeedsRecovery && State != ConnectionState.Error &&
+            !(HermesSelected && _attempt is { Create: true } && ConnectionNeedsAttention)) ReportBrowserFailure();
         else Changed?.Invoke();
     }
 

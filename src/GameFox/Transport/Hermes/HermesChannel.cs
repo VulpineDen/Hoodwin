@@ -25,6 +25,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
     public bool CanChooseEffort => reasoning.Available;
     public string? Effort => reasoning.Level;
     public string? EffectiveEffort => reasoning.Effective;
+    public string? ProfileDefaultEffort { get; private set; }
     public bool Authenticated => rpc is { Closed: false } && !signedOut;
     public HermesRpc Rpc => rpc is { Closed: false } connected ? connected : throw new IOException("Connect to Hermes Gateway first.");
     public bool NeedsRecovery => rpc?.Closed == true;
@@ -81,6 +82,18 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         {
             var chats = await ListAsync(scope.AgentId, token);
             await ReadModelSupportAsync(null, token);
+            if (CanChooseEffort)
+            {
+                using var lookup = CancellationTokenSource.CreateLinkedTokenSource(token);
+                lookup.CancelAfter(ModelInfoTimeout);
+                try
+                {
+                    var setting = await Rpc.CallAsync("config.get", new { profile = scope.AgentId, key = "reasoning" }, lookup.Token);
+                    ProfileDefaultEffort = setting.Field("value");
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is HermesRefusal or OperationCanceledException)
+                { ProfileDefaultEffort = null; }
+            }
             return new("signedIn", chats, null, true, null);
         }
         if (id == null || SessionId == id) return View();
@@ -176,9 +189,15 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
     {
         var created = await Rpc.CallAsync("session.create", new { profile = Scope!.AgentId, source = "gui",
             request_id = Guid.NewGuid().ToString("N"), reasoning = effort }, token);
-        if (created.Field("session_id") is not { Length: > 0 } id) throw new IOException("No persistent Hermes session ID was returned.");
         // Save the durable selection before any further RPC, including the history-free resume and handshake.
-        if (created.Field("stored_session_id") != id) throw new IOException("Hermes did not confirm the logical session ID.");
+        var id = created.Field("session_id");
+        var storedId = created.Field("stored_session_id");
+        if (string.IsNullOrEmpty(id) || id != storedId)
+        {
+            var reference = string.IsNullOrEmpty(id) ? storedId : id;
+            var detail = string.IsNullOrEmpty(reference) ? "" : " Reported ID: " + reference + ".";
+            throw new DestinationUnavailableException("Hermes chat creation was not confirmed." + detail + " Check the chat list before choosing a chat.");
+        }
         return id;
     }
 
@@ -260,6 +279,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         reasoning = new(false, null, null);
         profileModel = default;
         endpoint = null;
+        ProfileDefaultEffort = null;
         signedOut = releasing = false;
         return Task.CompletedTask;
     }

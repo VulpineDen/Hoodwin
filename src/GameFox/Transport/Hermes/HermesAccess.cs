@@ -19,6 +19,7 @@ internal sealed class HermesMediaFailure(string message) : IOException(message)
 internal sealed class HermesAccess(string directory, HttpMessageHandler? handler = null) : IDisposable
 {
     internal const string Protocol = "hermes-gateway-v1";
+    internal const string AddressGuidance = "Enter a loopback HTTP or HTTPS Webapp URL. Remote connections require HTTPS.";
     const int JsonEnvelopeAllowanceBytes = 1024;
     const int MaxWebappJsonBytes = ResponseMedia.MaxBase64Characters + JsonEnvelopeAllowanceBytes;
     const int MaxMediaErrorBytes = 4096;
@@ -257,28 +258,39 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         var link = new TextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true, AccessibleName = "Hermes launch link" };
         var redeem = new Button { Text = "Use launch link", AutoSize = true };
         var web = new Button { Text = "Open Webapp sign-in", AutoSize = true };
-        var status = new Label { AutoSize = true };
         var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
         const int LaunchFieldWidth = 600;
         link.Width = LaunchFieldWidth;
         if (endpoint.IsLoopback) panel.Controls.AddRange([instructions, link, redeem]);
         panel.Controls.Add(new Label { AutoSize = true, Text = "Use Webapp sign-in if this Gateway requires a dashboard login." });
-        panel.Controls.AddRange([web, status]);
+        panel.Controls.Add(web);
         window.Controls.Add(panel);
         WebView2? view = null;
+        string? failure = null;
+        bool finishing = false;
         var finish = new Uri(endpoint, "gamefox-signin-complete");
-        void CompleteSignIn()
+        void CompleteSignIn(string? error = null)
         {
-            if (!lifetime.IsCancellationRequested) window.DialogResult = DialogResult.OK;
+            if (lifetime.IsCancellationRequested || finishing) return;
+            finishing = true;
+            failure = error;
+            window.BeginInvoke(() => window.DialogResult = error == null ? DialogResult.OK : DialogResult.Abort);
         }
         void Navigating(object? sender, CoreWebView2NavigationStartingEventArgs args)
         {
             if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri)) return;
+            if (uri.GetLeftPart(UriPartial.Authority) == endpoint.GetLeftPart(UriPartial.Authority) &&
+                System.Web.HttpUtility.ParseQueryString(uri.Query)["error"] is { Length: > 0 })
+            {
+                args.Cancel = true;
+                CompleteSignIn("Hermes Webapp reported a sign-in error. Choose Sign in to try again.");
+                return;
+            }
             if (uri.GetLeftPart(UriPartial.Path).TrimEnd('/') == finish.AbsoluteUri ||
                 uri.GetLeftPart(UriPartial.Path).TrimEnd('/') == endpoint.AbsoluteUri.TrimEnd('/'))
             {
                 args.Cancel = true;
-                window.BeginInvoke(CompleteSignIn);
+                CompleteSignIn();
             }
         }
         web.Click += async (_, _) =>
@@ -292,24 +304,41 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
                 await view.EnsureCoreWebView2Async();
                 if (lifetime.IsCancellationRequested) return;
                 view.CoreWebView2.NavigationStarting += Navigating;
+                view.CoreWebView2.NavigationCompleted += (_, args) =>
+                {
+                    if (!args.IsSuccess || args.HttpStatusCode >= (int)HttpStatusCode.BadRequest)
+                        CompleteSignIn(args.HttpStatusCode >= (int)HttpStatusCode.BadRequest
+                            ? $"Hermes Webapp sign-in returned HTTP {args.HttpStatusCode}."
+                            : "Could not load the Hermes sign-in page. " + args.WebErrorStatus);
+                };
+                var authApi = new Uri(endpoint, "api/auth/");
+                var authPage = new Uri(endpoint, "auth/");
+                view.CoreWebView2.WebResourceResponseReceived += (_, args) =>
+                {
+                    if (args.Response.StatusCode >= (int)HttpStatusCode.BadRequest && args.Request.Method == "POST" &&
+                        Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) && (authApi.IsBaseOf(uri) || authPage.IsBaseOf(uri)))
+                        CompleteSignIn($"Hermes Webapp sign-in returned HTTP {args.Response.StatusCode}.");
+                };
                 view.CoreWebView2.Navigate(new Uri(endpoint, "login?next=" + Uri.EscapeDataString(finish.AbsolutePath)).AbsoluteUri);
             }
             catch (Exception) when (lifetime.IsCancellationRequested) { }
-            catch (Exception) { view?.Dispose(); status.Text = "Could not open the Hermes sign-in window."; web.Enabled = true; }
+            catch (Exception) { CompleteSignIn("Could not open the Hermes sign-in window."); }
         };
         redeem.Click += async (_, _) =>
         {
             redeem.Enabled = false;
             try { await RedeemAsync(endpoint, link.Text.Trim(), lifetime.Token); CompleteSignIn(); }
             catch (Exception) when (lifetime.IsCancellationRequested) { }
-            catch (Exception) { link.Clear(); status.Text = "Could not redeem the link. Request a fresh one for this Webapp."; redeem.Enabled = true; }
+            catch (Exception) { CompleteSignIn("Could not redeem the link. Request a fresh one for this Webapp."); }
         };
         window.FormClosing += (_, _) =>
         {
             lifetime.Cancel();
             if (view?.CoreWebView2 != null) view.CoreWebView2.NavigationStarting -= Navigating;
         };
-        return window.ShowDialog() == DialogResult.OK;
+        var result = window.ShowDialog();
+        if (failure != null) throw new IOException(failure);
+        return result == DialogResult.OK;
     }
 
     public void Dispose() => http.Dispose();

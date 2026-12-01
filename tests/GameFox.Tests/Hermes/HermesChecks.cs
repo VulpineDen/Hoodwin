@@ -455,14 +455,12 @@ internal static class HermesChecks
             {
                 Children(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "Hermes launch link").Text = "invalid link";
                 ButtonIn(dialog, "Use launch link").PerformClick();
-                check("A rejected launch link keeps the sign-in dialog open for another attempt",
-                    dialog.Visible && Children(dialog).OfType<Label>().Any(l => l.Text.StartsWith("Could not redeem")));
-                dialog.Close();
             });
             ButtonIn(account, "Sign in").PerformClick();
             await drive;
-            check("Dismissing sign-in leaves the picker waiting on the same channel",
-                controller.PickerSignInRequired && !controller.PickerBusy && controller.HermesPicker == signedOutChannel);
+            check("A rejected launch link closes sign-in and returns the error to the picker for retry",
+                controller.PickerSignInRequired && !controller.PickerBusy && controller.HermesPicker == signedOutChannel &&
+                controller.PickerMessage.Contains("Could not redeem") && ButtonIn(account, "Sign in").Enabled);
             int lists = gateway.Count("profiles.list");
             drive = DriveSignIn();
             ButtonIn(account, "Sign in").PerformClick();

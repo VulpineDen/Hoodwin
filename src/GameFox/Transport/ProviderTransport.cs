@@ -3,6 +3,7 @@ internal sealed record ChatChoice(string Id, string Title, string? WorkingDirect
     public string? BackingSessionId { get; init; }
     public OpenClawReasoning? OpenClawReasoning { get; init; }
     public string? PickerLabel { get; init; }
+    public string LauncherTitle => PickerLabel ?? Title;
     public string DisplayTitle => PickerLabel ?? (WorkingDirectory == null ? Title : $"{Title}   ·   {WorkingDirectory}");
     public override string ToString() => DisplayTitle;
 }

@@ -70,7 +70,7 @@ public partial class LauncherView
     void RenderCodexCard(bool ready, bool signedIn, bool edit)
     {
         bool codex = Current is CodexProvider;
-        AccountCard.Visibility = codex ? Visibility.Collapsed : Visibility.Visible;
+        AccountCard.Visibility = Current is CodexProvider or HermesProvider ? Visibility.Collapsed : Visibility.Visible;
         CodexCard.Visibility = AnotherFolder.Visibility = codex ? Visibility.Visible : Visibility.Collapsed;
         if (Current is not CodexProvider local) return;
 

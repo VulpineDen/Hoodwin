@@ -34,8 +34,10 @@ internal sealed class HermesProvider(HermesAccess access) : ITransportProvider
         TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress)
     {
         try { return new(await Channel.CreateAsync(preparation, token)); }
+        catch (DestinationUnavailableException) { throw; }
+        catch (HermesRefusal ex) { throw new DestinationUnavailableException("Hermes declined to create the chat. " + ex.Message); }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.WebSockets.WebSocketException)
-        { throw new DestinationUnavailableException("Hermes chat creation was not confirmed. Refresh the list before choosing a chat. " + (ex is HermesRefusal ? ex.Message : "")); }
+        { throw new DestinationUnavailableException("Hermes chat creation was not confirmed. Check the chat list before choosing a chat."); }
     }
 
     HermesTurn? active;
