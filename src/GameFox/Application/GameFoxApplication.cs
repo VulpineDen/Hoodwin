@@ -1,7 +1,7 @@
 internal sealed class GameFoxApplication : ApplicationContext
 {
     readonly SetupController controller;
-    readonly MainSettingsForm settings;
+    readonly LauncherForm settings;
     readonly NotifyIcon tray;
     readonly Icon trayIcon = new(GameFoxForm.ApplicationIcon, SystemInformation.SmallIconSize);
     readonly ToolStripMenuItem overlayItem;
@@ -28,9 +28,9 @@ internal sealed class GameFoxApplication : ApplicationContext
             services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
             games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
             conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
-        settings = new MainSettingsForm(controller);
+        settings = new LauncherForm(controller, ExitThread);
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Settings", null, (_, _) => ShowSettings());
+        menu.Items.Add("Open GameFox", null, (_, _) => ShowSettings());
         overlayItem = new ToolStripMenuItem("Overlay On") { CheckOnClick = false };
         overlayItem.Click += (_, _) => controller.SetOverlay(!controller.Settings.OverlayEnabled);
         menu.Items.Add(overlayItem);
@@ -40,7 +40,6 @@ internal sealed class GameFoxApplication : ApplicationContext
         tray.BalloonTipClicked += (_, _) => ShowSettings();
         const int overlayWarningDurationMs = 6_000;
         overlay = new OverlayController(controller, processes, message => tray.ShowBalloonTip(overlayWarningDurationMs, "GameFox", message, ToolTipIcon.Warning));
-        settings.TrayRequested += settings.Hide;
         settings.FormClosing += (_, e) => {
             if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; settings.Hide(); }
             else if (!exiting) ExitThread();
@@ -51,9 +50,8 @@ internal sealed class GameFoxApplication : ApplicationContext
         _ = settings.Handle;
         settings.BeginInvoke(async () => {
             monitor.Start();
-            await controller.StartAsync();
-            if (exiting || controller.Games?.Current != null) return;
-            if (controller.ConnectionNeedsAttention || controller.State == ConnectionState.ChooseChat) ShowSettings();
+            ShowSettings();
+            await controller.StartAsync(browseOnly: true);
         });
     }
 
@@ -67,7 +65,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         tray.Text = controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
             ? "GameFox — " + controller.State : "GameFox";
         const int connectionWarningDurationMs = 7_000;
-        if (controller.State != lastState && controller.ConnectionNeedsAttention)
+        if (controller.State != lastState && controller.ConnectionNeedsAttention && !controller.CancellingConnection)
             tray.ShowBalloonTip(connectionWarningDurationMs, "GameFox — connection needs attention", controller.Message, ToolTipIcon.Warning);
         lastState = controller.State;
     }

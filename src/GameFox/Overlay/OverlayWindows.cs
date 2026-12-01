@@ -316,7 +316,7 @@ internal sealed partial class ChatOverlay : W.Window
         else
             status.Text = controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach to a game to open its chat.";
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
-        if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + archiveNotice + " Open Settings > Memory to retry.";
+        if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + archiveNotice + " Open Preferences > Memory to retry.";
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;
         if (conversation?.RestartNotice is { } notice) status.Text += "\n" + notice;
         RenderAttachment();

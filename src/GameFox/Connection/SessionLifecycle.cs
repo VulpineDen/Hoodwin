@@ -63,7 +63,7 @@ internal sealed partial class SetupController
         }
         catch (Exception ex)
         {
-            Set(ConnectionState.ServiceError, "History could not be saved. Open Settings > Memory to retry. " + ex.Message);
+            Set(ConnectionState.ServiceError, "History could not be saved. Open Preferences > Memory to retry. " + ex.Message);
         }
     }
 
@@ -76,7 +76,7 @@ internal sealed partial class SetupController
         if (conversation?.ArchiveNotice is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
         if (conversation?.Pending != null)
         {
-            if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, "The game ended with an interrupted operation. Use Connect.");
+            if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, "The game ended with an interrupted operation. Press FOX IT!.");
             return;
         }
         _cleanupRequested = false;

@@ -114,7 +114,7 @@ internal sealed class OverlayController : IDisposable
     {
         if (attaching || !controller.CanAttach)
         {
-            Notify("GameFox is busy or its last operation was interrupted. Use Connect before attaching again.");
+            Notify("GameFox is busy or its last operation was interrupted. Press FOX IT! before attaching again.");
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);
@@ -439,7 +439,7 @@ internal sealed class OverlayController : IDisposable
         if (configured != desired) {
             configured = desired;
             var error = hotkeys.Configure(desired.OverlayEnabled, desired.AttachHotkey, desired.ChatHotkey, desired.ScreenshotHotkey, desired.RegionHotkey);
-            if (error != null) report(error + ". All hotkeys are disabled. Choose another combination in Settings.");
+            if (error != null) report(error + ". All hotkeys are disabled. Choose another combination in Preferences.");
         }
         if (!settings.OverlayEnabled) { activeCapture?.Cancel(); CloseChat(); HidePreview(); toast.Hide(); response.Hide(); return; }
         TrackVisibility();

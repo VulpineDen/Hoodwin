@@ -54,6 +54,7 @@ internal static class NewChatChecks
         {
             while (!startup.IsCompleted && !Observed(folder, "exchange_inspect", "not_ready")) await Task.Delay(20);
             if (startup.IsCompleted) throw new IOException("Fixture missed the pending thread shell.");
+            check("Attach stays unavailable on an unmounted saved-chat shell (" + fallback + ")", !controller.CanAttach);
             await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync(fallback switch {
                 MissingChatPage.LateHome => "history.replaceState(null,'','/')",
                 MissingChatPage.DifferentThread => $"history.replaceState(null,'','/c/{OtherChat}')",
@@ -76,7 +77,7 @@ internal static class NewChatChecks
         }
         check($"deleted chat ({fallback}) offers the picker without sending or retaining a receipt",
             controller.State == ConnectionState.Unavailable && controller.HandshakeStatus == "Chat not found" &&
-            controller.Message.Contains("Choose or create chat") && controller.CanOpenChatPicker &&
+            controller.Message.Contains("accessible conversation") && controller.CanOpenChatPicker &&
             controller.CanConnect && !controller.CanDisconnect && sends.Count == 0 && services.Pending == null &&
             store.Load().ConversationId == Chat);
         await controller.OpenChatPickerAsync();
@@ -137,7 +138,7 @@ internal static class NewChatChecks
         bool connects = outcome is Outcome.Connect or Outcome.RestoredIntroduction;
         if (connects)
             check("startup preserves the restored service draft and offers Use new chat", controller.State == ConnectionState.Unavailable &&
-                controller.Message.Contains("Use new chat") && sends.Count == 0);
+                controller.Message.Contains("+ New chat") && sends.Count == 0);
         await controller.OpenChatPickerAsync();
         var selecting = controller.NewChatAsync();
         if (outcome == Outcome.EditAfterCheck)

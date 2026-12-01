@@ -119,7 +119,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         { invalidated = true; throw Replaced(); }
         return row;
     }
-    internal static DestinationUnavailableException Replaced() => new("This OpenClaw session changed or is unavailable. Use Choose or create chat to select it again.");
+    internal static DestinationUnavailableException Replaced() => new("This OpenClaw session changed or is unavailable. Choose the conversation again in the main window.");
 
     ChatChoice? Chat(JsonElement row)
     {

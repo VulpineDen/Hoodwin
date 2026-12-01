@@ -9,6 +9,7 @@ internal sealed partial class SetupController
     CancellationTokenSource? _gameSetup;
     bool _connecting, _gameTouched, _gamePageReady, _releasingGame;
     string? _gameError;
+    string? _accessibleChat;
     public string HandshakeStatus { get; private set; } = "Not checked";
     public bool ChatPickerOpen => PickerOpen;
 
@@ -19,6 +20,7 @@ internal sealed partial class SetupController
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _connectionReady = ready;
         _connecting = true;
+        _accessibleChat = null;
         _connectionActive = true;
         services?.Invalidate();
         HandshakeStatus = Settings.HasSelection ? "Checking…" : "Select a chat";
@@ -29,7 +31,7 @@ internal sealed partial class SetupController
                 selection = selection with { ReasoningEffort = effort };
             await CheckAsync(selection, allowExchange: Settings.HasSelection, explicitNewChat: confirmed is { Id: null });
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
-            var verified = _connectionActive && services?.IsVerified(Settings.ConversationId) == true;
+            var verified = !AttemptCancelled && _connectionActive && services?.IsVerified(Settings.ConversationId) == true;
             if (!verified) _connectionActive = false;
             HandshakeStatus = verified ? "Verified · " + services!.NameFor(Settings.ConversationId) : State switch
             {
@@ -42,6 +44,7 @@ internal sealed partial class SetupController
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
             if (verified && _connectionActive)
             {
+                _accessibleChat = Settings.ConversationId;
                 ready.TrySetResult(true);
                 Set(games?.Current == null ? ConnectionState.Idle : _gamePageReady ? ConnectionState.Ready : ConnectionState.Connected);
             }
@@ -80,7 +83,7 @@ internal sealed partial class SetupController
             setup.Token.ThrowIfCancellationRequested();
             if (attachment != _attachmentId || !_connectionActive) return;
             if (page?.State != "signedIn" || !page.Matches(Settings.ConversationId))
-                throw new IOException("The selected gameplay chat is unavailable. Open Settings and use Connect.");
+                throw new IOException("The selected gameplay chat is unavailable. Open GameFox and press FOX IT!.");
             _gamePageReady = true;
             Set(ConnectionState.Ready);
         }
@@ -111,7 +114,7 @@ internal sealed partial class SetupController
         finally { _releasingGame = false; Changed?.Invoke(); }
     }
 
-    void GameplayFailed() => ReportGameplayFailure("The gameplay browser stopped. Open Settings and use Connect.");
+    void GameplayFailed() => ReportGameplayFailure("The gameplay browser stopped. Open GameFox and press FOX IT!.");
 
     void ReportGameplayFailure(string reason)
     {

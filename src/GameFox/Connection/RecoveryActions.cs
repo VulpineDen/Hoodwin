@@ -32,7 +32,7 @@ internal sealed partial class SetupController
         return finished;
     }
 
-    async Task RestartConnectionAsync(ChatSelection? replacement = null, bool keepAttachment = false, bool disconnect = false)
+    async Task RestartConnectionAsync(ChatSelection? replacement = null, bool disconnect = false)
     {
         if (!CanReconnect || _lifetime.IsCancellationRequested) return;
         var finished = _resetFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,7 +51,7 @@ internal sealed partial class SetupController
             while (!_preparingExit && (HasActiveWork || _drainingQueued))
             {
                 if (Environment.TickCount64 >= drainUntil)
-                    throw new IOException("The previous operation is still stopping. Use Connect when it has stopped.");
+                    throw new IOException("The previous operation is still stopping. Press FOX IT! when it has stopped.");
                 await Task.Delay(OperationDrainPollIntervalMs, _lifetime.Token);
             }
             if (_preparingExit) return;
@@ -65,14 +65,7 @@ internal sealed partial class SetupController
                     return;
                 }
             }
-            bool detach = _disconnectRequested || !keepAttachment;
-            if (detach) await ResetGameSessionAsync(attachmentReleased: replacement != null);
-            else
-            {
-                _attachmentId = null;
-                _gamePageReady = false;
-                _gameError = null;
-            }
+            await ResetGameSessionAsync(attachmentReleased: replacement != null);
             if (_preparingExit) return;
             using (var reset = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
             {
@@ -80,7 +73,7 @@ internal sealed partial class SetupController
                 reset.CancelAfter(TimeSpan.FromSeconds(ReconnectBrowserResetTimeoutSeconds)); _operation = reset;
                 try
                 {
-                    if (detach) BrowserRecoveryStarted?.Invoke();
+                    BrowserRecoveryStarted?.Invoke();
                     await ReleaseGameplayAsync();
                     if (_initialized || _browserTouched || Connection.NeedsRecovery)
                     {
@@ -92,24 +85,19 @@ internal sealed partial class SetupController
                 }
                 finally { FinishOperation(); }
             }
-            if (replacement != null)
+            if (AttemptCancelled) _disconnectRequested = true;
+            if (replacement != null && !AttemptCancelled)
             {
                 SaveSelection(replacement);
                 ActivateScope(Settings.Scope);
             }
             if (_disconnectRequested)
             {
-                if (!detach) await ResetGameSessionAsync();
                 _connectionActive = false;
                 _gameError = null;
                 HandshakeStatus = "Not checked";
                 Set(ConnectionState.Disconnected, "Disconnected.");
                 return;
-            }
-            if (games?.Current != null)
-            {
-                _attachmentId = Guid.NewGuid().ToString("N");
-                _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
             }
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _preparingExit) { return; }
@@ -123,10 +111,7 @@ internal sealed partial class SetupController
         }
         if (_preparingExit) return;
         if (!manageLifecycle) { _connectionActive = false; await CheckAsync(Settings.SelectedChat); return; }
-        var attachment = _attachmentId;
-        var connection = StartConnectionAsync(replacement);
-        if (attachment != null) await PrepareGameplayAsync(attachment);
-        await connection;
+        await StartConnectionAsync(replacement);
     }
 
     public async Task StopWaitingAsync(string reason = "explicit_stop")
@@ -163,7 +148,7 @@ internal sealed partial class SetupController
                 _connectionActive = false;
                 HandshakeStatus = "Not checked";
             }
-            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Use Connect when ready. Recovery record: " + savedRecord);
+            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Press FOX IT! when ready. Recovery record: " + savedRecord);
         }
         catch (Exception ex)
         {

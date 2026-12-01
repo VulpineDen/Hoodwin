@@ -1,5 +1,5 @@
 internal sealed record PageSnapshot(string State, ChatChoice[] Chats, string Path, bool Draft = false,
-    RestoredServiceDraft? ServiceDraft = null, string? PageTitle = null);
+    RestoredServiceDraft? ServiceDraft = null, string? PageTitle = null, string? ErrorMessage = null, bool WaitingForThread = false);
 internal interface ISetupBrowser : IDisposable
 {
     Task InitializeAsync(CancellationToken token);
@@ -7,6 +7,7 @@ internal interface ISetupBrowser : IDisposable
     Task<PageSnapshot> ReadAsync(CancellationToken token);
     Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadAsync(token);
     void ShowSignIn();
+    bool SignInVisible => true;
     void HideSignIn();
 }
 
@@ -76,7 +77,7 @@ internal sealed class ChatGptProvider : ITransportProvider
             if (draft == null || !(draft.IsRequestedIntroduction || await draft.MatchesLocalRequestAsync(dataDirectory, token)))
                 throw new DestinationUnavailableException("The new-chat page contains a draft or attachment. It was preserved. Select an existing chat instead.");
             if (!explicitCreation)
-                throw new DestinationUnavailableException("A GameFox draft is on the new-chat page. Choose or create chat, then select Use new chat to start a fresh connection.");
+                throw new DestinationUnavailableException("A GameFox draft is on the new-chat page. Select + New chat and press FOX IT! to start a fresh connection.");
             replaceDraftKey = draft.Key;
         }
         return replaceDraftKey;
@@ -118,6 +119,7 @@ internal sealed class ChatGptProvider : ITransportProvider
             host.ShowSignIn();
             return false; // The browser stays open while the existing monitor observes sign-in.
         }
+        public bool SignInVisible => host.SignInVisible;
         public void HideSignIn() => host.HideSignIn();
         public Task ReleaseAsync(CancellationToken token)
         {
@@ -134,7 +136,7 @@ internal sealed class ChatGptProvider : ITransportProvider
             LastPage = page;
             var path = page.Path.TrimEnd('/');
             var id = path.StartsWith("/c/", StringComparison.Ordinal) ? ParseId(path["/c/".Length..]) : null;
-            return new(page.State, page.Chats, id, path.Length == 0, page.PageTitle);
+            return new(page.State, page.Chats, id, path.Length == 0, page.PageTitle, page.ErrorMessage, page.WaitingForThread);
         }
         public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status)
         {

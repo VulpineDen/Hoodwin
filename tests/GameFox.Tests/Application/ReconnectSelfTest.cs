@@ -25,6 +25,7 @@ internal static class ReconnectSelfTest
                 timeout.Value = 37;
                 Descendants(form).OfType<Button>().Single(b => b.AccessibleName == "Apply handshake timeout").PerformClick();
                 await Until(() => !f.Controller.Busy && f.Controller.State == ConnectionState.Idle);
+                Check("saving a timeout leaves the existing handshake untouched", f.Browser.Exchanges == 1 && f.Controller.LauncherConnected);
                 using var bitmap = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
                 bitmap.Save(Path.Combine(directory, "main-settings-reconnect.png"));
@@ -34,7 +35,7 @@ internal static class ReconnectSelfTest
             await f.Controller.SelectAsync(Chat);
             await f.Controller.CloseChatPickerAsync();
             Check("configured timeout persists through reconnect and conversation selection",
-                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 3);
+                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 2);
             bool rejected = false;
             try { await f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
             Check("out-of-range timeout edits leave the saved preference unchanged",
@@ -257,6 +258,8 @@ internal static class ReconnectSelfTest
             f.Browser.ServiceGate = new();
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             await f.Controller.SetHandshakeTimeoutSeconds(1);
+            Check("editing the timeout leaves the established connection active", f.Controller.LauncherConnected && f.Browser.ServiceCancellations == 0);
+            await f.Controller.ReconnectAsync();
             Check("the saved nondefault deadline controls the handshake and its error message",
                 elapsed.Elapsed >= TimeSpan.FromMilliseconds(800) && elapsed.Elapsed < TimeSpan.FromSeconds(4) &&
                 f.Browser.ServiceCancellations == 1 && f.Controller.Message.Contains("within 1 second.") &&

@@ -30,7 +30,7 @@ internal sealed partial class SetupController
         {
             if (State is ConnectionState.ServiceError or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.SignInRequired or ConnectionState.SessionUnknown)
             {
-                conversation.SetWaitingError("Not sent. Connection setup failed. Use Connect before attaching again; your next draft is kept.");
+                conversation.SetWaitingError("Not sent. Connection setup failed. Press FOX IT! before attaching again; your next draft is kept.");
                 conversation.RefreshPresentation();
                 Changed?.Invoke();
             }

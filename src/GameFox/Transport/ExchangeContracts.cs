@@ -33,14 +33,14 @@ internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure, string 
         OrdinaryTurnFailure.ObservationInterrupted => "Observation stopped when the conversation changed.",
         OrdinaryTurnFailure.ImageUnsupported => "The selected model does not accept images. This message was not sent.",
         OrdinaryTurnFailure.DraftTooLarge => $"The draft exceeds the {provider} attachment or frame limit. Nothing was sent.",
-        OrdinaryTurnFailure.ModelUnavailable => "The saved Codex model or reasoning effort is unavailable. Choose an available option in Settings.",
+        OrdinaryTurnFailure.ModelUnavailable => "The saved Codex model or reasoning effort is unavailable. Choose an available option in the main window.",
         OrdinaryTurnFailure.CancelledBeforeSend => "Cancelled before sending.",
         _ => throw new ArgumentOutOfRangeException(nameof(failure))
     };
 }
 internal sealed class SavedChatUnavailableException() : IOException(Guidance)
 {
-    internal const string Guidance = "The saved chat could not be found. Use Choose or create chat to create a new chat or select an existing one.";
+    internal const string Guidance = "The saved chat could not be found. Choose an accessible conversation or select + New chat, then press FOX IT!.";
 }
 internal interface IServiceBrowser
 {

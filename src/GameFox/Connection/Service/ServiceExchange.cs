@@ -56,7 +56,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public async Task RecoverPendingAsync(CancellationToken token, Action<ServiceProgress>? progress = null)
     {
         Load();
-        if (Pending != null) throw new IOException("Previous service requests are not resumed. Use Connect before attaching again.");
+        if (Pending != null) throw new IOException("Previous service requests are not resumed. Press FOX IT! before attaching again.");
         await Task.CompletedTask;
     }
 
@@ -90,7 +90,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public Task<ServiceReceipt> IntroduceAsync(HandshakeDeadline deadline, Action<ServiceProgress> progress, string? replaceDraftKey, string? chat = null)
     {
         Load();
-        if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Use Connect.");
+        if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!.");
         var text = Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id ? AcknowledgedIntroduction : Introduction;
         var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", text, chat)
             { Scope = Scope, ReplaceDraftKey = replaceDraftKey };
@@ -105,7 +105,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         var context = game?.ContextKey ?? "connection";
         if (Pending != null)
         {
-            throw new InvalidOperationException("The previous service request was interrupted. Use Connect; it will not be read or resent.");
+            throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!; it will not be read or resent.");
         }
         if (game == null && IsVerified(chat)) return chat!;
         if (game != null && !NeedsGame(chat, game)) return chat!;
@@ -176,7 +176,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         if (request.Kind == "introduction") return receipt;
         var name = AgentIdentity.Validate(receipt.AgentName);
         if (requireName && name == null)
-            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Use Connect.");
+            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Press FOX IT!.");
         verifiedChat = receipt.ConversationId;
         if (request.Kind == "game") refreshGame = false;
         identityChat = receipt.ConversationId;

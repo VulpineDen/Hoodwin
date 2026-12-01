@@ -10,7 +10,7 @@ internal static class Program
         } else {
             using var singleInstance = new Mutex(true, "Local\\GameFox.Stage1", out bool firstInstance);
             if (!firstInstance) {
-                MessageBox.Show("GameFox is already running. Open Settings from its system tray icon.", "GameFox");
+                MessageBox.Show("GameFox is already running. Open GameFox from its system tray icon.", "GameFox");
                 return;
             }
             Application.Run(new GameFoxApplication());

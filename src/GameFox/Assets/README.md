@@ -12,6 +12,17 @@ to three times their respective reference sizes.
 It includes 32-bit frames at 16, 20, 24, 28, 32, 40, 48, 64, 96, 128 and
 256 pixels. All build inputs are in this directory.
 
+## Provider icons
+
+The desktop provider selector embeds the publisher artwork for each product.
+
+| Asset | Publisher source |
+| --- | --- |
+| `provider-chatgpt.png` | Lossless PNG encoding of the [ChatGPT touch icon](https://cdn.oaistatic.com/assets/apple-touch-icon-mz9nytnj.webp) from OpenAI. |
+| `provider-codex.png` | OpenAI Windows package `OpenAI.Codex` 26.1120.6357.0, `webview/assets/codex-app-ga-logo.dfddfb85d7.png` inside the application archive. |
+| `provider-hermes.png` | [Hermes Agent website icon](https://github.com/NousResearch/hermes-agent/blob/main/website/static/img/apple-touch-icon.png) from Nous Research. |
+| `provider-openclaw.png` | [OpenClaw Control UI icon](https://github.com/openclaw/openclaw/blob/main/ui/public/apple-touch-icon.png) from OpenClaw. |
+
 ## Image-loading fox
 
 `fox-image-placeholder.png` is the bundled, transparent image-loading mascot.

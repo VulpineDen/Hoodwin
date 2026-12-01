@@ -162,7 +162,7 @@ internal sealed class UserConversation : IDisposable
         ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null)
     {
         if (Pending != null || Waiting?.Turn != preparedTurn)
-            throw new IOException("The previous request was interrupted. Use Connect; its old response will not be read and it will not be resent.");
+            throw new IOException("The previous request was interrupted. Press FOX IT!; its old response will not be read and it will not be resent.");
         if (preparedTurn != null && preparedTurn.Chat != chat)
             throw new InvalidOperationException("The waiting message belongs to a different conversation.");
         if (string.IsNullOrWhiteSpace(text) && image == null) return;

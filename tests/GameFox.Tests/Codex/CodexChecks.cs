@@ -213,7 +213,7 @@ internal static class CodexChecks
                 await controller.ConnectAsync();
                 await controller.MonitorAsync();
                 check("A busy chat asks the user to quit Codex and retry Connect without polling or sending",
-                    controller.Message.Contains("This chat is in use. Please quit the Codex desktop app, then click Connect again.") &&
+                    controller.Message.Contains("This chat is in use. Please quit the Codex desktop app, then press FOX IT! again.") &&
                     controller.CanConnect && !controller.Busy && Count("thread/resume") == resumeCount + 1 &&
                     Count("turn/start") == before && Count("thread/queue/add") == 0);
             }

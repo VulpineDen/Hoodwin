@@ -4,7 +4,7 @@ using System.Text.Json;
 internal sealed class HandshakeTimeoutException(TimeSpan? timeout = null) : IOException(
     "The handshake did not finish within " + (timeout ?? HandshakeDeadline.Timeout).TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
     ((timeout ?? HandshakeDeadline.Timeout).TotalSeconds == 1 ? " second." : " seconds.") +
-    " Use Connect, then attach again when ready. No message was resent.")
+    " Press FOX IT!, then attach again when ready. No message was resent.")
 {
     public const string ReasonCode = "handshake_timeout";
     public TimeSpan Timeout { get; } = timeout ?? HandshakeDeadline.Timeout;

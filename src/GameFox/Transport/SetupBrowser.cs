@@ -27,6 +27,7 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
     private ulong _latestNavigationId;
 
     public bool NeedsRecovery { get; private set; }
+    public bool SignInVisible => _authenticationVisible;
     public event Action? Failed;
     internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
     internal WebView2 BrowserControl => _web;
@@ -148,7 +149,7 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         if (_shuttingDown || version != _generation || NeedsRecovery) return;
         _browserErrorCode = errorCode;
         NeedsRecovery = true;
-        _navigationError = "The ChatGPT browser stopped responding. Use Connect before attaching again.";
+        _navigationError = "The ChatGPT browser stopped responding. Press FOX IT! before attaching again.";
         _browserLifetime.Cancel();
         Failed?.Invoke();
     }

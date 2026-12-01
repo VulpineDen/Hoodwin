@@ -1,7 +1,18 @@
 (metadataOnly => {
   // Read only rendered UI. Never access cookies, tokens, private APIs, or chat messages.
-  if (location.origin !== 'https://chatgpt.com') return { state: 'signIn', chats: [], path: '' };
   const visible = e => !!e && !!e.getClientRects().length;
+  const accountPage = location.origin === 'https://auth.openai.com' ||
+    (location.origin === 'https://chatgpt.com' && location.pathname.startsWith('/auth/'));
+  if (metadataOnly && accountPage) {
+    const error = [...document.querySelectorAll('[role="alert"], [data-testid="error-message"]')]
+      .find(node => visible(node) && node.textContent.trim());
+    if (error || /(?:^|\/)error(?:\/|$)/.test(location.pathname)) {
+      const maxSignInErrorChars = 240;
+      return { state: 'authError', chats: [], path: '', errorMessage:
+        error?.innerText?.trim().slice(0, maxSignInErrorChars) || 'The provider reported a sign-in error.' };
+    }
+  }
+  if (location.origin !== 'https://chatgpt.com') return { state: 'signIn', chats: [], path: '' };
   const outsideMessages = e => !e.closest('[data-message-author-role], [data-chatgpt-search-unit-key], [data-turn-key]');
   const hasVisible = selector => [...document.querySelectorAll(selector)].some(visible);
   const login = hasVisible('[data-testid="login-button"], [data-testid="signup-button"], a[href^="/auth/login"]') ||
@@ -32,6 +43,9 @@
   const state = verification ? 'verification' : login ? 'signIn' : unavailable ? 'unavailable' : account && composer ? 'signedIn' : 'loading';
   const snapshot = { state, chats, path: location.pathname, pageTitle: document.title.trim().slice(0, maxChatTitleChars) };
   if (metadataOnly) return snapshot;
+  // A deleted thread can briefly show an authenticated composer at its old URL.
+  snapshot.waitingForThread = state === 'signedIn' && location.pathname.startsWith('/c/') &&
+    !document.querySelector('main [data-message-author-role]');
   const text = editor?.innerText || editor?.value || '';
   const attachment = [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||
     !!editor?.closest('form')?.querySelector('img');

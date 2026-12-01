@@ -34,7 +34,7 @@ internal class MainSettingsForm : GameFoxForm
     int displayedTimeout;
     readonly CheckBox experimentalText = new() { Text = "Experimental Text Render", AutoSize = true };
     public event Action? TrayRequested;
-    public MainSettingsForm(SetupController controller)
+    public MainSettingsForm(SetupController controller, bool preferencesOnly = false)
     {
         this.controller = controller;
         var activeChatHeadingMargin = new Padding(3, 18, 3, 8);
@@ -79,16 +79,37 @@ internal class MainSettingsForm : GameFoxForm
         };
         tray.Click += (_, _) => TrayRequested?.Invoke();
         handshakeTimeout.ValueChanged += (_, _) => applyTimeout.Enabled = controller.CanReconnect && handshakeTimeout.Value != controller.Settings.HandshakeTimeoutSeconds;
-        applyTimeout.Click += async (_, _) => {
+        async Task SaveTimeoutAsync()
+        {
             try { await controller.SetHandshakeTimeoutSeconds((int)handshakeTimeout.Value); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Render(); status.Text = "Could not save handshake timeout. " + ex.Message; }
-        };
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Render();
+                if (preferencesOnly) MessageBox.Show(this, ex.Message, "Could not save handshake timeout", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else status.Text = "Could not save handshake timeout. " + ex.Message;
+            }
+        }
+        applyTimeout.Click += async (_, _) => await SaveTimeoutAsync();
         overlay.CheckedChanged += (_, _) => { if (!rendering) controller.SetOverlay(overlay.Checked); };
         experimentalText.CheckedChanged += (_, _) => {
             if (rendering) return;
             try { controller.SetExperimentalTextRender(experimentalText.Checked); Render(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Render(); status.Text = "Could not save text-render preference. " + ex.Message; }
         };
+        if (preferencesOnly)
+        {
+            // Only independent preferences are reachable while the launcher owns the destination.
+            Text = "GameFox — Preferences";
+            connection.Text = "General";
+            applyTimeout.Visible = false;
+            handshakeTimeout.Leave += async (_, _) => await SaveTimeoutAsync();
+            FormClosing += async (_, _) => await SaveTimeoutAsync();
+            var general = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = SettingsLayout.PagePadding,
+                FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+            general.Controls.AddRange([timeoutRow, overlay, experimentalText]);
+            panel.Visible = false;
+            connection.Controls.Add(general);
+        }
         controller.Changed += Render;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
         Disposed += (_, _) => { controller.Changed -= Render; if (controller.Conversation != null) controller.Conversation.Changed -= Render; };

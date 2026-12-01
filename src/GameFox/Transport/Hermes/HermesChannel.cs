@@ -91,7 +91,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         Bind(resumed, id);
         if (resumed.Member("pending") is { ValueKind: JsonValueKind.Array } queue &&
             queue.EnumerateArray().Any(p => p.Field("status") == "unknown"))
-            throw new DestinationUnavailableException("Hermes has an unresolved admission in this chat. Resolve it in Hermes, then use Connect.");
+            throw new DestinationUnavailableException("Hermes has an unresolved admission in this chat. Resolve it in Hermes, then press FOX IT!.");
         var info = resumed.Member("info");
         await ReadModelSupportAsync(info, token);
         return View();

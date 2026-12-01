@@ -29,7 +29,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
 
     public Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string directory, CancellationToken token)
     {
-        if (!explicitCreation) throw new DestinationUnavailableException("Codex chat creation is unconfirmed. Choose or create chat to start a new one explicitly.");
+        if (!explicitCreation) throw new DestinationUnavailableException("Codex chat creation is unconfirmed. Select + New chat and press FOX IT! to start a new one explicitly.");
         return Task.FromResult(selection.WorkingDirectory);
     }
 
@@ -121,7 +121,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
 internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChannel
 {
     CodexRpc? rpc;
-    public CodexRpc Rpc => rpc is { Closed: false } current ? current : throw new IOException("The local Codex process stopped. Use Connect.");
+    public CodexRpc Rpc => rpc is { Closed: false } current ? current : throw new IOException("The local Codex process stopped. Press FOX IT!.");
     public ProviderScope? Scope { get; private set; }
     public string? ThreadId { get; private set; }
     string? title, cwd, runtimeStatus;
@@ -195,7 +195,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
             status?.Invoke("Opening the selected Codex chat…");
             JsonElement result;
             try { result = await Rpc.CallAsync("thread/resume", new { threadId = id, excludeTurns = true }, token); }
-            catch (CodexRpcException ex) when (!ex.WriterConflict) { throw new DestinationUnavailableException("The selected Codex chat could not be resumed. Check the selection in Settings."); }
+            catch (CodexRpcException ex) when (!ex.WriterConflict) { throw new DestinationUnavailableException("The selected Codex chat could not be resumed. Check the selection in the main window."); }
             Bind(result.GetProperty("thread"), id);
             CurrentModel = result.Field("model");
             CurrentEffort = result.Field("reasoningEffort");

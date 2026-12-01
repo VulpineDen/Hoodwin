@@ -52,7 +52,7 @@ internal sealed partial class SetupController
             catch (OperationCanceledException) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
             {
-                ConnectionFailed(ConnectionState.Error, "Could not apply the Codex model settings. Use Connect to check the chat. " + ex.Message);
+                ConnectionFailed(ConnectionState.Error, "Could not apply the Codex model settings. Press FOX IT! to check the chat. " + ex.Message);
                 return;
             }
             finally { FinishOperation(); }

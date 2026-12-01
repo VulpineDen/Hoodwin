@@ -148,7 +148,7 @@ internal sealed partial class ChatOverlay
         retry.Content = "Connect";
         retry.IsEnabled = controller.CanConnect;
         retry.Visibility = !controller.Busy && (controller.HasQueuedMessage || pending != null) ? W.Visibility.Visible : W.Visibility.Collapsed;
-        if (unsent && !controller.Busy) status.Text += "\nPrevious image not sent. Use Connect or discard the image. It will stay unsent.";
+        if (unsent && !controller.Busy) status.Text += "\nPrevious image not sent. Press FOX IT! or discard the image. It will stay unsent.";
         else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\nConnection interrupted. Connect will not resend the message or read its old response.";
         if (attachmentNotice.Length > 0) status.Text += "\n" + attachmentNotice;
     }

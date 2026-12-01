@@ -222,7 +222,7 @@ internal sealed partial class SetupBrowser
             }
             if (_current.MayHaveSent)
             {
-                throw Failure("missing_baseline", "The active request has no submission baseline. Use Connect before trying a new attachment. No message was resent.");
+                throw Failure("missing_baseline", "The active request has no submission baseline. Press FOX IT! before trying a new attachment. No message was resent.");
             }
             var ids = result.GetProperty("ids").EnumerateArray().Select(id => id.GetString()!).ToArray();
             _current = _current with { BaselineIds = ids };
@@ -305,7 +305,7 @@ internal sealed partial class SetupBrowser
             {
                 if (_sendPhaseElapsed.Elapsed >= s_submissionTimeout)
                 {
-                    throw Failure("request_not_observed", "The active send could not be confirmed. Use Connect before trying again. No message was resent.");
+                    throw Failure("request_not_observed", "The active send could not be confirmed. Press FOX IT! before trying again. No message was resent.");
                 }
                 return;
             }
@@ -336,7 +336,7 @@ internal sealed partial class SetupBrowser
             {
                 if (_adapterReason == "send_already_dispatched")
                 {
-                    throw Failure("adapter_error", "This active operation already dispatched Send. Use Connect before trying again. No message was resent.");
+                    throw Failure("adapter_error", "This active operation already dispatched Send. Press FOX IT! before trying again. No message was resent.");
                 }
                 _current = _current with { MayHaveSent = false };
                 SaveCheckpoint(_current);
@@ -345,7 +345,7 @@ internal sealed partial class SetupBrowser
                     Report(ServicePhase.WaitingForSend);
                     return;
                 }
-                throw Failure("send_not_ready", "The page did not accept Send. Use Connect when its composer is ready.");
+                throw Failure("send_not_ready", "The page did not accept Send. Press FOX IT! when its composer is ready.");
             }
             Report(ServicePhase.ConfirmingSubmission);
             _sendPhaseElapsed.Restart();
@@ -383,10 +383,10 @@ internal sealed partial class SetupBrowser
             if (_adapterReason == "unexpected_acknowledgement")
             {
                 _failureReason = "acknowledgement_missing";
-                return new ServiceResponseException("The handshake response did not acknowledge the check. Use Connect, then attach again when ready.");
+                return new ServiceResponseException("The handshake response did not acknowledge the check. Press FOX IT!, then attach again when ready.");
             }
             return Failure("adapter_error", "The active exchange could not continue (" +
-                ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Use Connect before trying again. No message was resent.");
+                ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Press FOX IT! before trying again. No message was resent.");
         }
 
         private IOException Failure(string reason, string message)

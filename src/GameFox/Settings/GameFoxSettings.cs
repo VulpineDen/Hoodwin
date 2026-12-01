@@ -20,6 +20,7 @@ internal sealed record GameFoxSettings
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public bool ConnectOnStartup { get; init; }
     public string? OpenClawSessionId { get; init; }
     public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }

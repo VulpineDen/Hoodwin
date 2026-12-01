@@ -29,7 +29,8 @@ internal sealed record ProviderAgent(string Id, string Title)
 {
     public OpenClawReasoning? OpenClawReasoning { get; init; }
 }
-internal sealed record DestinationView(string State, ChatChoice[] Chats, string? ConversationId, bool AtHome, string? Title)
+internal sealed record DestinationView(string State, ChatChoice[] Chats, string? ConversationId, bool AtHome, string? Title,
+    string? ErrorMessage = null, bool WaitingForThread = false)
 {
     public bool Matches(string? id) => id == null ? AtHome : id == ConversationId;
 }
@@ -44,6 +45,7 @@ internal interface IDestinationChannel : IDisposable
     Task ReleaseAsync(CancellationToken token);
     // True when the sign-in flow has finished and the caller can recheck authorization.
     bool ShowSignIn();
+    bool SignInVisible => true;
     void HideSignIn();
 }
 
@@ -70,7 +72,7 @@ internal sealed class ProviderCatalog(params ITransportProvider[] providers) : I
     public IReadOnlyList<ITransportProvider> Providers { get; } = Array.AsReadOnly(providers);
     public ITransportProvider Resolve(ProviderScope scope) =>
         Providers.FirstOrDefault(provider => provider.DefaultScope.ProviderId == scope.ProviderId)
-        ?? throw new InvalidDataException("The saved provider is unavailable. Choose a provider in Settings.");
+        ?? throw new InvalidDataException("The saved provider is unavailable. Choose a provider in the main window.");
 
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token,
         Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null) =>

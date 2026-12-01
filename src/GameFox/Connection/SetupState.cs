@@ -93,7 +93,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public bool CanAttach => _connectionCommandsReady && !_releasingGame && !_resettingHistory && !_preparingExit && !_reconnecting && !PickerOpen &&
         conversation?.HistoryBusy != true && conversation?.Pending == null && conversation?.Waiting == null &&
         (!Busy || (manageLifecycle && _connecting && _gameSetup == null && !_drainingQueued)) &&
-        (!manageLifecycle || (_connectionActive && Settings.HasSelection && !_cleanupRequested && conversation?.ArchiveNotice == null && (_connecting || HandshakeReady)));
+        (!manageLifecycle || (_connectionActive && _accessibleChat != null && _accessibleChat == Settings.ConversationId &&
+            !AttemptCancelled && !_cleanupRequested && conversation?.ArchiveNotice == null && (_connecting || HandshakeReady)));
     public bool PreparingComposerImage { get; private set; }
     bool HasPendingComposerWork => PreparingComposerImage || conversation?.Waiting != null || conversation?.Pending != null;
     public bool CanChangeTextRender => _settingsLoaded && !HasPendingComposerWork && !_reconnecting &&
@@ -160,8 +161,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             SaveSelection(new(id, title));
     }
 
-    public async Task StartAsync()
+    bool _launcherOwnsSelection;
+    public async Task StartAsync(bool browseOnly = false)
     {
+        _launcherOwnsSelection = browseOnly;
         try
         {
             Settings = store.Load();
@@ -203,7 +206,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (HasUnresolvedWork) { _connectionCommandsReady = true; Changed?.Invoke(); return; }
         }
         _connectionCommandsReady = true;
-        if (manageLifecycle) await StartConnectionAsync();
+        if (browseOnly)
+        {
+            Set(ConnectionState.Disconnected, "Disconnected.");
+            await OpenChatPickerAsync();
+        }
+        else if (manageLifecycle) await StartConnectionAsync();
         else await CheckAsync(Settings.SelectedChat);
         if (conversation?.RestartNotice is { } notice) Set(State, Message.Length == 0 ? notice : Message + " " + notice);
     }
@@ -213,12 +221,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice, reasoningEffort);
         if (Busy || manageLifecycle) return Task.CompletedTask;
-        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
+        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Press FOX IT! before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
         var id = GameFoxSettings.ParseConversation(input);
         if (id == null) { Set(ConnectionState.Error, "Enter an ordinary ChatGPT conversation URL or ID."); return Task.CompletedTask; }
         if (services?.Pending is { MayHaveSent: true, ConversationId: { } pendingId } && id != pendingId)
         {
-            Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted exchange will not be repeated."); return Task.CompletedTask;
+            Set(ConnectionState.ServiceError, "Press FOX IT! before changing chats. The interrupted exchange will not be repeated."); return Task.CompletedTask;
         }
         return CheckAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
     }
@@ -240,10 +248,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null), ReasoningEffort: reasoningEffort));
         }
         if (Busy || manageLifecycle) return Task.CompletedTask;
-        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask; }
+        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Press FOX IT! before starting another chat."); return Task.CompletedTask; }
         if (services?.Pending?.MayHaveSent == true)
         {
-            Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask;
+            Set(ConnectionState.ServiceError, "Press FOX IT! before starting another chat."); return Task.CompletedTask;
         }
         return CheckAsync(new(null, "New chat"));
     }
@@ -271,7 +279,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     }
 
     void ReportBrowserFailure() => ConnectionFailed(ConnectionState.Error,
-        $"Connection to {ProviderName} was lost. Use Connect to restart the connection. No message will be resent.");
+        $"Connection to {ProviderName} was lost. Press FOX IT! to restart the connection. No message will be resent.");
 
     void FinishOperation()
     {
@@ -288,7 +296,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         try
         {
             Connection.ShowSignIn();
-            Set(ConnectionState.SignInRequired, provider is OpenClawProvider ? "After authorizing GameFox, use Connect." : HermesSelected ? "After signing in to Hermes, use Connect." :
+            Set(ConnectionState.SignInRequired, provider is OpenClawProvider ? "After authorizing GameFox, press FOX IT!." : HermesSelected ? "After signing in to Hermes, press FOX IT!." :
                 "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
         }
         catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
@@ -339,11 +347,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         Changed?.Invoke();
     }
 
-    public async Task SetHandshakeTimeoutSeconds(int seconds)
+    public Task SetHandshakeTimeoutSeconds(int seconds)
     {
-        if (Settings.HandshakeTimeoutSeconds == seconds) return;
-        ApplySettings(Settings with { HandshakeTimeoutSeconds = seconds });
-        if (manageLifecycle && _connectionActive && Settings.HasSelection) await RestartConnectionAsync(keepAttachment: true);
+        if (Settings.HandshakeTimeoutSeconds != seconds)
+            ApplySettings(Settings with { HandshakeTimeoutSeconds = seconds });
+        return Task.CompletedTask;
     }
     public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB, int? depth = null, int? preload = null)
     {
@@ -428,7 +436,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (services == null) return;
         if (conversation?.Pending != null || services.Pending != null)
-            throw new IOException("A previous operation was interrupted. Use Connect before attaching again; its old response will not be read.");
+            throw new IOException("A previous operation was interrupted. Press FOX IT! before attaching again; its old response will not be read.");
         if (!manageLifecycle)
         {
             await VerifyLegacySessionAsync(token);
@@ -437,8 +445,21 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         CreatedConversation? created = null;
         if (Settings.NewChatPending)
         {
-            created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
-                handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
+            var attempt = _attempt;
+            if (attempt != null) attempt.InCreation = true;
+            try
+            {
+                created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
+                    handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
+                if (attempt != null) attempt.CreatedId = created.ConversationId;
+            }
+            catch (Exception ex) when (attempt != null && provider is ChatGptProvider && !token.IsCancellationRequested)
+            {
+                string outcome = services.Pending is { MayHaveSent: true } pending
+                    ? UnconfirmedCreationMessage(pending) : "Chat creation failed.";
+                throw new DestinationUnavailableException(outcome + " " + ex.Message);
+            }
+            finally { if (attempt != null) attempt.InCreation = false; }
             token.ThrowIfCancellationRequested();
             if (created.RequiresPersistenceCheck)
             {
@@ -455,6 +476,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                     if (!token.IsCancellationRequested && !_reconnecting && !_preparingExit)
                         await ConfirmCodexCreationAsync(created.ConversationId, token);
                 }
+                if (AttemptCancelled) return;
+                _accessibleChat = Settings.ConversationId;
                 await RunHandshakeAsync(null, token);
                 token.ThrowIfCancellationRequested();
                 Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
@@ -466,6 +489,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 conversation?.BindWaiting(created.ConversationId, AgentName);
             }
             else AssignConversation(created.ConversationId);
+            if (AttemptCancelled) return;
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
             opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
             var page = await OpenDestinationAsync(created.ConversationId, opening.Token);
@@ -473,6 +497,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (page?.State != "signedIn" || !page.Matches(created.ConversationId) || Settings.ConversationId != created.ConversationId)
                 throw new IOException("The newly created chat could not be opened for its connection check.");
             UpdateChats(page.Chats, page);
+            _accessibleChat = created.ConversationId;
+            Changed?.Invoke();
             if (provider is HermesProvider or OpenClawProvider) await IntroduceCreatedChatAsync(created.ConversationId, token);
         }
         AssignConversation(await RunHandshakeAsync(null, token, created?.CreationMessageId));
@@ -530,6 +556,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     void ReportServiceProgress(ServiceProgress progress)
     {
         if (_reconnecting || _preparingExit) return;
+        if (_connecting && progress is { Kind: "connection", Phase: ServicePhase.Sending } && !AttemptCancelled)
+            _accessibleChat = Settings.ConversationId;
         SetCheckProgress(ConnectionState.CheckingExchange, provider.DescribeProgress(progress));
     }
 
@@ -542,7 +570,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (!CanAttach || games == null || !Settings.OverlayEnabled) return false;
         if (!_connecting && services?.Pending != null)
         {
-            ConnectionFailed(ConnectionState.ServiceError, "Use Connect to clear the interrupted connection before attaching again."); return false;
+            ConnectionFailed(ConnectionState.ServiceError, "Press FOX IT! to clear the interrupted connection before attaching again."); return false;
         }
         var attachment = Guid.NewGuid().ToString("N");
         try
@@ -636,7 +664,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         catch (OrdinaryTurnException ex) { Set(ConnectionState.Ready, ex.Message); }
         catch (Exception ex)
         {
-            ConnectionFailed(ConnectionState.ServiceError, "Response interrupted. Use Connect. The message will not be resent and its old response will not be read. " + ex.Message);
+            ConnectionFailed(ConnectionState.ServiceError, "Response interrupted. Press FOX IT!. The message will not be resent and its old response will not be read. " + ex.Message);
         }
         finally { FinishOperation(); }
         if (manageLifecycle) await ContinueLifecycleAsync();
@@ -670,27 +698,27 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (provider is CodexProvider && Settings.ProvisionalCodexThread is { } provisional)
             {
                 await ConfirmCodexCreationAsync(provisional, pending.Token);
-                ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Use Connect to run a fresh connection check.");
+                ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Press FOX IT! to run a fresh connection check.");
                 return;
             }
             var page = await OpenDestinationAsync(selection?.Id, pending.Token);
             if (page == null)
             {
-                ConnectionFailed(ConnectionState.SessionUnknown, $"GameFox could not recognize the {ProviderName} session. Open Sign in to check the page manually, or use Connect. No message was sent.");
+                ConnectionFailed(ConnectionState.SessionUnknown, $"GameFox could not recognize the {ProviderName} session. Open Sign in to check the page manually, or press FOX IT!. No message was sent.");
                 return;
             }
             pending.Token.ThrowIfCancellationRequested();
             UpdateChats(page.Chats, page);
             if (page.State != "signedIn") services?.Invalidate();
             if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, Connection is OpenClawChannel claw ? claw.AccessMessage : provider is CodexProvider
-                ? "Sign in using the local Codex client, then use Connect." : "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
+                ? "Sign in using the local Codex client, then press FOX IT!." : "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
             if (page.State == "verification") { ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually."); return; }
             if (page.State != "signedIn" || !page.Matches(selection?.Id))
             {
                 bool savedChatMissing = selection?.Id != null &&
                     (page.State == "unavailable" || page.AtHome);
                 ConnectionFailed(ConnectionState.Unavailable, savedChatMissing ? SavedChatUnavailableException.Guidance :
-                    "This conversation is unavailable. Use Choose or create chat to select another chat.");
+                    "This conversation is unavailable. Choose an accessible conversation in the main window.");
                 return;
             }
             Connection.HideSignIn();
@@ -703,6 +731,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             var sameChat = manageLifecycle && selection.Id != null && selection.Id == Settings.ConversationId;
             var title = sameChat ? Settings.ConversationTitle : page.Chats.FirstOrDefault(chat => chat.Id == selection.Id)?.Title;
             SaveSelection(selection with { Title = title ?? selection.Title }, sameChat && Settings.ConversationTitlePending);
+            _accessibleChat = page.WaitingForThread ? null : selection.Id;
+            Changed?.Invoke();
+            pending.Token.ThrowIfCancellationRequested();
             if (allowExchange && services != null)
             {
                 const int ServiceVerificationTimeoutMinutes = 8;
@@ -731,11 +762,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         {
             if (services?.Pending != null || conversation?.Pending != null)
             {
-                ConnectionFailed(ConnectionState.ServiceError, "Exchange cancelled or timed out. Use Connect. No message will be resent."); return;
+                ConnectionFailed(ConnectionState.ServiceError, "Exchange cancelled or timed out. Press FOX IT!. No message will be resent."); return;
             }
             ConnectionFailed(ConnectionState.Error, _cancelledByUser
-                ? "Connection check cancelled. Use Connect or open Sign in when ready. No message was sent."
-                : "Connection check timed out. Use Connect or open Sign in to check the page manually. No message was sent.");
+                ? "Connection check cancelled. Press FOX IT! or open Sign in when ready. No message was sent."
+                : "Connection check timed out. Press FOX IT! or open Sign in to check the page manually. No message was sent.");
         }
         catch (Exception ex) when (!_lifetime.IsCancellationRequested)
         {
@@ -748,7 +779,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         }
     }
 
-    public Task MonitorAsync() => Task.WhenAll(MonitorPickerAsync(), MonitorConnectionAsync());
+    public async Task MonitorAsync()
+    {
+        await Task.WhenAll(MonitorPickerAsync(), MonitorConnectionAsync());
+        if (_launcherOwnsSelection && !PickerOpen && CanOpenChatPicker && ConnectionNeedsAttention)
+            await OpenChatPickerAsync();
+    }
 
     async Task MonitorConnectionAsync()
     {
@@ -790,16 +826,16 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             else if (page.State == "verification")
                 ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually.");
             else if (page.State == "signIn" && State != ConnectionState.SignInRequired)
-                ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} sign-in expired. Open Settings to sign in again.");
+                ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} sign-in expired. Choose Sign in in the main window.");
             else if (page.State == "signedIn" && recovering && State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error)
             {
                 Connection.HideSignIn();
-                Set(ConnectionState.ChooseChat, "Signed in. Select a chat or use Connect with the saved selection.");
+                Set(ConnectionState.ChooseChat, "Signed in. Select a chat or press FOX IT! with the saved selection.");
             }
             else if (CanContinue && (page.State != "signedIn" ||
                 !page.Matches(Settings.ConversationId)))
             {
-                ConnectionFailed(ConnectionState.Unavailable, "The selected conversation is no longer available. Open Settings and use Connect.");
+                ConnectionFailed(ConnectionState.Unavailable, "The selected conversation is no longer available. Open GameFox and press FOX IT!.");
             }
             if (waitingForTitle && !Settings.ConversationTitlePending && HandshakeReady)
                 await ReleaseConnectionIfIdleAsync();
@@ -807,11 +843,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || _preparingExit || (monitorGame && attachment != _attachmentId)) { }
         catch (Exception ex) when (!_lifetime.IsCancellationRequested)
         {
-            if (services?.Pending != null || ex is ServiceResponseException) ConnectionFailed(ConnectionState.ServiceError, "Service exchange interrupted. Use Connect. " + ex.Message);
+            if (services?.Pending != null || ex is ServiceResponseException) ConnectionFailed(ConnectionState.ServiceError, "Service exchange interrupted. Press FOX IT!. " + ex.Message);
             else
             {
                 _sessionAvailable = false;
-                ConnectionFailed(ConnectionState.Error, $"The {ProviderName} session could not be checked. Open Settings and use Connect.");
+                ConnectionFailed(ConnectionState.Error, $"The {ProviderName} session could not be checked. Open GameFox and press FOX IT!.");
             }
         }
         finally

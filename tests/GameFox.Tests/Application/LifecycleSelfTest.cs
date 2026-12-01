@@ -49,9 +49,12 @@ internal static class LifecycleSelfTest
         }
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync(); await f.Controller.OpenChatPickerAsync();
-            f.Browser.HandshakeGate = new(); f.Browser.DelayAssignment = true; f.Gameplay.User.UploadReady = new();
+            f.Browser.HandshakeGate = new(); f.Browser.IntroductionGate = new(); f.Gameplay.User.UploadReady = new();
             var selecting = f.Controller.NewChatAsync();
             await Wait(() => f.Services.Pending != null);
+            Check("Attach waits for a new conversation's identity and access", !f.Controller.CanAttach && !await f.Controller.AttachAsync(f.Processes.Process));
+            f.Browser.IntroductionGate.SetResult(true);
+            await Wait(() => f.Controller.CanAttach);
             var attach = f.Controller.AttachAsync(f.Processes.Process);
             await Wait(() => f.Controller.CanSend);
             var scope = f.Controller.InteractionChat!;
@@ -66,7 +69,7 @@ internal static class LifecycleSelfTest
             var image = (ImageSelection)attachmentField.GetValue(chatWindow)!;
             await chatWindow.SendComposerAsync();
             var turn = f.Conversation.History.Single();
-            Check("new-chat intent accepts an image before receiving a remote chat ID", f.Controller.Settings.NewChatPending && f.Controller.HasQueuedMessage && turn.Chat == f.Controller.HistoryChat && f.Gameplay.User.Sends == 0);
+            Check("a verified chat accepts one queued image before the handshake finishes", f.Controller.Settings.ConversationId == Chat && f.Controller.HasQueuedMessage && turn.Chat == f.Controller.HistoryChat && f.Gameplay.User.Sends == 0);
             f.Conversation.Draft = "Keep new text";
             chatWindow.TryPasteImage(); await chatWindow.PasteOperation;
             var nextImage = attachmentField.GetValue(chatWindow);
@@ -106,7 +109,7 @@ internal static class LifecycleSelfTest
             cancel.PerformClick();
             await send.WaitAsync(TimeSpan.FromSeconds(5));
             Check("Cancel during an ordinary response exposes recovery and cannot cancel a second operation",
-                f.Controller.State == ConnectionState.ServiceError && ConnectionStatus(settings).Text.Contains("Use Connect") &&
+                f.Controller.State == ConnectionState.ServiceError && ConnectionStatus(settings).Text.Contains("FOX IT!") &&
                 !cancel.Enabled && !cancel.Visible && f.Controller.CanConnect && f.Gameplay.UserCalls == 1);
         }
         using (var f = new Fixture(directory)) {
@@ -267,19 +270,16 @@ internal static class LifecycleSelfTest
             f.Browser.DelayedReceipt = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var oldConnection = f.Controller.StartAsync();
             await Wait(() => f.Browser.Requests.Count == 1);
-            var attach = f.Controller.AttachAsync(f.Processes.Process);
-            await Wait(() => f.Controller.CanSend);
-            await f.Controller.SendTextAsync("Only for the previous new chat");
-            var oldTurn = f.Conversation.Waiting!.Turn;
+            Check("unconfirmed creation cannot own an attachment or waiting turn", !await f.Controller.AttachAsync(f.Processes.Process) && !f.Controller.CanSend);
             await f.Controller.OpenChatPickerAsync();
             var switching = f.Controller.SelectAsync(Other);
             f.Browser.DelayedReceipt.SetResult(true);
-            await Task.WhenAll(oldConnection, attach, switching);
+            await Task.WhenAll(oldConnection, switching);
             Check("late new-chat receipt cannot bind a replacement target or dispatch its predecessor's queued turn",
                 f.Controller.Games?.Current == null && f.Controller.HandshakeStatus == "Verified · Fixture" &&
                 f.Controller.Settings.ConversationId == Other && f.Browser.Requests.Count == 2 &&
                 f.Browser.Requests[^1].ConversationId == Other && f.Gameplay.UserCalls == 0 &&
-                !oldTurn.Complete && !f.Controller.HasQueuedMessage && !f.Controller.CanSend);
+                !f.Controller.HasQueuedMessage && !f.Controller.CanSend);
             await f.Controller.AttachAsync(f.Processes.Process);
             await f.Controller.SendTextAsync("Only for the selected chat");
             Check("the replacement connection accepts only its own explicit send",
@@ -792,7 +792,9 @@ internal static class LifecycleSelfTest
         public int Initializations, Releases, UserCalls;
         public string State = "signedIn";
         public string SavedTitle = "Saved conversation";
-        public bool Unavailable, FailHandshake, DelayAssignment;
+        public bool Unavailable, FailHandshake;
+        public string? RefuseCreation;
+        public TaskCompletionSource<bool>? IntroductionGate;
         public TaskCompletionSource<bool>? HandshakeGate, PageGate, ReadGate, DelayedReceipt, MissingBeforeSend;
         public Func<Task>? OnRelease;
         string path = "/";
@@ -814,6 +816,7 @@ internal static class LifecycleSelfTest
         }
         public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
         {
+            if (request.Kind == "introduction" && RefuseCreation != null) throw new IOException(RefuseCreation);
             if (MissingBeforeSend != null && request.ConversationId == Chat)
             {
                 await MissingBeforeSend.Task.WaitAsync(token);
@@ -824,7 +827,11 @@ internal static class LifecycleSelfTest
                 ServicePhase.ConfirmingSubmission, ServicePhase.WaitingForResponse })
                 progress?.Invoke(new(request.Kind, phase));
             if (DelayedReceipt != null) await DelayedReceipt.Task; // Deliberately deliver even after cancellation.
-            if (request.Kind is ("connection" or "introduction") && DelayAssignment && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
+            if (request.Kind == "introduction" && IntroductionGate != null)
+            {
+                checkpoint(request with { MayHaveSent = true });
+                await IntroductionGate.Task.WaitAsync(token);
+            }
             checkpoint(request with { MayHaveSent = true, MessageId = "message-" + request.Id, ConversationId = request.ConversationId ?? Chat });
             if (request.Kind == "connection" && HandshakeGate != null) await HandshakeGate.Task.WaitAsync(token);
             if (request.Kind == "connection" && FailHandshake) { FailHandshake = false; throw new IOException("Local handshake failure"); }

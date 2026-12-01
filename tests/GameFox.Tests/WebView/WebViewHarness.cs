@@ -52,6 +52,10 @@ internal sealed class WebViewHarness : Form
         await Test("setup: sign in without a test ID is recognized", editor + "<button>Log in</button>", "signIn");
         await Test("setup: localized sign in without a test ID is recognized", editor + "<a href='/auth'>Войти</a>", "signIn");
         await Test("setup: website verification is distinct from loading", "<div id='challenge-running'>Please wait</div>", "verification");
+        await Eval("history.replaceState({}, '', '/auth/error'); document.body.innerHTML='<div role=alert>Sign-in expired</div>'");
+        using (var loginError = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)")))
+            results.Check("provider account page reports its visible sign-in error", loginError.RootElement.GetProperty("state").GetString() == "authError" &&
+                loginError.RootElement.GetProperty("errorMessage").GetString() == "Sign-in expired");
         await Test("setup: account and usable composer establish session", account + editor, "signedIn");
         await Test("setup: current home composer has no legacy ID", account + "<form data-composer-placement='home'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
         await Test("setup: current thread composer has no legacy ID", account + "<form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
@@ -76,6 +80,47 @@ internal sealed class WebViewHarness : Form
         var list = metadata.RootElement.GetProperty("chats");
         results.Check("picker reads only sidebar metadata, skipping the composer and conversation links inside earlier replies",
             list.GetArrayLength() == 1 && list[0].GetProperty("id").GetString() == id && !metadata.RootElement.TryGetProperty("serviceDraft", out _));
+        await CheckLauncherSignInAsync();
+    }
+
+    async Task CheckLauncherSignInAsync()
+    {
+        var folder = Path.Combine(root, "launcher-login");
+        var profile = new BrowserProfile(Path.Combine(folder, "profile"));
+        SetupBrowser? visibleHost = null;
+        var signedIn = false;
+        void MapLoginPages(CoreWebView2 core)
+        {
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (_, args) =>
+            {
+                var address = new Uri(args.Request.Uri);
+                var html = address.Host == "auth.openai.com" ? "<div role='alert'>This fixture sign-in expired.</div>" : signedIn ?
+                    "<button data-testid='accounts-profile-button'>Account</button><form><div id='prompt-textarea' contenteditable='true'></div></form>" :
+                    "<button data-testid='login-button'>Sign in</button>";
+                args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(html)),
+                    200, "OK", "Content-Type: text/html; charset=utf-8");
+            };
+        }
+        var connection = new SetupBrowser(profile, configure: MapLoginPages);
+        using var controller = ControllerFixture.Create(connection, new SettingsStore(Path.Combine(folder, "settings.json")),
+            manageLifecycle: true, picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await controller.StartAsync(browseOnly: true);
+        await controller.SignInToPickerAsync();
+        results.Check("launcher login opens its actual isolated WebView", controller.SigningIn && visibleHost!.Visible);
+        await visibleHost!.NavigateAsync("https://auth.openai.com/auth/error", timeout.Token);
+        await controller.MonitorAsync();
+        results.Check("a provider-reported error closes the authentication window and retains the reason",
+            !visibleHost.Visible && controller.PickerFailed && controller.PickerMessage == "This fixture sign-in expired.");
+        await controller.OpenChatPickerAsync();
+        await controller.SignInToPickerAsync();
+        signedIn = true;
+        await visibleHost.NavigateAsync("https://chatgpt.com/", timeout.Token);
+        await controller.MonitorAsync();
+        results.Check("login retry closes the authenticated WebView and enables an empty conversation list",
+            !visibleHost.Visible && controller.PickerReady && !controller.SigningIn && controller.PickerChats.Count == 0);
+        await controller.PrepareExitAsync();
     }
     async Task HiddenBrowserCheck() {
         var fixture = Path.Combine(root, "hidden-fixture");

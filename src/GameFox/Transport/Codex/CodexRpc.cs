@@ -6,7 +6,7 @@ using System.Text.Json;
 
 internal sealed class CodexRpcException(string method, string description) : IOException(
     description.Contains("active writer", StringComparison.OrdinalIgnoreCase)
-        ? "This chat is in use. Please quit the Codex desktop app, then click Connect again."
+        ? "This chat is in use. Please quit the Codex desktop app, then press FOX IT! again."
         : $"Codex rejected {method}.")
 {
     public bool WriterConflict { get; } = description.Contains("active writer", StringComparison.OrdinalIgnoreCase);
