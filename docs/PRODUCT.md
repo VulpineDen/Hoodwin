@@ -1,39 +1,43 @@
 # Current product behavior
 
-GameFox is a Windows x64 overlay for text/images in borderless games, connected to
-one selected ordinary ChatGPT conversation through its own WebView2.
+GameFox is a Windows x64 overlay for text and images in borderless games. Choose
+a conversation in Settings, then attach the overlay to the foreground game.
+
+## Providers and conversations
+
+| Provider | Selection and connection |
+| --- | --- |
+| ChatGPT Web | Sign in through GameFox's WebView2. Pick a chat from the sidebar, enter its URL or ID, or create one. |
+| Local Codex | GameFox discovers the installed CLI or accepts a manually selected executable that supports App Server over stdio. Pick a thread or create one, then choose a supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
+| Hermes | Connect to a Gateway Webapp, choose an accessible profile and session, or create a chat. Settings exposes reasoning levels when the Gateway and model support them. |
+| OpenClaw | Connect to a Gateway WebSocket, sign in and complete device pairing if required. Choose an agent and session, or create one. The Gateway supplies the model and available reasoning levels. Remote connections use `wss`. |
+
+Browsing or cancelling the picker preserves the current connection. Confirming
+a different destination ends observation of the old turn, detaches the game
+and connects to the selected chat. After the switch, attach to the game again.
+A new provider chat has its own persistent identity even with local history saving off.
 
 ## Connection and game sessions
 
-The user completes sign-in/MFA manually; the working browser otherwise stays hidden.
-Startup checks saved sign-in/chat availability without a new handshake, then releases
-the idle browser. Settings stays visible when setup, sign-in or recovery needs attention.
+GameFox automatically connects on startup when the saved destination and
+credentials are available. Connect, Reconnect and active connection changes
+perform a background handshake. Settings shows the connection state and offers
+Disconnect. Sign-in and recovery prompts appear when action is needed.
+The handshake timeout is adjustable in Settings from 1 to 300 seconds
+and defaults to 15 seconds. An interrupted or unconfirmed send is never
+automatically submitted again.
 
-Settings retains the active chat title. A temporary picker selects a chat or saves
-new-chat intent without sending. The first game handshake creates a pending new
-chat's remote ID. GameFox does not import the website's earlier transcript.
+Attach selects the foreground game's process and prepares its chat. In ChatGPT
+Web the connection and gameplay WebViews share one signed-in profile. The
+composer opens while the connection is preparing. One explicitly submitted
+message can wait for both the handshake and gameplay transport, while the
+next draft remains editable. Losing the attached game cancels the queued send.
+Attaching, detaching and exiting a game send no service notices.
 
-Attachment explicitly selects the foreground window's process identity and name;
-there is no automatic discovery. Each accepted attachment ensures the browser is
-available and starts one combined connection/game-context handshake. Chat/capture
-become usable after page/chat validation while it finishes. Completion does not repeat Ready.
-
-One explicitly submitted message may wait locally for handshake success; failure
-offers Reconnect/discard without automatic submission. A second Send is blocked while the next draft remains
-editable. Game exit cancels a still-waiting message; it cannot be sent after exit.
-
-A handshake has one deadline from exchange preparation through its completed
-acknowledgement. Settings > Connection exposes the timeout in seconds (1–300,
-default 15); changes are saved and apply to the next handshake. Page initialization
-and sign-in/chat validation precede that deadline. Failure produces an explicit
-tray notification, a persistent Settings error and a content-free diagnostic entry;
-there is no automatic retry. A queued ordinary message stays unsent after failure.
-
-Game exit releases game-specific drafts/overlays, applies local-history policy,
-settles pending work and sends a minimal session-end notice in the original chat.
-Observing that outgoing notice is sufficient, without waiting for an assistant reply.
-WebView2 is released when recovery no longer needs it. Chat requires an attached game.
-Switching games keeps the selected remote conversation; ChatGPT controls its own memory.
+An ordinary Send includes the attached process name followed by the user's
+text, for example `[GameFox | game=Cyberpunk2077] Hello`. An image sent without
+a caption carries the prefix alone. **Hide game prefix in chat** defaults on.
+The handshake explains the prefix to the provider and stays outside the feed.
 
 ## Controls and presentation
 
@@ -71,7 +75,9 @@ notification. Service exchanges do not appear in GameFox history or response pop
 
 Auto-scroll defaults on, shared by Settings > Overlay and the chat pill switch, saved
 immediately. Off preserves reading position through updates/reopening. A newly restored
-session initially opens at its newest messages regardless; later reading follows the preference.
+session initially opens at its newest messages regardless. While following a reply,
+fast text updates and completion keep the latest text in view. With Auto-scroll
+off, the reading position holds as text wraps and images finish loading.
 
 ## Drafts, screenshots and image viewing
 
@@ -110,40 +116,35 @@ text (20–500) and 80 MiB images (50–1024). These are cache budgets, not proc
 caps. Temporary disk spill is used even with saving off. Missing images expose
 retryable states without blocking readable text or completion indefinitely.
 
-Save and restore chat history on this computer defaults off. When enabled, completed
-ordinary turns and images accumulate per conversation at game exit, accepted new
-attachment and normal Exit. Disabling retains existing files. Attachment restores
-the newest whole turns within one quarter of the text budget: seven newest pairs
-first, then older admitted pages as needed. Drafts and incomplete responses are not
-durable history; content outside the admitted range is not loaded by scrolling.
+Saving local history defaults on for new installations. Upgrades keep the
+existing preference. One chronological GameFox feed holds ordinary exchanges
+across games, agents, providers and chats. It starts fresh with 0.5.0 and
+ignores older per-chat archives. GameFox does not import provider transcripts.
 
-Clear history removes all saved conversations/images and completed local RAM,
-temporary-page and image-cache content, including deferred references. It preserves
-drafts and the unfinished request until completion with its recovery ownership.
-It does not delete remote ChatGPT history. Local history is unencrypted; the durable
-archive has no automatic retention cap. Browser caching and pending-receipt storage
-are separate from history settings. Unsaved drafts are not a durable outbox.
+**History depth** retains the newest 50 turns by default. Each turn includes
+one user submission, its observed reply and their images. Increasing depth
+allows more future turns. Lowering it immediately removes the oldest excess
+turns and their attachments. **Initial chat load** defaults to 10 turns.
+Scrolling up loads older retained entries as needed.
 
-Reconnect behaves as a cold application restart: cancel active work, deactivate
-interrupted local receipts, discard waiting-send intent, detach the game, reset
-the browser and check saved sign-in/chat availability. It sends no handshake,
-ordinary message or session-end notice. A later explicit attachment starts a new
-handshake. Normal application startup applies the same local receipt retirement.
-Available interrupted-request evidence is preserved privately before clearing its
-active journal. For an unsent image, startup can retain its request ID, filename
-and comment. The image bytes live only in memory. A prior Clear history limits
-the recovery record to identity metadata for that request. Uncertain delivery
-is never marked successful. Local archival
-failure remains visible and does not authorize a remote lookup. The independent
-next text draft survives Reconnect; game-specific image drafts are released.
+With saving off, new exchanges remain available during that application
+session. Turning saving off preserves previously saved entries. **Clear
+history** removes retained local turns and images, including the legacy
+archive. An unfinished exchange can continue, but clearing excludes it from
+the saved feed. The provider keeps its own conversation.
 
-GameFox reads only responses associated with its own currently active turn. Old
-receipts, known message IDs, errors and restarts do not authorize reading remote
-history. The adapter observes message identifiers to delimit a new send, never
-searches historical message text, and stops when ownership cannot be established.
-No scrollback, private API or application-state fallback is used for recovery.
-An existing chat must expose a pre-send message boundary; an absent or lost boundary
-causes an error instead of permission to inspect newly mounted historical text.
+GameFox observes only its own active submission. If observation breaks after
+submission, the feed retains any reply text already seen and marks the turn
+as interrupted. When delivery is uncertain the feed indicates that uncertainty.
+Reconnect retires old receipts without looking up earlier replies or resending
+ordinary messages. A later explicit Send starts a new turn. In ChatGPT Web,
+external exchanges in the same conversation stay outside the feed. Ambiguous
+ownership ends observation.
+
+Provider attachments and supported public HTTPS images appear in reply order
+and open in the image viewer. A failed image keeps its place and shows an
+unavailable state. Other images and the text can still be viewed. Images
+retained with a saved turn can be opened after restart.
 
 Experimental Text Render defaults off and is shared by Settings/chat. Color emoji
 in both message roles, the popup and typed/pasted drafts preserve original Unicode.
