@@ -4,13 +4,13 @@ using GameFox.Desktop;
 
 internal sealed class LauncherForm : GameFoxForm
 {
-    static readonly Size DefaultClientSize = new(554, 588);
-    static readonly Size MinimumWindowSize = new(390, 400);
+    static readonly Size MinimumClientSizeDip = new(554, 600);
     const int DesignDpi = 96;
     readonly LauncherView view;
     readonly SetupController controller;
     GameFoxForm? codexLogin;
     MainSettingsForm? preferences;
+    bool minimumUpdateQueued;
 
     internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null)
     {
@@ -19,8 +19,7 @@ internal sealed class LauncherForm : GameFoxForm
         AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = DefaultClientSize;
-        MinimumSize = MinimumWindowSize;
+        ClientSize = MinimumClientSizeDip;
         BackColor = Color.FromArgb(33, 35, 41);
         view = new LauncherView(controller, () =>
         {
@@ -30,7 +29,51 @@ internal sealed class LauncherForm : GameFoxForm
         }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
             () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
+        view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
         controller.Changed += ShowCodexLogin;
+    }
+
+    void QueueMinimumSizeUpdate()
+    {
+        if (minimumUpdateQueued || !IsHandleCreated || Disposing || IsDisposed || view == null) return;
+        minimumUpdateQueued = true;
+        BeginInvoke(UpdateMinimumSize);
+    }
+
+    void UpdateMinimumSize()
+    {
+        minimumUpdateQueued = false;
+        if (Disposing || IsDisposed || WindowState == FormWindowState.Minimized) return;
+
+        var workArea = Screen.FromHandle(Handle).WorkingArea;
+        // The WPF page reports its full height, including wrapped status text and recovery actions.
+        var pageHeightDip = Math.Max(MinimumClientSizeDip.Height, view.Page.ActualHeight);
+        var minimumClient = new Size(LogicalToDeviceUnits(MinimumClientSizeDip.Width),
+            (int)Math.Ceiling(pageHeightDip * DeviceDpi / DesignDpi));
+        var natural = SizeFromClientSize(minimumClient);
+        var minimum = new Size(Math.Min(natural.Width, workArea.Width), Math.Min(natural.Height, workArea.Height));
+        if (MinimumSize == minimum) return;
+        bool wasOnScreen = workArea.Contains(Bounds);
+        MinimumSize = minimum;
+        if (WindowState != FormWindowState.Normal) return;
+        var bounds = Bounds;
+        if (natural.Width > workArea.Width) { bounds.X = workArea.Left; bounds.Width = workArea.Width; }
+        if (natural.Height > workArea.Height) { bounds.Y = workArea.Top; bounds.Height = workArea.Height; }
+        if (wasOnScreen)
+            bounds.Location = new Point(Math.Min(bounds.X, workArea.Right - bounds.Width), Math.Min(bounds.Y, workArea.Bottom - bounds.Height));
+        if (Bounds != bounds) Bounds = bounds;
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        QueueMinimumSizeUpdate();
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        QueueMinimumSizeUpdate();
     }
 
     void ShowCodexLogin()
@@ -63,6 +106,7 @@ internal sealed class LauncherForm : GameFoxForm
         const int ImmersiveDarkMode = 20;
         int enabled = 1;
         DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref enabled, sizeof(int));
+        QueueMinimumSizeUpdate();
     }
 
     [DllImport("dwmapi.dll")]

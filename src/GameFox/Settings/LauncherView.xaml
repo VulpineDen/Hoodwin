@@ -72,7 +72,8 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </UserControl.Resources>
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <Viewbox Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Top">
+    <Border x:Name="Page" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
     <Grid Margin="22,10,22,18">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -213,5 +214,6 @@
         </ControlTemplate></CheckBox.Template>
       </CheckBox>
     </Grid>
-  </ScrollViewer>
+    </Border>
+  </Viewbox>
 </UserControl>

@@ -33,7 +33,13 @@ internal static partial class LauncherChecks
         window.Show();
         var view = (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
         await controller.StartAsync(browseOnly: true);
+        await Until(() => window.MinimumSize.Width > 0);
+        window.Size = new System.Drawing.Size(390, 400);
         Capture(view, root, "signed-out");
+        check("launcher: the native minimum keeps the entire signed-out page visible", window.Size == window.MinimumSize &&
+            LauncherFits(view, view) && (window.Height == Screen.FromControl(window).WorkingArea.Height ||
+            view.Page.ActualHeight <= view.ActualHeight + 1));
+        var signedOutMinimum = window.MinimumSize.Height;
         var primaryTop = view.Primary.TranslatePoint(new System.Windows.Point(), view).Y;
         view.Provider.Focus();
         bool keyboardFocus = view.Provider.IsKeyboardFocusWithin &&
@@ -48,7 +54,7 @@ internal static partial class LauncherChecks
         var popup = (Popup)view.Provider.Template.FindName("PART_Popup", view.Provider);
         Capture((FrameworkElement)popup.Child, root, "provider-list");
         check("launcher: all four published icons are visible in the open selector", view.Provider.Items.Count == 4 &&
-            view.Provider.Items.Cast<ProviderRow>().All(row => VisualImages((FrameworkElement)view.Provider.ItemContainerGenerator.ContainerFromItem(row))
+            view.Provider.Items.Cast<ProviderRow>().All(row => Visuals<System.Windows.Controls.Image>((FrameworkElement)view.Provider.ItemContainerGenerator.ContainerFromItem(row))
                 .Any(image => image.Source == row.Icon)));
         view.Provider.IsDropDownOpen = false;
         foreach (var row in view.Provider.Items.Cast<ProviderRow>())
@@ -57,16 +63,20 @@ internal static partial class LauncherChecks
             var sample = new System.Windows.Controls.ComboBox { Width = 260, Style = view.Provider.Style,
                 ItemTemplate = view.Provider.ItemTemplate, ItemsSource = view.Provider.ItemsSource, SelectedItem = row, IsEnabled = false };
             sample.Measure(new System.Windows.Size(260, 45)); sample.Arrange(new Rect(0, 0, 260, 45)); sample.UpdateLayout();
-            check("launcher: disabled selector retains the publisher icon for " + row.Name, VisualImages(sample).Any(i => i.Source == row.Icon));
+            check("launcher: disabled selector retains the publisher icon for " + row.Name, Visuals<System.Windows.Controls.Image>(sample).Any(i => i.Source == row.Icon));
         }
         Invoke(view.Primary);
         await Until(() => controller.SigningIn);
         check("launcher: authentication keeps its label, locks provider selection and opens one WebView", !view.Provider.IsEnabled &&
             !view.Primary.IsEnabled && view.Primary.Content.Equals("Sign in") && login.OpenCount == 1 && login.SignInVisible);
-        login.Error = "The sign-in page failed to load.";
+        login.Error = string.Join(" ", Enumerable.Repeat("The sign-in page failed to load. Reopen the local sign-in window to try again.", 8));
         await controller.MonitorAsync();
         check("launcher: reported sign-in error closes WebView and enables retry with the reason", !login.SignInVisible &&
             view.Status.Text.Contains(login.Error) && view.Primary.IsEnabled);
+        await Until(() => window.MinimumSize.Height > signedOutMinimum || window.Height == Screen.FromControl(window).WorkingArea.Height);
+        window.Size = window.MinimumSize;
+        Capture(view, root, "minimum-error");
+        check("launcher: a multiline error raises the minimum or fits the monitor, with the footer visible", LauncherFits(view, view));
         login.Error = null;
         Invoke(view.Primary);
         await Until(() => controller.SigningIn);
@@ -257,10 +267,8 @@ internal static partial class LauncherChecks
         window.ClientSize = new System.Drawing.Size(600, 660);
         view.LayoutTransform = new ScaleTransform(1.5, 1.5);
         scaledRoot.UpdateLayout();
-        view.Primary.BringIntoView();
         Capture(scaledRoot, root, "narrow-scaled");
-        check("launcher: a long chat at 150% layout scale retains a reachable primary action", view.Primary.ActualWidth > 100 &&
-            view.Primary.IsEnabled && view.Primary.TranslatePoint(new System.Windows.Point(view.Primary.ActualWidth, 0), scaledRoot).X <= scaledRoot.ActualWidth &&
+        check("launcher: a long chat at 150% layout scale fits without scrolling", LauncherFits(view, scaledRoot) && view.Primary.IsEnabled &&
             view.Conversation.SelectedItem is ChatChoice { Id: Saved });
         Invoke(view.Primary);
         await Until(() => view.Primary.Content.Equals("Disconnect"));
@@ -288,11 +296,23 @@ internal static partial class LauncherChecks
     static void Toggle(System.Windows.Controls.CheckBox box) =>
         ((IToggleProvider)new CheckBoxAutomationPeer(box).GetPattern(PatternInterface.Toggle)!).Toggle();
 
-    static IEnumerable<System.Windows.Controls.Image> VisualImages(DependencyObject root)
+    static bool LauncherFits(LauncherView view, FrameworkElement viewport)
     {
-        if (root is System.Windows.Controls.Image image) yield return image;
+        viewport.UpdateLayout();
+        var bounds = new Rect(viewport.RenderSize);
+        bounds.Inflate(1, 1); // Allow layout rounding at fractional scale.
+        FrameworkElement[] controls = [view.Page, view.Gear, view.Provider, view.CodexAgent, view.CodexModels, view.CodexEfforts,
+            view.CodexWorkspace, view.BrowseCli, view.Conversation, view.NewChat, view.AnotherFolder, view.Status, view.Recovery, view.Primary, view.Startup];
+        return controls.Where(element => element.IsVisible).All(element => element.ActualWidth > 0 && element.ActualHeight > 0 &&
+            bounds.Contains(element.TransformToAncestor(viewport).TransformBounds(new Rect(element.RenderSize)))) &&
+            !Visuals<System.Windows.Controls.Primitives.ScrollBar>(view).Any(bar => bar.IsVisible);
+    }
+
+    static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T match) yield return match;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-            foreach (var child in VisualImages(VisualTreeHelper.GetChild(root, i))) yield return child;
+            foreach (var child in Visuals<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
     }
 
     static void Capture(FrameworkElement element, string directory, string name)

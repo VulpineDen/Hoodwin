@@ -47,7 +47,7 @@ internal static partial class LauncherChecks
             view.Provider.SelectedIndex = 1;
             await Until(() => controller.PickerFailed && view.BrowseCli.IsVisible && view.BrowseCli.IsEnabled);
             check("Codex launcher offers executable selection before authorization", !view.Conversation.IsEnabled &&
-                !view.CodexModels.IsEnabled && !view.NewChat.IsEnabled);
+                !view.CodexModels.IsEnabled && !view.NewChat.IsEnabled && LauncherFits(view, view));
             await controller.SelectExecutableAsync(executable + ".missing", true);
             check("Codex launcher rejects an incompatible selection and preserves retry", view.BrowseCli.IsEnabled &&
                 view.Status.Text.Contains("compatible") && store.Load().CodexExecutable == null);
@@ -117,6 +117,8 @@ internal static partial class LauncherChecks
                 view.CodexModels.SelectedItem is CodexModel { Name: "fixture-vision" } && Equals(view.CodexEfforts.SelectedItem, "medium") &&
                 store.Load().ConversationId == null && Count("turn/start") == 0);
             Capture(view, root, "ready");
+            window.Size = window.MinimumSize;
+            check("Codex ready page fits at the native minimum size without a window scrollbar", LauncherFits(view, view));
             var agentPresenter = (System.Windows.Controls.ContentPresenter)view.CodexAgent.Template.FindName("Selected", view.CodexAgent);
             check("Collapsed agent field renders the publisher's local agent name",
                 agentPresenter.ContentTemplate?.FindName("AgentTitle", agentPresenter) is System.Windows.Controls.TextBlock { Text: "Local Codex" });
@@ -132,6 +134,7 @@ internal static partial class LauncherChecks
             Release("handshake");
             await Until(() => view.Primary.Content.Equals("Disconnect"));
             Capture(view, root, "connected");
+            check("Connected Codex and its startup preference fit together", LauncherFits(view, view));
             await controller.SetChatModelAsync(new("text-model", "low"));
             await controller.SelectExecutableAsync(executable + ".missing", false);
             check("Connected session retains the confirmed pair and guards alternate editing entry points",
@@ -294,6 +297,11 @@ internal static partial class LauncherChecks
             view.CodexWorkspace.Focus();
             check("Keyboard focus expands the complete workspace path", view.CodexWorkspace.IsKeyboardFocused &&
                 view.CodexWorkspace.TextWrapping == System.Windows.TextWrapping.Wrap);
+            foreach (var factor in new[] { 1.25, 1.5, 2.0 })
+            {
+                view.LayoutTransform = new ScaleTransform(factor, factor);
+                check($"Codex at {factor:P0} keeps the expanded workspace and all controls visible without scrolling", LauncherFits(view, scaled));
+            }
             await controller.PrepareExitAsync();
         }
         finally { Environment.SetEnvironmentVariable(CodexFixtureServer.RootVariable, original); }
