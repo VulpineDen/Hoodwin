@@ -1,4 +1,18 @@
-# Image-loading fox
+# GameFox artwork
+
+## Desktop identity
+
+`fox-face.png` is the cropped transparent master derived from the supplied FoxFace
+artwork. The two embedded PNGs use the same proportions. Use `fox-header-main.png`
+for the main window (294 px wide) and `fox-header-preferences.png` for the
+compact header (180 px wide). These widths allow both images to be drawn at up
+to three times their respective reference sizes.
+
+`GameFox.ico` supplies the executable, notification area and desktop forms.
+It includes 32-bit frames at 16, 20, 24, 28, 32, 40, 48, 64, 96, 128 and
+256 pixels. All build inputs are in this directory.
+
+## Image-loading fox
 
 `fox-image-placeholder.png` is the bundled, transparent image-loading mascot.
 Generated on 2026-11-11 using the built-in `image_gen` tool, at the user's request.

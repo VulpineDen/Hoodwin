@@ -3,6 +3,7 @@ internal sealed class GameFoxApplication : ApplicationContext
     readonly SetupController controller;
     readonly MainSettingsForm settings;
     readonly NotifyIcon tray;
+    readonly Icon trayIcon = new(GameFoxForm.ApplicationIcon, SystemInformation.SmallIconSize);
     readonly ToolStripMenuItem overlayItem;
     readonly OverlayController overlay;
     const int MonitorIntervalMs = 5_000;
@@ -34,7 +35,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         overlayItem.Click += (_, _) => controller.SetOverlay(!controller.Settings.OverlayEnabled);
         menu.Items.Add(overlayItem);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
-        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "GameFox — starting", ContextMenuStrip = menu, Visible = true };
+        tray = new NotifyIcon { Icon = trayIcon, Text = "GameFox — starting", ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += (_, _) => ShowSettings();
         tray.BalloonTipClicked += (_, _) => ShowSettings();
         const int overlayWarningDurationMs = 6_000;
@@ -90,6 +91,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         controller.Changed -= StateChanged;
         overlay.Dispose();
         tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
+        trayIcon.Dispose();
         controller.Dispose(); settings.Dispose();
         base.ExitThreadCore();
     }

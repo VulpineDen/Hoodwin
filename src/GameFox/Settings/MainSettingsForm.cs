@@ -1,6 +1,6 @@
 // The idle shell shows only the saved active chat. Browsing chats has an explicit,
 // temporary browser lifetime in ChatPickerForm, separate from a game attachment.
-internal class MainSettingsForm : Form
+internal class MainSettingsForm : GameFoxForm
 {
     const float ActiveChatFontSizePoints = 12;
     static readonly Size ConnectionLabelMaximumSize = new(650, 0);
@@ -150,7 +150,7 @@ internal class MainSettingsForm : Form
     }
 }
 
-internal class ChatPickerForm : Form
+internal class ChatPickerForm : GameFoxForm
 {
     static readonly Padding PickerPadding = new(20);
     static readonly Size PickerSize = new(720, 540);

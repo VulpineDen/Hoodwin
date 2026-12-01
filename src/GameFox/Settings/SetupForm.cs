@@ -1,7 +1,7 @@
 using System.Collections.ObjectModel;
 
 // Legacy setup UI retained for the external compatibility fixtures and probes.
-internal class SetupForm : Form
+internal class SetupForm : GameFoxForm
 {
     const int TitleTruncationThreshold = 60;
     const int ShortTitlePrefixLength = 57;

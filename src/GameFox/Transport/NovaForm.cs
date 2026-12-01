@@ -3,7 +3,7 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal sealed class NovaForm : Form
+internal sealed class NovaForm : GameFoxForm
 {
     const int InitialCommentHeight = 90;
     const int InitialStatusHeight = 52;

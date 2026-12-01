@@ -86,7 +86,7 @@ internal sealed class OpenClawAccess(string directory)
     internal bool Prompt(Uri endpoint)
     {
         const int FieldWidth = 400;
-        using var dialog = new Form { Text = "Authorize GameFox · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent,
+        using var dialog = new GameFoxForm { Text = "Authorize GameFox · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimizeBox = false, MaximizeBox = false };
         var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = SettingsLayout.PagePadding };
         var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "OpenClaw credential type" };

@@ -2,7 +2,7 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser, IIdleBrowser
+internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser, IIdleBrowser
 {
     private const int NoWebViewErrorCode = -1;
     private static readonly Size s_signInWindowSize = new(1100, 800);

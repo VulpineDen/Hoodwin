@@ -10,6 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>GameFox</AssemblyName>
+    <ApplicationIcon>Assets/GameFox.ico</ApplicationIcon>
     <Version>0.8.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RestorePackagesPath>../../.cache/nuget</RestorePackagesPath>
@@ -18,6 +19,7 @@
     <InternalsVisibleTo Include="GameFox.Tests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <EmbeddedResource Include="Assets/fox-image-placeholder.png" />
+    <EmbeddedResource Include="$(ApplicationIcon);Assets/fox-header-main.png;Assets/fox-header-preferences.png" />
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />

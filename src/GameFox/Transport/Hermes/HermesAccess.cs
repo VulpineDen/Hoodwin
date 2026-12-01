@@ -249,7 +249,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
 
     internal bool SignIn(Uri endpoint)
     {
-        using var window = new Form { Text = "Sign in to Hermes · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent };
+        using var window = new GameFoxForm { Text = "Sign in to Hermes · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent };
         const int SignInWidth = 860, SignInHeight = 620;
         window.ClientSize = new(SignInWidth, SignInHeight);
         using var lifetime = new CancellationTokenSource();
