@@ -30,7 +30,8 @@ internal sealed partial class SetupController
         Changed?.Invoke();
     }
 
-    internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input)
+    internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input,
+        CodexModelChoice? modelChoice = null, string? newFolder = null)
     {
         if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return default;
         var id = create ? null : ParsePickerInput(input);
@@ -38,21 +39,29 @@ internal sealed partial class SetupController
         var row = PickerChats.FirstOrDefault(c => c.Id == id);
         var scope = PickerScope;
         var directory = row?.WorkingDirectory;
-        if (create && _pickerProvider is CodexProvider local) directory = local.EnsureDefaultWorkingDirectory();
+        bool recover = id != null && id == PickerProvisionalId;
+        if (_pickerProvider is CodexProvider local)
+        {
+            if (create) directory = newFolder ?? local.EnsureDefaultWorkingDirectory();
+            if (!recover && modelChoice != null && (PickerModelChannel?.FindModel(modelChoice.Model) is not { } model ||
+                modelChoice.Effort != null && !model.Efforts.Contains(modelChoice.Effort)))
+                return (null, "Choose an available Codex model and reasoning level.");
+        }
         var savedTitle = Settings.Scope == scope && Settings.ConversationId == id ? Settings.ConversationTitle : null;
         var selection = new ChatSelection(id, create ? "New chat" : row?.Title ?? savedTitle ?? id, scope, directory,
-            PickerChoice(id), BackingSessionId: row?.BackingSessionId);
+            modelChoice ?? PickerChoice(id), BackingSessionId: row?.BackingSessionId);
         var previous = Settings.SelectedChat;
         var attempt = _attempt = new(create);
         try
         {
-            await RestartConnectionAsync(selection);
+            // A replacement clears the provisional ID. Recovery must reopen that ID first.
+            await RestartConnectionAsync(recover ? null : selection);
             if (attempt.Cancelled && !_preparingExit && !_lifetime.IsCancellationRequested)
                 return (attempt.CreatedId, await FinishCancellationAsync(attempt, previous));
             if (create && attempt.CreatedId == null && ConnectionNeedsAttention && previous is { Id: not null } &&
-                previous.Scope == Settings.Scope && Settings.NewChatPending)
+                previous.Scope == Settings.Scope && Settings.NewChatPending && Settings.ProvisionalCodexThread == null)
                 SaveSelection(previous);
-            return (attempt.CreatedId, LauncherConnected ? null : Message);
+            return (attempt.CreatedId ?? (recover ? Settings.ConversationId : null), LauncherConnected ? null : Message);
         }
         finally
         {
@@ -64,13 +73,14 @@ internal sealed partial class SetupController
     async Task<string?> FinishCancellationAsync(ManualAttempt attempt, ChatSelection? previous)
     {
         string? error = ConnectionNeedsAttention && !_cancelledByUser ? Message : null;
-        if (attempt.Create && attempt.CreatedId == null && services?.Pending is { Kind: "introduction", MayHaveSent: true } pending)
+        if (attempt.Create && attempt.CreatedId == null && Settings.ProvisionalCodexThread == null &&
+            services?.Pending is { Kind: "introduction", MayHaveSent: true } pending)
         {
             error = UnconfirmedCreationMessage(pending);
         }
         if (State != ConnectionState.Disconnected) await RestartConnectionAsync(disconnect: true);
         if (State != ConnectionState.Disconnected) return Message;
-        if (attempt.Create && attempt.CreatedId == null && Settings.ConversationId == null)
+        if (attempt.Create && attempt.CreatedId == null && Settings.ConversationId == null && Settings.ProvisionalCodexThread == null)
         {
             if (previous is { Id: not null })
             {

@@ -6,7 +6,7 @@ internal static class TestProgram
     static int Main(string[] args)
     {
         if (Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable) is { } fixtureRoot &&
-            args.FirstOrDefault() is "--version" or "app-server")
+            args.FirstOrDefault() is "--version" or "app-server" or "login")
             return CodexFixtureServer.Run(args, fixtureRoot);
         if (args is ["attachment-window"]) {
             InitializeDesktop();

@@ -451,7 +451,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             {
                 created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
                     handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
-                if (attempt != null) attempt.CreatedId = created.ConversationId;
+                if (created.RequiresPersistenceCheck)
+                    await PersistCodexCreationAsync(created.ConversationId, token);
+                else if (attempt != null)
+                    attempt.CreatedId = created.ConversationId;
             }
             catch (Exception ex) when (attempt != null && provider is ChatGptProvider && !token.IsCancellationRequested)
             {
@@ -463,19 +466,6 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             token.ThrowIfCancellationRequested();
             if (created.RequiresPersistenceCheck)
             {
-                var next = Settings with { ProvisionalCodexThread = created.ConversationId };
-                if (next.CodexModelDefaults.TryGetValue(next.Scope.AccountOrEndpoint, out var choice))
-                    next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, created.ConversationId, choice);
-                ApplySettings(next);
-                try
-                {
-                    await IntroduceCreatedChatAsync(created.ConversationId, token);
-                }
-                finally
-                {
-                    if (!token.IsCancellationRequested && !_reconnecting && !_preparingExit)
-                        await ConfirmCodexCreationAsync(created.ConversationId, token);
-                }
                 if (AttemptCancelled) return;
                 _accessibleChat = Settings.ConversationId;
                 await RunHandshakeAsync(null, token);
@@ -698,8 +688,14 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (provider is CodexProvider && Settings.ProvisionalCodexThread is { } provisional)
             {
                 await ConfirmCodexCreationAsync(provisional, pending.Token);
-                ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Press FOX IT! to run a fresh connection check.");
-                return;
+                if (_attempt == null)
+                {
+                    ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Press FOX IT! to run a fresh connection check.");
+                    return;
+                }
+                _attempt.CreatedId = provisional;
+                if (AttemptCancelled) return;
+                selection = Settings.SelectedChat;
             }
             var page = await OpenDestinationAsync(selection?.Id, pending.Token);
             if (page == null)

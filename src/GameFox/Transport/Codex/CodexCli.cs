@@ -11,6 +11,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
     public string? ManualPath { get; set; }
     public string Status { get; private set; } = "";
     public bool NeedsPath { get; private set; }
+    public string? DetectedVersion { get; private set; }
     public event Action? Changed;
 
     void Report(string status, bool needsPath = false)
@@ -34,6 +35,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
                 var packaged = await (packageCandidate ?? FromWindowsPackageAsync)(token);
                 if (await CheckAsync(packaged, token)) return packaged!;
             }
+            DetectedVersion = null;
             Report(selected == null ? "Local Codex was not found." : "The selected file is not a compatible Codex CLI.", true);
             throw new DestinationUnavailableException(Status);
         }
@@ -47,8 +49,30 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
         var match = Regex.Match(output, @"\Acodex-cli ([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)\z");
         if (!match.Success || !(await ProbeAsync(path, ["app-server", "--help"], token)).Contains("--stdio", StringComparison.Ordinal))
             return false;
-        Report("Found Codex CLI " + match.Groups[1].Value);
+        DetectedVersion = match.Groups[1].Value;
+        Report("Found Codex CLI " + DetectedVersion);
         return true;
+    }
+
+    internal async Task LoginAsync(CancellationToken token)
+    {
+        var executable = await FindAsync(token);
+        using var login = Process.Start(Command(executable, "login"))
+            ?? throw new IOException("Could not start local Codex login.");
+        // Login owns the external browser flow. Its output can contain private login URLs.
+        var output = login.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var errors = login.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            await login.WaitForExitAsync(token);
+        }
+        finally
+        {
+            if (!login.HasExited) login.Kill();
+            await Task.WhenAll(output, errors);
+        }
+        if (login.ExitCode != 0)
+            throw new IOException($"Local Codex login failed (exit code {login.ExitCode}). Choose Sign in to try again.");
     }
 
     static IEnumerable<string> FromPath() =>

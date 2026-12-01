@@ -22,10 +22,11 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     string? listedSavedId, listedSavedTitle;
     bool listedManual;
 
-    internal LauncherView(SetupController controller, Action preferences, Action exit)
+    internal LauncherView(SetupController controller, Action preferences, Action exit, Func<string?> chooseFolder, Func<Task> browseCli)
     {
         this.controller = controller;
         InitializeComponent();
+        InitializeCodexCard(chooseFolder, browseCli);
         Fox.Source = Artwork("fox-header-main");
         Provider.ItemsSource = controller.Providers.Select(p => new ProviderRow(p, Artwork("provider-" + p.DefaultScope.ProviderId))).ToArray();
         Provider.SelectedIndex = 0;
@@ -98,6 +99,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     void StageChanged(object sender, RoutedEventArgs args)
     {
         if (rendering) return;
+        if (!Creating) stagedFolder = null;
         notice = null;
         Render();
     }
@@ -124,7 +126,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         returningToPicker = false;
         NewChat.IsChecked = false;
         editingId = false;
-        selectedId = Current?.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId ? controller.Settings.ConversationId : null;
+        selectedId = Current?.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId ? RememberedId : null;
+        ClearCodexDraft();
         Manual.Clear();
         listed = null;
         notice = null;
@@ -169,6 +172,9 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 await controller.SignInToPickerAsync();
             return;
         }
+        var retryScope = controller.PickerScope;
+        var retryId = selectedId;
+        var retryChoice = !disconnect && Current is CodexProvider && !Creating ? threadChoice : null;
         try
         {
             if (disconnect)
@@ -179,17 +185,25 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             }
             else
             {
-                var (created, completionNotice) = await controller.ConnectFromLauncherAsync(Creating, Input);
-                if (created != null || controller.LauncherConnected)
+                var (created, completionNotice) = await controller.ConnectFromLauncherAsync(Creating, Input,
+                    Current is CodexProvider ? DisplayedCodexChoice : null, stagedFolder);
+                if (created != null || controller.LauncherConnected ||
+                    Current is CodexProvider && Creating && completionNotice != null)
                 {
                     NewChat.IsChecked = false;
                     editingId = false;
-                    selectedId = created ?? controller.Settings.ConversationId;
+                    selectedId = created ?? RememberedId;
                     listed = null;
                 }
                 notice = completionNotice;
             }
-            if (!controller.LauncherConnected) await ResumeBrowsingAsync();
+            if (!controller.LauncherConnected)
+            {
+                await ResumeBrowsingAsync();
+                if (notice != null && !returningToPicker && retryChoice != null && retryId == selectedId &&
+                    Authorized && retryScope == controller.PickerScope)
+                    threadChoice = retryChoice;
+            }
         }
         finally { returningToPicker = false; }
     }
@@ -207,7 +221,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 restored = true;
                 Provider.SelectedItem = Provider.Items.Cast<ProviderRow>().FirstOrDefault(p => p.Transport.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId);
-                selectedId = controller.Settings.ConversationId;
+                selectedId = RememberedId;
             }
             string name = Current?.DisplayName ?? "ChatGPT";
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;
@@ -215,13 +229,14 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             bool ready = Authorized && edit;
             // Cancel and Disconnect retire the transport and keep the provider session during picker refresh.
             bool retainedSignIn = returningToPicker && !controller.PickerSignInRequired && !controller.PickerFailed;
-            bool signedIn = Authorized || attempting || connected || retainedSignIn;
+            bool signedIn = !controller.SigningIn && (Authorized || attempting || connected || retainedSignIn);
             Provider.IsEnabled = edit;
             Startup.IsEnabled = restored;
             Startup.IsChecked = controller.Settings.ConnectOnStartup;
             bool manualAllowed = Current is ChatGptProvider;
             UpdateRows(manualAllowed, signedIn);
             Conversation.IsEnabled = ready && !Creating;
+            Conversation.ToolTip = (Conversation.SelectedItem as ChatChoice)?.DisplayTitle;
             Manual.Visibility = editingId && !Creating ? Visibility.Visible : Visibility.Collapsed;
             Manual.IsEnabled = Conversation.IsEnabled;
             NewChat.IsEnabled = ready;
@@ -234,13 +249,16 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             CardState.Text = connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
                 controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
+            RenderCodexCard(ready, signedIn, edit);
             bool canCancel = attempting && !controller.CancellingConnection;
             bool canDisconnect = connected && !returningToPicker;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
-            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && (Creating || controller.ParsePickerInput(Input) != null) :
+            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && CodexChoiceAvailable && (Creating || controller.ParsePickerInput(Input) != null) :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
             Status.Text = StatusMessage(name, ready);
-            Signal.Fill = connected || ready && (lastFailure == null || notice == null) ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
+            bool readySignal = Current is CodexProvider ? notice == null && !CheckingProvisional && CodexChoiceAvailable :
+                lastFailure == null || notice == null;
+            Signal.Fill = connected || ready && readySignal ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
             Stop.Visibility = !attempting && !EndingConnection && controller.CanStopWaiting ? Visibility.Visible : Visibility.Collapsed;
             Discard.Visibility = !attempting && !EndingConnection && controller.CanDiscardIdleImage ? Visibility.Visible : Visibility.Collapsed;
             Inspect.Visibility = !attempting && !EndingConnection && Current is ChatGptProvider && controller.Settings.Scope == ChatGptProvider.SignedInAccount &&
@@ -259,8 +277,12 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         if (controller.LauncherConnected) return "Connected to " + name;
         if (controller.PickerFailed) return controller.PickerMessage;
         if (controller.SigningIn) return "Complete sign-in in the opened window.";
-        if (controller.PickerSignInRequired) return "Sign in required";
+        if (controller.PickerSignInRequired) return Current is CodexProvider ? "Sign in required. Use your local Codex account." : "Sign in required";
         if (!string.IsNullOrEmpty(notice)) return notice;
+        if (ready && CheckingProvisional)
+            return $"Codex chat creation is unconfirmed. Press FOX IT! to check thread {selectedId}.";
+        if (ready && !CodexChoiceAvailable)
+            return CodexModels.Items.Count == 0 ? "Local Codex reported no available models." : "Choose an available Codex model and reasoning level.";
         return ready ? "Ready to connect" : "Checking authorization…";
     }
 
@@ -269,18 +291,21 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         var rows = controller.PickerChats;
         var settings = controller.Settings;
         bool sameProvider = Current?.DefaultScope.ProviderId == settings.Scope.ProviderId;
-        var savedId = sameProvider ? settings.ConversationId : null;
-        var savedTitle = sameProvider ? settings.ConversationTitle : null;
+        if (Current is CodexProvider && Authorized && controller.PickerScope != settings.Scope) sameProvider = false;
+        if (Current is CodexProvider && controller.ConnectingFromLauncher && !controller.ChatPickerOpen) return;
+        var savedId = sameProvider ? RememberedId : null;
+        var savedTitle = sameProvider && settings.ProvisionalCodexThread is { } provisional ? "Unconfirmed Codex chat · " + provisional :
+            sameProvider ? settings.ConversationTitle : null;
         if (listed != rows || savedId != listedSavedId || savedTitle != listedSavedTitle || manualAllowed != listedManual)
         {
             listed = rows; listedSavedId = savedId; listedSavedTitle = savedTitle; listedManual = manualAllowed;
             var choices = rows.ToList();
-            if (savedId != null && choices.All(c => c.Id != savedId)) choices.Add(new(savedId, savedTitle ?? savedId));
+            if (savedId != null && choices.All(c => c.Id != savedId)) choices.Add(new(savedId, savedTitle ?? savedId, settings.WorkingDirectory));
             if (manualAllowed) choices.Add(ManualEntry);
             Conversation.ItemsSource = choices;
         }
         if (savedId != null && controller.LauncherConnected) selectedId = savedId;
-        Conversation.SelectedItem = !signedIn ? null : editingId ? ManualEntry :
+        Conversation.SelectedItem = !signedIn || Current is CodexProvider && Creating ? null : editingId ? ManualEntry :
             Conversation.Items.Cast<ChatChoice>().FirstOrDefault(c => c.Id == selectedId);
     }
 }

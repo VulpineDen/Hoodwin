@@ -10,9 +10,40 @@ internal sealed partial class SetupController
     internal CodexModelChoice? ChatModelChoice => ChatModelChannel is { } channel
         ? Settings.CodexChatModels.GetValueOrDefault(Settings.Scope.AccountOrEndpoint + "/" + channel.ThreadId) ??
             (channel.CurrentModel is { } model ? new(model, channel.CurrentEffort) : null) : null;
-    internal bool CanChooseChatModel => ChatModelChannel != null && !Busy && !HasPendingComposerWork && services?.Pending == null && !_reconnecting;
+    internal bool CanChooseChatModel => (!_launcherOwnsSelection || CanEditDestination) &&
+        ChatModelChannel != null && !Busy && !HasPendingComposerWork && services?.Pending == null && !_reconnecting;
     internal string? VerifiedAgentName => HandshakeReady ? services?.NameFor(Settings.ConversationId) : null;
     internal CodexChannel? PickerModelChannel => PickerReady ? _pickerChannel as CodexChannel : null;
+
+    CancellationTokenSource? _codexLogin;
+    internal void CancelCodexLogin()
+    {
+        if (_codexLogin == null) return;
+        _codexLogin.Cancel();
+        _pickerOperation?.Cancel();
+    }
+
+    async Task SignInCodexAsync(CodexProvider local, IDestinationChannel channel)
+    {
+        using var login = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _codexLogin = login;
+        try
+        {
+            await local.Cli.LoginAsync(login.Token);
+            login.Token.ThrowIfCancellationRequested();
+            await channel.ReleaseAsync(login.Token);
+            login.Token.ThrowIfCancellationRequested();
+            await LoadPickerAsync(local, channel, local.DefaultScope);
+            login.Token.ThrowIfCancellationRequested();
+            if (!PickerReady && !PickerFailed)
+                PickerSignInFailed(channel, "Local Codex is still signed out. Choose Sign in to try again.");
+        }
+        catch (OperationCanceledException) when (login.IsCancellationRequested)
+        {
+            if (channel == _pickerChannel) PickerSignInFailed(channel, "Codex sign-in cancelled. Choose Sign in to try again.");
+        }
+        finally { _codexLogin = null; SigningIn = false; }
+    }
 
     internal CodexModelChoice? PickerChoice(string? id)
     {
@@ -63,12 +94,13 @@ internal sealed partial class SetupController
 
     public async Task SelectExecutableAsync(string path, bool inPicker)
     {
+        if (_launcherOwnsSelection && (!inPicker || !CanEditDestination)) return;
         if (InstalledCodex is not { } local || !(inPicker ? PickerUsesCodex : CodexSelected)) return;
         var revision = _pickerRevision;
         try
         {
             await local.Cli.FindAsync(_lifetime.Token, path);
-            if (inPicker && (!PickerOpen || revision != _pickerRevision)) return;
+            if (inPicker && (!PickerOpen || revision != _pickerRevision || _launcherOwnsSelection && !CanEditDestination)) return;
             ApplySettings(Settings with { CodexExecutable = path });
             local.Cli.ManualPath = path;
             if (inPicker) await OpenChatPickerAsync();
@@ -76,16 +108,36 @@ internal sealed partial class SetupController
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            if (inPicker && (!PickerOpen || revision != _pickerRevision)) return;
             if (inPicker) { PickerMessage = ex.Message; Changed?.Invoke(); }
             else ConnectionFailed(ConnectionState.Unavailable, ex.Message);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
+    async Task PersistCodexCreationAsync(string id, CancellationToken token)
+    {
+        var next = Settings with { ProvisionalCodexThread = id };
+        if (next.CodexModelDefaults.TryGetValue(next.Scope.AccountOrEndpoint, out var choice))
+            next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, id, choice);
+        ApplySettings(next);
+        try { await IntroduceCreatedChatAsync(id, token); }
+        finally
+        {
+            if (!token.IsCancellationRequested && !_reconnecting && !_preparingExit)
+            {
+                await ConfirmCodexCreationAsync(id, token);
+                if (_attempt != null) _attempt.CreatedId = id;
+            }
+        }
+    }
+
     // A fresh writer can resume a materialized thread even if its first answer
     // failed the handshake. The creating writer's in-memory ID proves less.
     async Task ConfirmCodexCreationAsync(string id, CancellationToken token)
     {
+        var channel = (CodexChannel)Connection;
+        channel.Exchanging = true;
         try
         {
             if (_browserTouched) await Connection.ReleaseAsync(token);
@@ -93,7 +145,7 @@ internal sealed partial class SetupController
             var view = await OpenDestinationAsync(id, token);
             token.ThrowIfCancellationRequested();
             if (view?.State != "signedIn" || !view.Matches(id)) throw new IOException("The thread is unavailable.");
-            if (Settings.ProvisionalCodexThread != id || Connection is not CodexChannel channel)
+            if (Settings.ProvisionalCodexThread != id)
                 throw new IOException("The provisional Codex selection changed.");
             if (view.Title != ServiceCoordinator.SuggestedTitle)
                 await channel.NameNewThreadAsync(id, token);
@@ -101,9 +153,11 @@ internal sealed partial class SetupController
             SaveSelection(new(id, ServiceCoordinator.SuggestedTitle, Settings.Scope, Settings.WorkingDirectory));
             conversation?.BindWaiting(id, AgentName);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
-            throw new DestinationUnavailableException("Codex chat creation is unconfirmed. " + ex.Message + " No new chat or input was repeated.");
+            if (channel.NeedsRecovery) await channel.ReleaseAsync(CancellationToken.None);
+            throw new DestinationUnavailableException($"Codex chat creation is unconfirmed. Thread ID: {id}. " + ex.Message + " No new chat or input was repeated.");
         }
+        finally { channel.Exchanging = false; }
     }
 }

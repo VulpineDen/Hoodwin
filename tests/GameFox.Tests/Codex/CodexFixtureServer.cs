@@ -16,6 +16,14 @@ internal static class CodexFixtureServer
         Console.InputEncoding = new UTF8Encoding(false);
         if (args is ["--version"]) { Console.WriteLine("codex-cli 0.171.0-fixture"); return 0; }
         if (args is ["app-server", "--help"]) { Console.WriteLine("fixture app-server --stdio"); return 0; }
+        if (args is ["login"])
+        {
+            Log("login");
+            WaitAt("login");
+            if (File.Exists(Path.Combine(root, "fail-login"))) return 7;
+            File.WriteAllText(Path.Combine(root, "mode"), "normal");
+            return 0;
+        }
         if (args is not ["app-server", "--stdio"]) return 3;
         string? thread = null, folder = null, active = null;
         FileStream? writer = null;
@@ -37,6 +45,13 @@ internal static class CodexFixtureServer
             // One event per file lets the picker and active connection write independently.
             File.WriteAllText(Path.Combine(root, "wire", Guid.NewGuid().ToString("N")), value);
         }
+        void WaitAt(string stage)
+        {
+            var gate = Path.Combine(root, "hold-" + stage);
+            if (!File.Exists(gate)) return;
+            File.WriteAllText(gate + ".entered", "");
+            while (File.Exists(gate)) Thread.Sleep(10);
+        }
         try
         {
             while (Console.ReadLine() is { } line)
@@ -52,8 +67,12 @@ internal static class CodexFixtureServer
                 Log(method!);
                 switch (method)
                 {
-                    case "initialize": Reply(new { userAgent = "synthetic" }); break;
+                    case "initialize":
+                        if (mode == "incompatible") Error("unsupported client protocol");
+                        else Reply(new { userAgent = "synthetic" });
+                        break;
                     case "account/read":
+                        WaitAt("account");
                         Reply(new { userId = mode == "other-account" ? "another" : AccountId, account = mode == "signed-out" ? null : new { type = "chatgpt", email = "fixture@example.invalid" } });
                         break;
                     case "thread/list":
@@ -70,6 +89,8 @@ internal static class CodexFixtureServer
                         if (p.Field("model") is { } startingModel)
                             SaveChoice(thread, startingModel, p.GetProperty("config").Field("model_reasoning_effort"));
                         Log("create " + thread + " " + Choice(thread).Model + " " + Choice(thread).Effort);
+                        WaitAt("start");
+                        if (mode == "lost-start") return 0;
                         Reply(new { thread = Metadata(thread, folder), model = Choice(thread).Model, reasoningEffort = Choice(thread).Effort });
                         break;
                     case "thread/resume":
@@ -90,7 +111,9 @@ internal static class CodexFixtureServer
                         Reply(new { thread = Metadata(thread!, folder, mode == "busy" || active != null ? "active" : "idle") });
                         break;
                     case "thread/name/set":
+                        WaitAt("name");
                         if (p.Field("threadId") != thread || !File.Exists(Store(root, thread!))) return 4;
+                        if (mode == "lost-name-reply") return 0;
                         if (mode == "lost-name") { Error("name unavailable"); break; }
                         File.WriteAllText(Path.Combine(root, thread + ".title"), p.Field("name")); Reply(new { }); break;
                     case "model/list":
@@ -130,7 +153,8 @@ internal static class CodexFixtureServer
                         if (mode == "race") Item("item/completed", turn, new { type = "userMessage", id = "foreign", clientId = "another" });
                         Item("item/completed", turn, new { type = "userMessage", id = "user-" + client, clientId = client });
                         Reply(new { turn = new { id = turn } }); // Early notifications deliberately precede the response.
-                        if (text == ServiceCoordinator.Introduction) { End(turn, "completed"); break; }
+                        if (text == ServiceCoordinator.Introduction) { WaitAt("introduction"); End(turn, "completed"); break; }
+                        WaitAt("handshake");
                         if (mode == "lost-reply") return 0;
                         if (mode == "hold") { active = turn; break; }
                         if (mode.StartsWith("media-"))

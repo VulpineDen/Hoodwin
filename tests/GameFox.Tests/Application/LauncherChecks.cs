@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 using GameFox.Desktop;
 using ElementHost = System.Windows.Forms.Integration.ElementHost;
 
-internal static class LauncherChecks
+internal static partial class LauncherChecks
 {
     const string Saved = "87654321-1234-1234-1234-123456789abc";
     const string Created = "12345678-1234-1234-1234-123456789abc";

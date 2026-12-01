@@ -372,7 +372,7 @@ internal class ChatPickerForm : GameFoxForm
     }
 
     const int ReasoningLookupSeconds = 8;
-    static string? ChooseCodexFolder(IWin32Window owner)
+    internal static string? ChooseCodexFolder(IWin32Window owner)
     {
         using var dialog = new FolderBrowserDialog { Description = "Working folder for the new Codex chat", UseDescriptionForTitle = true };
         return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;

@@ -20,7 +20,8 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     public IDestinationChannel Connection => channel;
     public IDestinationChannel Gameplay => channel;
     public IDestinationChannel OpenPicker() => new CodexChannel(cli, picker: true);
-    public string EnsureDefaultWorkingDirectory() => Directory.CreateDirectory(Path.Combine(dataDirectory, "codex-workspace")).FullName;
+    internal string DefaultWorkingDirectory => Path.GetFullPath(Path.Combine(dataDirectory, "codex-workspace"));
+    public string EnsureDefaultWorkingDirectory() => Directory.CreateDirectory(DefaultWorkingDirectory).FullName;
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<ProviderAgent>>([new("local", "Local Codex")]);
     public string? ParseConversationId(string input) => Guid.TryParseExact(input.Trim(), "D", out var id) ? id.ToString("D") : null;
@@ -38,15 +39,19 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     {
         if (preparation == null || !Path.IsPathFullyQualified(preparation) || !Directory.Exists(preparation))
             throw new DestinationUnavailableException("Choose an existing working folder for the new Codex chat.");
+        // The outstanding start owns a lost reply. An idle-process failure would hide the creation outcome.
+        channel.Exchanging = true;
         try
         {
             var thread = await channel.StartThreadAsync(scope, preparation, NewChatChoice?.Invoke(scope.AccountOrEndpoint), token);
             return new(thread, RequiresPersistenceCheck: true);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or KeyNotFoundException or JsonException)
         {
+            if (channel.NeedsRecovery) await channel.ReleaseAsync(CancellationToken.None);
             throw new DestinationUnavailableException("Codex chat creation is unconfirmed. " + ex.Message + " Choose a new chat explicitly to try again.");
         }
+        finally { channel.Exchanging = false; }
     }
 
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token,

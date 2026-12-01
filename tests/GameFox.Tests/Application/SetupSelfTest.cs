@@ -124,6 +124,7 @@ internal static class SetupSelfTest
         var active = closing.StartAsync(); closing.Dispose(); await active;
         check("exit cancels pending work and disposes browser", closingBrowser.Disposed);
         await CodexChecks.CheckWindowsAsync(Path.Combine(directory, "codex-windows"), check);
+        await LauncherChecks.CheckCodexLauncherAsync(directory, check);
         await OpenClawChecks.CheckWindowsAsync(Path.Combine(directory, "openclaw-windows"), check);
         await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
         await CheckGatewayPickerUrlsAsync(Path.Combine(directory, "picker-urls"), check);

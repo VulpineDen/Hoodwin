@@ -21,7 +21,10 @@ internal sealed partial class SetupController
     public IReadOnlyList<ChatChoice> PickerChats { get; private set; } = [];
     public ProviderScope PickerScope => _pickerScope ?? Settings.Scope;
 
-    public string? ParsePickerInput(string input) => _pickerProvider is CodexProvider or HermesProvider or OpenClawProvider
+    internal string? PickerProvisionalId => _pickerProvider is CodexProvider && PickerReady && PickerScope == Settings.Scope
+        ? Settings.ProvisionalCodexThread : null;
+    public string? ParsePickerInput(string input) => PickerProvisionalId is { } provisional && input == provisional ? provisional :
+        _pickerProvider is CodexProvider or HermesProvider or OpenClawProvider
         ? PickerChats.FirstOrDefault(chat => chat.Id == input)?.Id : _pickerProvider?.ParseConversationId(input);
     public async Task SignInToPickerAsync()
     {
@@ -33,12 +36,18 @@ internal sealed partial class SetupController
         Changed?.Invoke();
         try
         {
+            if (_pickerProvider is CodexProvider local)
+            {
+                _pickerLoad = SignInCodexAsync(local, channel);
+                await _pickerLoad;
+                return;
+            }
             bool completed = channel.ShowSignIn();
             if (_pickerProvider is not ChatGptProvider) SigningIn = false;
             if (completed && PickerOpen && channel == _pickerChannel)
                 await OpenChatPickerAsync();
         }
-        catch (Exception ex) { PickerSignInFailed(channel, ex.Message); }
+        catch (Exception ex) { if (channel == _pickerChannel) PickerSignInFailed(channel, ex.Message); }
         finally { Changed?.Invoke(); }
     }
 
@@ -118,7 +127,7 @@ internal sealed partial class SetupController
                 view = await channel.OpenAsync(scope, null, token);
             }
             token.ThrowIfCancellationRequested();
-            if (SigningIn && !channel.SignInVisible)
+            if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
             {
                 SigningIn = false;
                 if (view?.State != "signedIn") { PickerSignInFailed(channel, "Sign-in window closed. Choose Sign in to try again."); return; }
@@ -220,6 +229,7 @@ internal sealed partial class SetupController
     Task ReleasePickerChannelAsync()
     {
         if (_pickerChannel is not { } channel) return _pickerClose;
+        CancelCodexLogin();
         _pickerChannel = null;
         _pickerProvider = null;
         _pickerScope = null;
