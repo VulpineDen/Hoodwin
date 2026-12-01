@@ -163,5 +163,8 @@ dd, strong, .checks li span { overflow-wrap: anywhere }
 </main></body></html>
 "@
 $output = Join-Path $directory 'report.html'
-[IO.File]::WriteAllText($output, $html, [Text.UTF8Encoding]::new($false))
+if (!('GameFoxReportOutput' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot '../tests/GameFox.Tests/Runner/ReportOutput.cs')
+}
+[GameFoxReportOutput]::WriteFile($output, $html)
 Write-Output $output

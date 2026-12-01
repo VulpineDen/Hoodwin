@@ -14,8 +14,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(GameFoxRoot)/src/GameFox/GameFox.csproj" />
-    <!-- PowerShell loads the job helper before the managed build starts. -->
-    <Compile Remove="Runner/WindowsProcess.cs" />
+    <!-- PowerShell loads these helpers independently of the managed build. -->
+    <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs" />
     <Using Include="System.IO" />
   </ItemGroup>
 </Project>
