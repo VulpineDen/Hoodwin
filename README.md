@@ -1,8 +1,9 @@
 # GameFox
 
-A Windows gaming assistant that connects an in-game overlay to one ordinary
-ChatGPT conversation through its own WebView2 browser. It supports text and images,
-streaming replies, game capture, and optional local history.
+A Windows gaming assistant for text, images and streaming replies in a game overlay.
+Choose ChatGPT Web, local Codex, Hermes or OpenClaw in Settings. Attach to a game
+to send messages and screenshots to the selected conversation. One local GameFox
+feed follows you across games and providers.
 
 ## Build and run
 

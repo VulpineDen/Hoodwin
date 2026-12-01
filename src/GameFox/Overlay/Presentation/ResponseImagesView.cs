@@ -14,13 +14,13 @@ internal sealed class ResponseImagesView(double maxHeight) : C.StackPanel
         foreach (var slot in Children.OfType<HistoryImageSlot>()) slot.SetAvailableWidth(availableSize.Width);
         return base.MeasureOverride(availableSize);
     }
-    public void Present(ResponseImage[] images, HistoryImageCache? manager = null)
+    public void Present(ResponseImage[] images, HistoryImageCache? manager = null, string provider = "ChatGPT")
     {
         if (cache == manager && shown.SequenceEqual(images)) return;
         foreach (var slot in Children.OfType<HistoryImageSlot>()) slot.Dispose();
         shown = images.ToArray(); cache = manager; Children.Clear();
         foreach (var image in images) {
-            var slot = new HistoryImageSlot(image, manager, maxHeight);
+            var slot = new HistoryImageSlot(image, manager, maxHeight, provider);
             slot.OpenRequested += selected => OpenRequested?.Invoke(selected);
             Children.Add(slot);
         }
@@ -40,6 +40,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
     const int EstimatedWidthDip = 360;
 
     readonly ResponseImage image;
+    readonly string provider;
     readonly HistoryImageCache? cache;
     readonly double maxHeight;
     readonly C.Image pixels = new() { Stretch = M.Stretch.Uniform, StretchDirection = C.StretchDirection.DownOnly };
@@ -57,11 +58,12 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
     internal bool ShowingImage => pixels.Source != null;
     internal bool ShowingPlaceholder => pending.Visibility == W.Visibility.Visible;
     public event Action<ResponseImage>? OpenRequested;
-    public HistoryImageSlot(ResponseImage image, HistoryImageCache? cache, double maxHeight)
+    public HistoryImageSlot(ResponseImage image, HistoryImageCache? cache, double maxHeight, string provider)
     {
         const int openImageClickCount = 2;
         const int slotCornerRadiusDip = 8;
         this.image = image; this.cache = cache; this.maxHeight = maxHeight;
+        this.provider = provider;
         Margin = SlotMargin; HorizontalAlignment = W.HorizontalAlignment.Center; ClipToBounds = true;
         Background = new M.SolidColorBrush(SlotBackground); CornerRadius = new(slotCornerRadiusDip);
         var grid = new C.Grid(); pending.Children.Add(fox); pending.Children.Add(caption); pending.Children.Add(retry);
@@ -92,7 +94,9 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         // ActualWidth would resize a new slot again after it has reached the viewport.
         double available = availableWidth;
         if (image.State is not ("ready" or "loading")) {
-            Width = available; Height = unavailableHeightDip; fox.Visibility = W.Visibility.Collapsed; return;
+            Width = available; MinHeight = unavailableHeightDip;
+            Height = image.UnavailableReason == null ? unavailableHeightDip : double.NaN;
+            fox.Visibility = W.Visibility.Collapsed; return;
         }
         double width = image.PixelWidth > 0 ? image.PixelWidth : EstimatedWidthDip, height = image.PixelHeight > 0 ? image.PixelHeight : estimatedHeightDip;
         double scale = Math.Min(1, Math.Min(available / width, maxHeight / height));
@@ -130,7 +134,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         pixels.Source = bitmap;
         pending.Visibility = bitmap == null ? W.Visibility.Visible : W.Visibility.Collapsed;
         caption.Text = lease?.Error ?? (lease?.Waiting == true ? "Waiting for image cache space…" :
-            image.State is "ready" or "loading" ? "Loading image…" : "Image unavailable · view it in ChatGPT");
+            image.State is "ready" or "loading" ? "Loading image…" : image.UnavailableReason ?? "Image unavailable · view it in " + provider);
         retry.Visibility = lease?.Error != null ? W.Visibility.Visible : W.Visibility.Collapsed;
     }
     void Release()

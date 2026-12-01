@@ -82,7 +82,7 @@ internal static class MemorySelfTest
         var pendingBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
         var pendingPath = Path.Combine(directory, "pending-memory.json");
         using (var pending = new UserConversation(pendingBrowser, pendingPath)) {
-            var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None);
+            var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None, new(Game: "fixture-game"));
             await Task.Delay(30); var id = pending.Pending?.Id;
             await pending.EndSessionAsync();
             Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingPath));
@@ -107,7 +107,7 @@ internal static class MemorySelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "memory-window-settings.json")); store.Save(new() { ConversationId = Chat });
         var user = new UserConversation(browser, Path.Combine(directory, "memory-window-user.json"));
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 600; i++) user.Buffer.Add(Turn(i, 50_000));
         await user.Buffer.TrimAsync();
@@ -163,7 +163,7 @@ internal static class MemorySelfTest
         }
         var browser = new Stage3SelfTest.FakeBrowser();
         var user = new UserConversation(browser, Path.Combine(directory, "deferred-user.json"), readImage: Read);
-        using var controller = new SetupController(browser, settings, conversation: user);
+        using var controller = ControllerFixture.Create(browser, settings, conversation: user);
         await controller.StartAsync();
         await controller.SetHistoryMemoryAsync(500, 1024);
         check("memory settings persist and apply without restarting the session", settings.Load() is { HistoryTextMemoryMiB: 500, HistoryImageMemoryMiB: 1024 } && user.Buffer.Images.Limit == 1024L * 1024 * 1024);
@@ -217,8 +217,8 @@ internal static class MemorySelfTest
             release = new(TaskCreationOptions.RunContinuationsAsynchronously); int previousReads = reads;
             using var stale = user.Buffer.Images.Acquire(image, () => { });
             for (int i = 0; i < 40 && reads == previousReads; i++) await Task.Delay(10);
-            var reset = user.EndSessionAsync(); release.TrySetResult(true); await stale.Ready; await reset;
-            check("late image load cannot repopulate an ended session", user.Buffer.Images.Count == 0 && image.CachedBitmap == null && user.History.Count == 0);
+            var reset = user.ClearSavedHistoryAsync(); release.TrySetResult(true); await stale.Ready; await reset;
+            check("late image load cannot repopulate a cleared volatile feed", user.Buffer.Images.Count == 0 && image.CachedBitmap == null && user.History.Count == 0);
         } finally { release.TrySetResult(true); window.Close(); }
     }
     static async Task VerifyImageEviction(string directory, Action<string, bool> check)

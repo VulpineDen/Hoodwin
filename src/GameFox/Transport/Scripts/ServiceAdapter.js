@@ -4,6 +4,7 @@
   if (location.origin !== 'https://chatgpt.com' || window.top !== window) return {state:'error', reason:'wrong_origin'};
   if (p.action === 'release') {
     if (p.operationId && window.__gameFoxActiveExchange?.token === p.operationId) {
+      window.__gameFoxActiveExchange.routeWatch?.abort();
       delete window.__gameFoxActiveExchange;
       releaseResponseMedia();
     }
@@ -11,14 +12,20 @@
   }
   const normalize = s => (s || '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
   const path = location.pathname.replace(/\/$/, '');
-  const route = /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(path)?.[1]?.toLowerCase();
-  if (p.conversationId ? route !== p.conversationId : (path !== '' && !route)) return {state:'error', reason:'wrong_chat'};
+  const currentChat = () => /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(location.pathname)?.[1]?.toLowerCase();
+  const route = currentChat();
+  const introduction = p.kind === 'introduction';
+  const creatingChat = !p.conversationId && (introduction || p.kind === 'connection');
+  const inspectingNewChat = creatingChat && p.action === 'inspect' && p.mayHaveSent;
+  if (p.conversationId ? route !== p.conversationId : (path !== '' && !route && !inspectingNewChat))
+    return {state:'error', reason:'wrong_chat'};
   if (Number.isFinite(p.deadlineUnixMs) && Date.now() >= p.deadlineUnixMs)
     return {state:'error', reason:'handshake_deadline_expired'};
   const visible = e => e && e.getClientRects().length > 0;
-  const stop = [...document.querySelectorAll('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="Остановить генерацию"]')].some(visible);
   const roles = role => [...document.querySelectorAll(`[data-message-author-role="${role}"], [data-chatgpt-search-unit-key$=":${role}"]`)];
   const key = e => e.getAttribute('data-chatgpt-search-message-ids') || e.getAttribute('data-message-id');
+  const maxResponseSourcePixels = 64_000_000;
+  const maxEncodedImageEdgePx = 1536;
   const maxMessageDomNodes = 50_000;
   const maxMessageDomDepth = 64;
   const ordinary = p.kind === 'user';
@@ -33,12 +40,14 @@
       if (p.action !== 'inspect' || p.mayHaveSent || p.messageId)
         return {state:'error', reason:'inactive_operation'};
       const baseline = roles('user').map(key).filter(Boolean);
+      if (introduction && (path || baseline.length)) return {state:'error', reason:'wrong_chat'};
       // An existing chat with no mounted boundary cannot distinguish a new turn
       // from virtualized old history. Wait only for ID metadata, never read text
       // or scroll the transcript to manufacture a match.
       if (route && !baseline.length) return {
         state:p.kind === 'connection' || p.kind === 'game' ? 'not_ready' : 'error', reason:'history_boundary_missing'
       };
+      operation?.routeWatch?.abort();
       releaseResponseMedia();
       operation = window.__gameFoxActiveExchange = {
         token:p.operationId, requestId:p.id, kind:p.kind, text:p.text, imageName:p.imageName ?? null,
@@ -47,13 +56,21 @@
       };
       return {state:'baseline', ids:[...operation.baseline]};
     }
+    if (operation.leftNewChat) return {state:'error', reason:'wrong_chat'};
     if (operation.requestId !== p.id || operation.kind !== p.kind || operation.text !== p.text ||
         operation.imageName !== (p.imageName ?? null) || (operation.conversationId && operation.conversationId !== route))
       return {state:'error', reason:'operation_mismatch'};
     if (p.messageId && p.messageId !== operation.messageId)
       return {state:'error', reason:'unowned_message'};
+    if (inspectingNewChat) {
+      if (!operation.sent) return {state:'error', reason:'inactive_operation'};
+      // Chat creation may pass through a temporary URL after Send. Wait without
+      // reading its DOM. Only a permanent route can supply a receipt.
+      if (!route) return {state:'waiting'};
+    }
     if (p.action === 'send' && operation.sent) return {state:'error', reason:'send_already_dispatched'};
   }
+  const stop = [...document.querySelectorAll('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="Остановить генерацию"]')].some(visible);
   let fresh = [];
   if (p.action !== 'discard' && operation.sent && !operation.messageId) {
     const users = roles('user');
@@ -63,8 +80,12 @@
       (!boundary.contains(e) && (boundary.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))));
   }
   // A foreign or concurrent new turn cannot be resolved by scanning its history.
-  if (new Set(fresh.map(key)).size > 1)
-    return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+  const multiple = new Set(fresh.map(key)).size > 1;
+  if (multiple) {
+    const tail = ordinary && unansweredTail(fresh);
+    if (!tail) return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+    fresh = [tail];
+  }
   const messageText = e => {
     // Use rendered line breaks from the original for ordinary text; image cards
     // sometimes render their filename in addition to the user's comment.
@@ -73,7 +94,7 @@
   const matches = p.action === 'discard' || !operation.sent ? [] : operation.messageId
     ? roles('user').filter(e => key(e) === operation.messageId)
     : fresh.filter(e => image ? !!e.querySelector('img[src]') && messageText(e) === normalize(p.text)
-      : ordinary ? normalize(plainText(e)) === normalize(p.text) : normalize(plainText(e)).includes(normalize(p.text)));
+      : ordinary || introduction ? normalize(plainText(e)) === normalize(p.text) : normalize(plainText(e)).includes(normalize(p.text)));
   // Nested role wrappers can describe one message; distinct IDs/turns are ambiguous.
   const own = matches.find(e => key(e));
   if (own) {
@@ -81,23 +102,58 @@
     operation.messageId = key(own);
     if (window.__gameFoxUpload?.id === operation.requestId) delete window.__gameFoxUpload;
     if (route) operation.conversationId = route;
-    // Session end is a one-way notice. Its anchored user turn is sufficient;
-    // never wait for an assistant reply or interact with its response controls.
-    if (p.kind === 'game_end' && route) return {state:'submitted', conversationId:route, messageId:key(own)};
+    // One-way service messages require only the anchored outgoing turn.
+    if ((introduction || p.kind === 'game_end') && route) return {state:'submitted', conversationId:route, messageId:key(own)};
     return observeResponse(own);
   }
-  if (p.action === 'inspect') return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
+  if (p.action === 'inspect') {
+    if (operation.messageId) return {state:'error', reason:'unowned_message'};
+    if (multiple) return {state:'error', reason:image ? 'ambiguous_image_message' : 'ambiguous_message'};
+    return fresh.length ? {state:'error', reason:'unexpected_new_message'} : {state:'absent'};
+  }
 
   return updateComposer();
 
+  // A stale thread can mount several answered turns and the local send together.
+  // Require an unbroken user/assistant sequence ending in exactly one open user.
+  // Role and turn metadata suffice to skip all preceding payloads.
+  function unansweredTail(candidates) {
+    const userRole = '[data-message-author-role="user"],[data-chatgpt-search-unit-key$=":user"]';
+    const assistantRole = '[data-message-author-role="assistant"],[data-chatgpt-search-unit-key$=":assistant"]';
+    const nodes = [...document.querySelectorAll(userRole + ',' + assistantRole + ',[data-testid="generated-image-gallery"]')];
+    const first = nodes.indexOf(candidates[0]);
+    if (first < 0) return null;
+    const expected = new Set(candidates.map(key));
+    let open = null, previous = null;
+    for (const node of nodes.slice(first)) {
+      // Nested role wrappers for the same message (including an assistant gallery).
+      if (previous?.contains(node)) {
+        if (node.matches('[data-testid="generated-image-gallery"]') && previous.matches(assistantRole)) continue;
+        if (key(node) === key(previous) && node.matches(userRole) === previous.matches(userRole)) continue;
+        return null;
+      }
+      if (node.matches(userRole)) {
+        if (open || !expected.delete(key(node))) return null;
+        open = node;
+      } else {
+        if (!open || open.closest('[data-turn-key]') !== node.closest('[data-turn-key]')) return null;
+        open = null;
+      }
+      previous = node;
+    }
+    return expected.size === 0 ? open : null;
+  }
+
   function updateComposer() {
     if (!p.conversationId && path !== '') return {state:'error', reason:'new_chat_route_changed'};
-    if (stop) return {state:'error', reason:'generation_in_progress'};
+    if (p.introductionMessageId && roles('user').map(key).filter(Boolean).at(-1) !== p.introductionMessageId)
+      return {state:'error', reason:'history_boundary_unavailable'};
+    if (stop) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'generation_in_progress'};
     const editor = [...document.querySelectorAll('form[data-composer-placement="home"] [role="textbox"][contenteditable="true"], form[data-composer-placement="thread"] [role="textbox"][contenteditable="true"], #prompt-textarea')]
       .find(e => visible(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true');
-    if (!editor) return {state:'error', reason:'composer_missing'};
+    if (!editor) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_missing'};
     const form = editor.closest('form');
-    if (!form) return {state:'error', reason:'composer_form_missing'};
+    if (!form) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_form_missing'};
     const removeButtons = () => [...form.querySelectorAll('button')].filter(e => /^(Remove|Удалить).*(file|attachment|image|файл|вложение|изображение)/i.test(e.getAttribute('aria-label') || ''));
     const attached = () => [...form.querySelectorAll('input[type=file]')].some(e => e.files?.length) ||
         !!form.querySelector('img, [role="progressbar"], [aria-busy="true"]') || removeButtons().length > 0;
@@ -107,13 +163,24 @@
     if (attached() && !owned)
       return {state:'error', reason:'existing_attachment'};
     const draft = editor.innerText || editor.value || '';
-    if (draft.trim() && normalize(draft) !== normalize(p.text)) return {state:'error', reason:'existing_draft'};
+    const snapshot = window.__gameFoxHomeDraft;
+    const replaceDraft = p.action === 'prepare' && introduction && !path && !p.conversationId &&
+      p.replaceDraftKey && snapshot?.key === p.replaceDraftKey && snapshot.editor === editor && snapshot.text === draft;
+    if (replaceDraft && [...document.querySelectorAll('input[type=file]')].some(e => e.files?.length))
+      return {state:'error', reason:'existing_attachment'};
+    if (!replaceDraft && draft.trim() && normalize(draft) !== normalize(p.text)) return {state:'error', reason:'existing_draft'};
     const setText = text => {
       if (editor instanceof HTMLTextAreaElement) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,text);
         editor.dispatchEvent(new Event('input',{bubbles:true}));
       } else {
-        editor.replaceChildren(Object.assign(document.createElement('p'),{textContent:text}));
+        const paragraph = document.createElement('p');
+        // Preserve literal spacing and DOM line breaks through the page's Send handler.
+        if (ordinary || introduction) {
+          paragraph.style.whiteSpace = 'pre-wrap';
+          paragraph.innerText = text;
+        } else paragraph.textContent = text;
+        editor.replaceChildren(paragraph);
         editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
       }
     };
@@ -149,7 +216,10 @@
         upload = window.__gameFoxUpload = {id:p.id, form, editor, ready:0};
         input.dispatchEvent(new Event('change',{bubbles:true}));
       }
-      if (!draft.trim()) setText(p.text);
+      if (!draft.trim() || replaceDraft) {
+        setText(p.text);
+        delete window.__gameFoxHomeDraft;
+      }
     } else if (p.action !== 'send') return {state:'error', reason:'invalid_action'};
     const send = [...form.querySelectorAll('[data-testid="send-button"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Отправить сообщение"], button[aria-label="Отправить"]')].find(visible);
     const sendReady = send && !send.disabled && send.getAttribute('aria-disabled') !== 'true';
@@ -170,11 +240,26 @@
     // Exclude IDs that appeared during preparation before our own click. This is
     // metadata only; their text and answers are never inspected by this operation.
     const beforeSend = roles('user').map(key).filter(Boolean);
+    if (introduction && beforeSend.length) return {state:'error', reason:'unexpected_new_message'};
     if (route && !beforeSend.length) return {state:'error', reason:'history_boundary_unavailable'};
     beforeSend.forEach(id => operation.baseline.add(id));
     operation.boundaryId = beforeSend.at(-1) ?? operation.boundaryId;
     if (Number.isFinite(p.deadlineUnixMs) && Date.now() >= p.deadlineUnixMs)
       return {state:'error', reason:'handshake_deadline_expired'};
+    if (creatingChat) {
+      // A same-document navigation may change chats twice between host polls.
+      // Bind the first permanent route at navigation time, before reading any turn.
+      // The introduction is identical in every new GameFox chat. Reject a switch
+      // to a chat that was already listed before the click, even if its text matches.
+      const listedPaths = new Set([...document.querySelectorAll('nav a[href], aside a[href], [data-testid="sidebar"] a[href]')]
+        .filter(link => link.origin === location.origin).map(link => link.pathname.replace(/\/$/, '').toLowerCase()));
+      operation.routeWatch = new AbortController();
+      window.navigation.addEventListener('currententrychange', () => {
+        const chat = currentChat();
+        if ((chat && listedPaths.has('/c/' + chat)) || (operation.conversationId && operation.conversationId !== chat)) operation.leftNewChat = true;
+        else if (chat) operation.conversationId = chat;
+      }, {signal:operation.routeWatch.signal});
+    }
     operation.sent = true;
     send.click();
     return {state:'clicked'};
@@ -214,7 +299,18 @@
     const galleries = ordinary ? [...document.querySelectorAll('[data-testid="generated-image-gallery"]')].filter(inAnswer) : [];
     const candidates = [...new Set([...roles('assistant'), ...galleries.map(e =>
       e.closest('[data-chatgpt-search-message-ids], [data-message-id]') || e)])].filter(inAnswer);
-    const answers = candidates.filter(e => !candidates.some(parent => parent !== e && parent.contains(e)));
+    const answers = candidates.filter(e => !candidates.some(parent => parent !== e && parent.contains(e)))
+      .sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    if (p.action === 'read_image') {
+      const cache = window.__gameFoxResponseMedia;
+      const entry = cache?.scope === p.id + ':' + route + ':' + key(own) && cache.entries.get(p.responseImageUrl);
+      const img = entry?.img;
+      if (!ordinary || !img || entry.id !== p.responseImageId || !answers.some(root => root.contains(img)) ||
+          !visible(img) || (img.currentSrc || img.src) !== entry.src || !img.complete || !img.naturalWidth ||
+          img.naturalWidth * img.naturalHeight > maxResponseSourcePixels) return {state:'image_absent'};
+      try { return {state:'image_pixels', data:encodePixels(img, img.naturalWidth, img.naturalHeight)}; }
+      catch { return {state:'image_resource'}; }
+    }
     const {text, contentFormat} = projectText(answers);
     const final = galleries.length ? galleries.every(gallery => {
       const scope = gallery.closest('[data-turn-key]') || gallery.closest('article');
@@ -324,10 +420,21 @@
     return {text, contentFormat};
   }
 
+  function encodePixels(source, width, height) {
+    if (width * height > maxResponseSourcePixels) throw Error('size');
+    const scale = Math.min(1, maxEncodedImageEdgePx / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }
+
   function releaseImageEntry(entry) {
     entry.state = 'unavailable';
     delete entry.data;
     entry.fetch?.abort();
+    entry.running = false;
   }
 
   function releaseResponseMedia() {
@@ -341,9 +448,7 @@
   function readImages(answers, own) {
     const images = [];
     const minUnmarkedImageEdgeCssPx = 80;
-    const maxResponseImages = 8;
-    const maxResponseSourcePixels = 64_000_000;
-    const maxEncodedImageEdgePx = 1536;
+    const maxConcurrentImageEncodes = 2;
     const responseImageFetchTimeoutMs = 15_000;
     const maxFetchedImageBytes = 8 * 1024 * 1024;
     const maxResponseImageBase64Chars = 12_000_000;
@@ -355,63 +460,79 @@
       cache = window.__gameFoxResponseMedia = {scope, next:0, entries:new Map()};
     }
     const found = [];
+    const seen = new Set();
     answers.forEach((answer, index) => {
-      const seen = new Set();
       answer.querySelectorAll('img').forEach(img => {
         if (img.closest('[data-message-author-role="user"], nav, [data-testid*="avatar"]') ||
-            /avatar|profile|favicon/i.test(img.alt || '') || img.getAttribute('aria-hidden') === 'true') return;
-        const src = img.currentSrc || img.src;
+            /^(?:(?:user|assistant) )?(?:avatar|profile (?:picture|photo)|favicon)$/i.test((img.alt || '').trim()) ||
+            img.closest('[hidden]') || img.getAttribute('aria-hidden') === 'true') return;
+        const src = img.currentSrc || (img.hasAttribute('src') ? img.src : '');
         const rect = img.getBoundingClientRect();
-        if (!src || !visible(img) || (!img.closest('.markdown, [data-testid*="image"]') && Math.max(rect.width, rect.height) < minUnmarkedImageEdgeCssPx)) return;
+        if (!src || !visible(img) || (!img.closest('.markdown, [class^="MarkdownRoot-"], [class*=" MarkdownRoot-"], [data-testid*="image"]') && Math.max(rect.width, rect.height) < minUnmarkedImageEdgeCssPx)) return;
         if (seen.has(src)) return;
         seen.add(src);
-        found.push({img, src, id:(key(answer) || 'answer-' + index) + ':image-' + (seen.size - 1)});
+        found.push({img, src, answerId:key(answer) || 'answer-' + index});
       });
     });
-    for (const {img, src, id} of found.slice(0, maxResponseImages)) {
-      if (p.structureOnly) { images.push({id, state:img.complete && img.naturalWidth ? 'rendered' : 'loading'}); continue; }
-      let entry = cache.entries.get(id);
-      if (!entry || entry.src !== src) {
-        if (entry) releaseImageEntry(entry);
-        entry = {src, id:id + ':' + ++cache.next, state:'loading', started:performance.now(), running:false}; cache.entries.set(id, entry);
+    const acknowledged = new Set(p.receivedImages || []);
+    // Drop removed or replaced sources before handing any later bytes to the host.
+    for (const [src, entry] of cache.entries) {
+      if (!seen.has(src)) { releaseImageEntry(entry); cache.entries.delete(src); }
+    }
+    let available = maxConcurrentImageEncodes - [...cache.entries.values()].filter(entry => entry.running).length;
+    for (const {img, src, answerId} of found) {
+      let entry = cache.entries.get(src);
+      if (!entry) {
+        entry = {src, id:answerId + ':image-' + ++cache.next, state:'loading', started:performance.now(), running:false};
+        cache.entries.set(src, entry);
       }
-      // Only pixels of an image already rendered in the associated answer are read.
-      // A CORS denial is an explicit unavailable image, never a private endpoint fallback.
-      if (entry.state === 'loading' && !entry.running && img.complete) {
+      entry.img = img;
+      if (p.structureOnly) { images.push({id:entry.id, state:img.complete && img.naturalWidth ? 'rendered' : 'loading'}); continue; }
+      let url;
+      try { url = new URL(src, location.href); }
+      catch {
+        entry.state = 'unavailable';
+        images.push({id:entry.id, state:entry.state});
+        continue;
+      }
+      const external = url.protocol === 'https:' && !url.username && !url.password && url.origin !== location.origin;
+      const generated = !!img.closest('[data-testid="generated-image-gallery"]');
+      if (external && (!generated || (!img.naturalWidth && (img.complete || img.loading === 'lazy')))) entry.state = 'external';
+      if (entry.state === 'loading' && !entry.running && img.complete && available > 0) {
+        available--;
         if (!img.naturalWidth) entry.state = 'unavailable';
         else {
           entry.running = true;
-          void loadImageEntry(entry, img, src);
+          entry.started = performance.now();
+          void loadImageEntry(entry, img, url, external);
         }
       }
-      if (entry.state === 'loading' && performance.now() - entry.started > responseImageLoadTimeoutMs) releaseImageEntry(entry);
-      images.push({id:entry.id, state:entry.state, ...(p.receivedImages?.includes(entry.id) ? {} : {data:entry.data})});
-      if (p.receivedImages?.includes(entry.id)) delete entry.data;
+      if (entry.state === 'loading' && (entry.running || !img.complete) && performance.now() - entry.started > responseImageLoadTimeoutMs) {
+        releaseImageEntry(entry);
+        if (external) entry.state = 'external';
+      }
+      images.push({id:entry.id, state:entry.state, ...(entry.state === 'external' ? {publicUrl:src,
+        rendered:img.complete && img.naturalWidth > 0 && img.naturalWidth * img.naturalHeight <= maxResponseSourcePixels} : {}),
+        ...(acknowledged.has(entry.id) ? {} : {data:entry.data})});
+      if (acknowledged.has(entry.id)) delete entry.data;
     }
-    if (found.length > maxResponseImages) images.push({id:'image-limit', state:'unavailable'});
     return images;
 
-    async function loadImageEntry(entry, img, src) {
+    async function loadImageEntry(entry, img, url, external) {
       let bitmap, fetchTimer;
       try {
-        const encode = source => {
-          if (source.width * source.height > maxResponseSourcePixels) throw Error('size');
-          const scale = Math.min(1, maxEncodedImageEdgePx / Math.max(source.width, source.height));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(source.width * scale)); canvas.height = Math.max(1, Math.round(source.height * scale));
-          canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL('image/png').split(',')[1];
-        };
         let data;
         try {
           bitmap = await createImageBitmap(img);
           if (entry.state !== 'loading') return;
-          data = encode(bitmap);
+          data = encodePixels(bitmap, bitmap.width, bitmap.height);
         }
         catch {
           bitmap?.close(); bitmap = null;
           if (entry.state !== 'loading') return;
-          const url = new URL(src, location.href);
+          // Leave the original browser resource intact. A repeat cross-origin fetch can
+          // displace it even when the page is denied access to the new response.
+          if (external) { entry.state = 'external'; return; }
           if (!['https:', 'blob:', 'data:'].includes(url.protocol)) throw Error('scheme');
           const controller = entry.fetch = new AbortController();
           fetchTimer = setTimeout(() => controller.abort(), responseImageFetchTimeoutMs);
@@ -430,12 +551,13 @@
           const blob = new Blob(chunks, {type:response.headers.get('content-type') || 'image/png'});
           bitmap = await createImageBitmap(blob);
           if (entry.state !== 'loading') return;
-          data = encode(bitmap);
+          data = encodePixels(bitmap, bitmap.width, bitmap.height);
         }
         if (data.length > maxResponseImageBase64Chars) throw Error('size');
         if (entry.state === 'loading') { entry.data = data; entry.state = 'ready'; }
       } catch { if (entry.state === 'loading') entry.state = 'unavailable'; }
       finally {
+        entry.running = false;
         clearTimeout(fetchTimer);
         delete entry.fetch;
         bitmap?.close();

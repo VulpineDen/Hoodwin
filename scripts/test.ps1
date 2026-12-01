@@ -9,14 +9,14 @@ $ErrorActionPreference = 'Stop'
 $runnerRoot = Split-Path -Parent $PSScriptRoot
 if (!$GameFoxRoot) { $GameFoxRoot = $runnerRoot }
 $testProject = Join-Path $runnerRoot 'tests/GameFox.Tests/GameFox.Tests.csproj'
-$headless = @('connection-failures', 'recovery-actions', 'runtime-assets')
+$headless = @('connection-failures', 'recovery-actions', 'runtime-assets', 'codex', 'hermes', 'openclaw')
 $catalog = @(
     'layout', 'hdr', 'clipboard', 'preview', 'reconnect', 'connection-failures', 'lifecycle',
     'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
     'attachment', 'region', 'capture', 'notification', 'setup', 'webview-recovery',
-    'webview-transcript', 'webview-host', 'webview-idle', 'webview-comparison',
-    'webview-exchange', 'webview-dom', 'runtime-assets'
+    'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
+    'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes', 'openclaw'
 )
 $selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -eq $Group })
 if (!$selected.Count) { throw "Unknown group '$Group'. Available groups: all, $($catalog -join ', ')" }
@@ -27,7 +27,11 @@ $runId = $started.ToString('yyyyMMdd-HHmmssZ') + '-' + [guid]::NewGuid().ToStrin
 $runDir = Join-Path $GameFoxRoot "artifacts/test-runs/$runId"
 $bin = Join-Path $GameFoxRoot "build/tests/runs/$runId/bin"
 [IO.Directory]::CreateDirectory($runDir) | Out-Null
-$utf8 = [Text.UTF8Encoding]::new($false)
+if (!('GameFoxReportOutput' -as [type])) {
+    Add-Type -Path (Join-Path $runnerRoot 'tests/GameFox.Tests/Runner/ReportOutput.cs')
+}
+$writeErrors = @{}
+$terminal = $Host.Name -eq 'ConsoleHost' -and ![Console]::IsOutputRedirected
 $states = @{ passed = 0; failed = 1; skipped = 2; incomplete = 3; 'timed-out' = 124 }
 $rows = @(foreach ($name in $selected) {
     [ordered]@{
@@ -46,40 +50,74 @@ $report = [ordered]@{
     build = [ordered]@{ status = 'incomplete'; configuration = 'Release'; exitCode = $null; durationMs = 0 }
     timeoutSeconds = $TimeoutSeconds; selectedGroups = $selected; groups = $rows
 }
-function Write-RunFile([string]$Name, [string]$Content) {
+function Write-RunFile([string]$Name, [string]$Content, [switch]$Final) {
     $path = Join-Path $runDir $Name
-    [IO.File]::WriteAllText("$path.tmp", $Content, $utf8)
-    if (![IO.File]::Exists($path)) {
-        [IO.File]::Move("$path.tmp", $path)
+    $retryLimit = if ($Final) { 4 } else { 2 }
+    $retryDelayMs = if ($Final) { 50 } else { 20 }
+    $previous = $writeErrors[$Name]
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [GameFoxReportOutput]::WriteFile($path, $Content)
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            $code = if ($cause -is [ComponentModel.Win32Exception]) { $cause.NativeErrorCode }
+                    else { $cause.HResult -band 0xffff }
+            $contention = $code -in 5,32,33
+            if ($attempt -lt $retryLimit -and $contention) {
+                Start-Sleep -Milliseconds ($retryDelayMs * ($attempt + 1))
+                continue
+            }
+            $message = "$path (Windows error ${code}): $($cause.Message)"
+            if (!$Final -and $previous -ne $message) {
+                Write-Warning "Could not save checkpoint: $message" -WarningAction Continue
+            }
+            $writeErrors[$Name] = $message
+            return
+        }
+        $writeErrors.Remove($Name)
         return
     }
-    for ($attempt = 0; ; $attempt++) {
-        try { [IO.File]::Replace("$path.tmp", $path, [NullString]::Value); return }
-        catch {
-            $code = $_.Exception.GetBaseException().HResult -band 0xffff
-            if ($attempt -ge 4 -or $code -notin 5,32,33) { throw }
-            Start-Sleep -Milliseconds (10 * ($attempt + 1))
-        }
+}
+function Write-TerminalLine([string]$Text, [ConsoleColor]$Color, [uri]$Link) {
+    $previous = [Console]::ForegroundColor
+    try {
+        [Console]::ForegroundColor = $Color
+        if ($Link) { [GameFoxReportOutput]::WriteLinkControl($Link.AbsoluteUri) }
+        Write-Output $Text
+    } finally {
+        if ($Link) { [GameFoxReportOutput]::WriteLinkControl('') }
+        [Console]::ForegroundColor = $previous
     }
 }
-function Save-Report {
-    $report.durationMs = [long]([DateTime]::UtcNow - $started).TotalMilliseconds
-    Write-RunFile 'report.json' (ConvertTo-Json -InputObject $report -Depth 20)
-    $lines = @(
-        "GameFox tests $($report.runner.version) | $($report.status) | $($report.durationMs) ms"
-        "GameFox $($report.gameFox.revision) | dirty=$($report.gameFox.dirty) | $GameFoxRoot"
-        "Build $($report.build.status) | $($report.build.durationMs) ms"
-        foreach ($row in $rows) {
-            $ok = @($row.results | Where-Object { $_.pass -eq $true }).Count
-            "$($row.name) | $($row.status) | $ok/$($row.results.Count) checks passed | $($row.durationMs) ms"
-            if ($row.reason) { "  $(($row.reason -split '\r?\n', 2)[0])" }
-            foreach ($check in @($row.results | Where-Object { !$_.pass } | Select-Object -First 3)) {
-                "  Failed check: $($check.name)"
-            }
+function Write-GroupResult($Row, [switch]$ForTerminal) {
+    $ok = @($Row.results | Where-Object { $_.pass -eq $true }).Count
+    $line = "$($Row.name) | $($Row.status) | $ok/$($Row.results.Count) checks passed | $($Row.durationMs) ms"
+    if (!$ForTerminal) { $line; return }
+    $color = switch ($Row.status) {
+        'passed' { 'Green' }
+        'failed' { 'Red' }
+        default  { 'Yellow' }
+    }
+    Write-TerminalLine $line $color
+}
+function Get-ReportSummary([switch]$ForTerminal) {
+    "GameFox tests $($report.runner.version) | $($report.status) | $($report.durationMs) ms"
+    "GameFox $($report.gameFox.revision) | dirty=$($report.gameFox.dirty) | $GameFoxRoot"
+    "Build $($report.build.status) | $($report.build.durationMs) ms"
+    foreach ($row in $rows) {
+        Write-GroupResult $row -ForTerminal:$ForTerminal
+        if ($row.reason) { "  $(($row.reason -split '\r?\n', 2)[0])" }
+        foreach ($check in @($row.results | Where-Object { !$_.pass } | Select-Object -First 3)) {
+            "  Failed check: $($check.name)"
         }
-        if ($report.error) { $report.error }
-    )
-    Write-RunFile 'summary.txt' ($lines -join [Environment]::NewLine)
+    }
+    if ($report.error) { $report.error }
+}
+function Save-Report([switch]$Final) {
+    $report.durationMs = [long]([DateTime]::UtcNow - $started).TotalMilliseconds
+    Write-RunFile 'report.json' (ConvertTo-Json -InputObject $report -Depth 20) -Final:$Final
+    Write-RunFile 'summary.txt' ((Get-ReportSummary) -join [Environment]::NewLine) -Final:$Final
 }
 function Get-SourceState([string]$Root, [switch]$Optional) {
     if (!(Test-Path -LiteralPath (Join-Path $Root '.git'))) {
@@ -112,6 +150,7 @@ function Invoke-OwnedProcess($State, $File, [string[]]$Arguments, $Folder, $Limi
     $errors = [IO.File]::Create((Join-Path $Folder 'stderr.log'))
     try {
         $child = [Diagnostics.Process]::Start($info)
+        $deadline = $timer.ElapsedMilliseconds + $Limit * 1000
         $job.Attach($child)
         $streams = [Threading.Tasks.Task[]]@(
             $child.StandardOutput.BaseStream.CopyToAsync($output)
@@ -120,7 +159,8 @@ function Invoke-OwnedProcess($State, $File, [string[]]$Arguments, $Folder, $Limi
         $State.pid = $child.Id
         if ($Desktop) { [void][GameFoxTestJob]::AllowSetForegroundWindow($child.Id) }
         Save-Report
-        if (!$child.WaitForExit($Limit * 1000)) {
+        $remainingMs = [int][Math]::Max(0L, $deadline - $timer.ElapsedMilliseconds)
+        if (!$child.WaitForExit($remainingMs)) {
             $State.status = 'timed-out'
             throw [TimeoutException]::new("PID $($child.Id) exceeded $Limit seconds")
         }
@@ -199,15 +239,20 @@ try {
     $report.build.status = 'passed'
     $report.gameFox.assemblySha256 = (Get-FileHash (Join-Path $bin 'GameFox.dll')).Hash
     $report.runner.assemblySha256 = (Get-FileHash (Join-Path $bin 'GameFox.Tests.dll')).Hash
+    $groupNumber = 0
     foreach ($row in $rows) {
+        $groupNumber++
         if ($row.requiresDesktop -and !$report.environment.inputDesktop) {
             $row.status = 'skipped'; $row.reason = 'An interactive Windows input desktop is unavailable'
+            Write-GroupResult $row -ForTerminal:$terminal
             Save-Report
             continue
         }
         $folder = Join-Path $runDir $row.name
         [IO.Directory]::CreateDirectory($folder) | Out-Null
-        Write-Output "Running $($row.name)"
+        $progress = "Running $groupNumber/$($rows.Count): $($row.name)"
+        if ($terminal) { Write-TerminalLine $progress Blue }
+        else { Write-Output $progress }
         $row.reason = 'Started without a terminal report'
         try {
             $workerArgs = @($row.name, $folder)
@@ -218,6 +263,7 @@ try {
             $row.reason = $_.Exception.Message
             Read-PartialChecks $row $folder
         }
+        Write-GroupResult $row -ForTerminal:$terminal
         Save-Report
     }
     $report.status = 'passed'
@@ -232,13 +278,31 @@ try {
     if ($ownsLease) { $lease.ReleaseMutex() }
     if ($lease) { $lease.Dispose() }
     $report.finishedUtc = [DateTime]::UtcNow.ToString('o')
-    Save-Report
-    try {
-        $htmlPath = & (Join-Path $PSScriptRoot 'export-test-report.ps1') -RunDirectory $runDir
-        Write-Output "HTML report: $htmlPath"
-    } catch {
-        Write-Warning "Could not export report.html. The test outcome is in report.json. $($_.Exception.Message)"
+    Save-Report -Final
+    $htmlPath = $null
+    if (!$writeErrors.ContainsKey('report.json')) {
+        try {
+            $htmlPath = & (Join-Path $PSScriptRoot 'export-test-report.ps1') -RunDirectory $runDir
+        } catch {
+            Write-Warning "Could not export report.html. The test outcome is in report.json. $($_.Exception.Message)" -WarningAction Continue
+        }
     }
 }
-Get-Content -Encoding UTF8 -LiteralPath (Join-Path $runDir 'summary.txt')
-exit $states[$report.status]
+Write-Output 'Final summary'
+Get-ReportSummary -ForTerminal:$terminal
+foreach ($message in $writeErrors.Values) {
+    Write-Warning "Could not save final report: $message" -WarningAction Continue
+}
+if ($htmlPath) {
+    $line = "HTML report: $htmlPath"
+    if ($terminal) {
+        # A literal '%20' in a Windows folder name must survive URI decoding.
+        $uriPath = $htmlPath.Replace('\','/').Replace('%','%25').Replace('#','%23')
+        $prefix = if ($uriPath.StartsWith('//')) { 'file:' } else { 'file:///' }
+        Write-TerminalLine $line Cyan ([uri]($prefix + $uriPath))
+    }
+    else { Write-Output $line }
+}
+$exitCode = $states[$report.status]
+if ($exitCode -eq 0 -and $writeErrors.Count) { $exitCode = $states.incomplete }
+exit $exitCode

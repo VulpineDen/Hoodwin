@@ -233,6 +233,8 @@ A Task Thread may encounter a feasibility barrier or substantial product risk du
 
 Research closure is appropriate when the requested outcome cannot be achieved with currently available methods, or the proposed viable approach presents substantial product risk that the human does not authorize. The agent presents the evidence, consequences, and practical alternatives. The human decides whether to continue with a revised approach, stop, or accept the investigation as the task's research outcome.
 
+The human may defer or cancel a task at any stage for reasons unrelated to technical feasibility. The Task Thread preserves relevant investigation findings and the reason for the decision in the task record.
+
 When work is stopped, the outcome is resolved explicitly:
 
 1. If implementation has begun, the Task Thread reports the partial changes, their verification status, unresolved dependencies, and remaining risks.
@@ -287,6 +289,8 @@ The human engineer initiates the full regression, or explicitly authorized autom
 ### 7.3 Scheduled verification
 
 Optional scheduled or event-driven automation may execute the full suite against the **latest recorded revision** of a selected version development line, such as a nightly or morning run. Unrecorded local changes are excluded. The resulting reports provide evidence; automated execution does not itself grant release acceptance or permission to modify code.
+
+**An optional automated integration gate may perform fast build and integration checks against recorded revisions. Its scope, triggering conditions, and whether its use is required are determined by the project.**
 
 ### 7.4 Release-candidate integrity
 

@@ -1,19 +1,17 @@
-// Page readiness admits one local message while the existing operation gate still
-// belongs exclusively to the service exchange. No second browser sender is started.
 internal sealed partial class SetupController
 {
-    string? _handshakeContext;
+    string? _attachmentId;
     string? _sessionChatScope;
     bool _drainingQueued;
     string? _cancelledQueuedNotice;
 
     public string? InteractionChat => manageLifecycle ? _sessionChatScope ?? Settings.ConversationId : Settings.ConversationId;
     public string? HistoryChat => Settings.ConversationId ?? InteractionChat;
-    public bool BackgroundHandshake => _handshakeContext != null && games?.Current?.ContextKey == _handshakeContext;
+    public bool BackgroundHandshake => _connecting;
     public bool HasQueuedMessage => conversation?.Waiting != null;
-    public bool CanQueueMessage => BackgroundHandshake && State == ConnectionState.Ready && _sessionAvailable &&
-        !_resettingHistory && !_preparingExit && !_releasingBrowser && conversation?.HistoryBusy != true && Recovery?.NeedsRecovery != true;
-    bool HandshakeReady => games?.Current is { } game && services?.NeedsGame(Settings.ConversationId, game) == false;
+    public bool CanQueueMessage => manageLifecycle && GameReady && (_gameSetup != null || _connecting) &&
+        _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.HistoryBusy != true;
+    bool HandshakeReady => _connectionActive && _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
     public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? "Waiting for " + (turn.AgentName ?? AgentName) + "…";
 
     async Task DrainQueuedAsync()
@@ -27,12 +25,12 @@ internal sealed partial class SetupController
             Changed?.Invoke();
             return;
         }
-        if (games?.Current?.ContextKey != queued.Context) return;
-        if (!HandshakeReady || State != ConnectionState.Ready)
+        if (_attachmentId != queued.Context) return;
+        if (!HandshakeReady || !_gamePageReady || State != ConnectionState.Ready)
         {
-            if (State is ConnectionState.ServiceError or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.SignInRequired)
+            if (State is ConnectionState.ServiceError or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.SignInRequired or ConnectionState.SessionUnknown)
             {
-                conversation.SetWaitingError("Not sent. Connection setup failed. Reconnect before attaching again; your next draft is kept.");
+                conversation.SetWaitingError("Not sent. Connection setup failed. Use Connect before attaching again; your next draft is kept.");
                 conversation.RefreshPresentation();
                 Changed?.Invoke();
             }
@@ -41,7 +39,7 @@ internal sealed partial class SetupController
         _drainingQueued = true;
         conversation.BindWaiting(Settings.ConversationId!, AgentName);
         conversation.RefreshPresentation();
-        try { await SendOrdinaryAsync(queued.Turn.Text, queued.Image, queued.Turn); }
+        try { await SendOrdinaryAsync(queued.Turn.Text, queued.Image, queued.Turn.Origin, queued.Turn); }
         finally
         {
             // A persisted ordinary receipt now owns recovery. A pre-journal failure
@@ -50,7 +48,7 @@ internal sealed partial class SetupController
             if (!keepUnsentImage && (conversation.Pending?.Id == queued.Turn.Id || queued.Turn.Submitted || queued.Turn.Complete)) conversation.RetireWaiting();
             else conversation.SetWaitingError("Not sent. " + Message);
             _drainingQueued = false;
-            if (games?.Current?.ContextKey != queued.Context && conversation.Pending == null) CancelQueuedAtGameExit();
+            if (!_reconnecting && _attachmentId != queued.Context && conversation.Pending == null) CancelQueuedAtGameExit();
             conversation.RefreshPresentation();
             Changed?.Invoke();
         }

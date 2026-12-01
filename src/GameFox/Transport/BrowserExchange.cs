@@ -6,7 +6,7 @@ internal sealed partial class SetupBrowser
     // One call owns its journal checkpoints, DOM token and media until it finishes.
     private sealed class BrowserExchange(SetupBrowser host, ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, HandshakeDeadline? deadline = null, Action<ServiceProgress>? serviceProgress = null,
-        Action<ResponseContent>? userProgress = null)
+        Action<ResponseContent>? userProgress = null, Func<CancellationToken, Task>? finishImages = null)
     {
         private const int PollIntervalMs = 300;
         private static readonly TimeSpan s_comparisonTimeout = TimeSpan.FromSeconds(8);
@@ -21,12 +21,16 @@ internal sealed partial class SetupBrowser
         private readonly Stopwatch _stable = Stopwatch.StartNew();
         private Stopwatch? _comparisonWait;
         private ServiceRequest _current = request;
+        // Missing-chat recovery applies only to a connection opened on a saved thread.
+        private readonly string? _checkedChat = request is { Kind: "connection", IntroductionMessageId: null } ? request.ConversationId : null;
+        private readonly string _submittedText = request.SubmittedText;
         private ServicePhase? _phase;
         private string _failureReason = "transport_error";
         private string? _adapterState;
         private string? _adapterReason;
         private string? _completeKey;
         private bool _responseStarted;
+        private bool _preparationAttempted;
 
         public async Task<ServiceReceipt> RunAsync()
         {
@@ -36,6 +40,7 @@ internal sealed partial class SetupBrowser
                 try
                 {
                     receipt = await PollAsync();
+                    if (finishImages != null) await finishImages(token);
                 }
                 finally
                 {
@@ -46,7 +51,12 @@ internal sealed partial class SetupBrowser
                 token.ThrowIfCancellationRequested();
                 return receipt;
             }
-            catch (Exception error) when (_current.Kind is "connection" or "game")
+            catch (IOException error) when (error is not OrdinaryTurnException && _current.Kind == "user" &&
+                _current.MayHaveSent && _failureReason != "checkpoint_failed" && !token.IsCancellationRequested)
+            {
+                throw new OrdinaryTurnException(_current.MessageId == null ? OrdinaryTurnFailure.ReplyUnconfirmed : OrdinaryTurnFailure.ReplyInterrupted);
+            }
+            catch (Exception error) when (_current.Kind is "connection" or "game" or "introduction")
             {
                 var failure = error is OperationCanceledException && deadline?.Expired == true
                     ? new HandshakeTimeoutException(deadline.Duration) : error;
@@ -80,6 +90,8 @@ internal sealed partial class SetupBrowser
                 }
 
                 var content = result.TryGetProperty("text", out _) ? _media.Read(result, false) : null;
+                if (finishImages != null && content?.Images.Any(i => i.PublicSource != null) == true)
+                    content = content with { ReadRenderedImage = ReadRenderedImageAsync };
                 if (_adapterState == "comparison")
                 {
                     await DismissComparisonAsync();
@@ -111,6 +123,21 @@ internal sealed partial class SetupBrowser
             }
         }
 
+        private async Task<ReceivedImage> ReadRenderedImageAsync(ReceivedImage image, CancellationToken budget)
+        {
+            bool Matches(JsonElement result) => result.TryGetProperty("messageId", out var message) &&
+                message.GetString() == _current.MessageId && result.TryGetProperty("images", out var list) &&
+                list.EnumerateArray().Any(i => i.GetProperty("id").GetString() == image.Id &&
+                    i.TryGetProperty("publicUrl", out var url) && PublicReplyImages.Address(url.GetString()) == image.PublicSource &&
+                    i.TryGetProperty("rendered", out var rendered) && rendered.GetBoolean());
+            var pixels = await EvaluateAsync("read_image", image).WaitAsync(budget);
+            if (pixels.GetProperty("state").GetString() == "image_pixels") return ResponseMedia.ReadPixels(image.Id, pixels);
+            if (pixels.GetProperty("state").GetString() != "image_resource") return new(image.Id, "unavailable");
+            var result = await _media.ReadBrowserResourceAsync(host._web.CoreWebView2, _current.ConversationId!, image, budget);
+            return result.State == "ready" && Matches(await EvaluateAsync("inspect").WaitAsync(budget))
+                ? result : new(image.Id, "unavailable");
+        }
+
         private async Task ReleasePageOwnershipAsync()
         {
             try
@@ -128,7 +155,7 @@ internal sealed partial class SetupBrowser
             }
         }
 
-        private async Task<JsonElement> EvaluateAsync(string action)
+        private async Task<JsonElement> EvaluateAsync(string action, ReceivedImage? renderedImage = null)
         {
             token.ThrowIfCancellationRequested();
             if (host._navigationError != null)
@@ -136,8 +163,11 @@ internal sealed partial class SetupBrowser
                 throw new IOException(host._navigationError);
             }
             var payload = JsonSerializer.Serialize(new {
-                action, operationId = _operationId, deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
-                mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _current.Text,
+                action, operationId = _operationId, responseImageId = renderedImage?.Id, responseImageUrl = renderedImage?.PublicSource?.OriginalString,
+                deadlineUnixMs = deadline?.DeadlineUnixMilliseconds,
+                mayHaveSent = _current.MayHaveSent, id = _current.Id, text = _submittedText,
+                replaceDraftKey = action == "prepare" ? _current.ReplaceDraftKey : null,
+                introductionMessageId = _current.IntroductionMessageId,
                 conversationId = _current.ConversationId, messageId = _current.MessageId,
                 kind = _current.Kind, baselineIds = _current.BaselineIds, receivedImages = _media.Received,
                 imageName = _current.ImageName, imageMime = _current.ImageMime ?? "image/png",
@@ -153,6 +183,27 @@ internal sealed partial class SetupBrowser
             var result = JsonSerializer.Deserialize<JsonElement>(await host.ExecuteAsync(script, token));
             _adapterState = result.GetProperty("state").GetString();
             _adapterReason = result.TryGetProperty("reason", out var reason) ? reason.GetString() : null;
+            // The thread shell and composer can mount before ChatGPT discovers a
+            // deleted conversation. Confirm the fallback page before retiring a check.
+            if (_checkedChat != null &&
+                (_adapterReason is "wrong_chat" or "history_boundary_missing") &&
+                (!_current.MayHaveSent || action == "send"))
+            {
+                var page = await host.ReadAsync(token);
+                var path = page.Path.TrimEnd('/');
+                bool returnedHome = path == "" && page.State is "signedIn" or "loading" or "unavailable";
+                if (returnedHome || (path == "/c/" + _checkedChat && page.State == "unavailable"))
+                {
+                    // A synchronous rejection of the Send action precedes its click.
+                    if (action == "send")
+                    {
+                        _current = _current with { MayHaveSent = false };
+                        SaveCheckpoint(_current);
+                    }
+                    _failureReason = "saved_chat_unavailable";
+                    throw new SavedChatUnavailableException();
+                }
+            }
             if (_adapterReason == "handshake_deadline_expired")
             {
                 throw new HandshakeTimeoutException(deadline?.Duration);
@@ -171,7 +222,7 @@ internal sealed partial class SetupBrowser
             }
             if (_current.MayHaveSent)
             {
-                throw Failure("missing_baseline", "The active request has no submission baseline. Reconnect before trying a new attachment. No message was resent.");
+                throw Failure("missing_baseline", "The active request has no submission baseline. Use Connect before trying a new attachment. No message was resent.");
             }
             var ids = result.GetProperty("ids").EnumerateArray().Select(id => id.GetString()!).ToArray();
             _current = _current with { BaselineIds = ids };
@@ -199,7 +250,7 @@ internal sealed partial class SetupBrowser
                 SaveCheckpoint(anchored);
                 _current = anchored;
             }
-            if (_current.Kind == "game_end" && _adapterState == "submitted")
+            if (_current.Kind is ("game_end" or "introduction") && _adapterState == "submitted")
             {
                 host._timing.Mark("notice_submitted", _current.Kind);
                 return new(_current.ConversationId!, _current.MessageId!);
@@ -254,7 +305,7 @@ internal sealed partial class SetupBrowser
             {
                 if (_sendPhaseElapsed.Elapsed >= s_submissionTimeout)
                 {
-                    throw Failure("request_not_observed", "The active send could not be confirmed. Reconnect before trying again. No message was resent.");
+                    throw Failure("request_not_observed", "The active send could not be confirmed. Use Connect before trying again. No message was resent.");
                 }
                 return;
             }
@@ -262,9 +313,13 @@ internal sealed partial class SetupBrowser
             {
                 throw Failure("image_upload_timeout", $"Image upload was not confirmed within {s_imageUploadTimeout.TotalSeconds} seconds. The screenshot is retained; reconnect before trying again.");
             }
+            bool firstPreparation = !_preparationAttempted;
+            _preparationAttempted = true;
             await EvaluateAsync("prepare");
             if (_adapterState == "error")
             {
+                if (firstPreparation && _current.Kind == "user" && _adapterReason == "generation_in_progress")
+                    throw new OrdinaryTurnException(OrdinaryTurnFailure.GenerationInProgress);
                 throw Failure("adapter_error", "The request could not be prepared (" + ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Your draft was preserved.");
             }
             if (_adapterState != "prepared")
@@ -281,11 +336,16 @@ internal sealed partial class SetupBrowser
             {
                 if (_adapterReason == "send_already_dispatched")
                 {
-                    throw Failure("adapter_error", "This active operation already dispatched Send. Reconnect before trying again. No message was resent.");
+                    throw Failure("adapter_error", "This active operation already dispatched Send. Use Connect before trying again. No message was resent.");
                 }
                 _current = _current with { MayHaveSent = false };
                 SaveCheckpoint(_current);
-                throw Failure("send_not_ready", "The page did not accept Send. Reconnect when its composer is ready.");
+                if (_adapterState == "not_ready" && _current.IntroductionMessageId != null)
+                {
+                    Report(ServicePhase.WaitingForSend);
+                    return;
+                }
+                throw Failure("send_not_ready", "The page did not accept Send. Use Connect when its composer is ready.");
             }
             Report(ServicePhase.ConfirmingSubmission);
             _sendPhaseElapsed.Restart();
@@ -317,13 +377,16 @@ internal sealed partial class SetupBrowser
 
         private IOException AdapterFailure()
         {
+            if (_current is { Kind: "user", MayHaveSent: true, MessageId: null } &&
+                _adapterReason is "ambiguous_message" or "ambiguous_image_message" or "unexpected_new_message" or "history_boundary_unavailable")
+                return new OrdinaryTurnException(OrdinaryTurnFailure.ReplyUnconfirmed);
             if (_adapterReason == "unexpected_acknowledgement")
             {
                 _failureReason = "acknowledgement_missing";
-                return new ServiceResponseException("The handshake response did not acknowledge the check. Reconnect, then attach again when ready.");
+                return new ServiceResponseException("The handshake response did not acknowledge the check. Use Connect, then attach again when ready.");
             }
             return Failure("adapter_error", "The active exchange could not continue (" +
-                ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Reconnect before trying again. No message was resent.");
+                ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Use Connect before trying again. No message was resent.");
         }
 
         private IOException Failure(string reason, string message)
@@ -337,7 +400,7 @@ internal sealed partial class SetupBrowser
             var code = error is HandshakeTimeoutException ? HandshakeTimeoutException.ReasonCode
                 : host.NeedsRecovery ? "browser_unavailable" : host._navigationErrorCode != null ? "navigation_failed"
                 : error is OperationCanceledException ? "cancelled" : _failureReason;
-            ConnectionFailureLog.WriteOnce(Path.GetDirectoryName(Path.GetFullPath(host._profilePath))!, error,
+            ConnectionFailureLog.WriteOnce(Path.GetDirectoryName(Path.GetFullPath(host._profile.Path))!, error,
                 new(code, (_phase ?? ServicePhase.Preparing).ToString(), _current.Id, _current.Kind,
                     _elapsed.ElapsedMilliseconds, _current.MayHaveSent, _current.MessageId != null,
                     _adapterState, _adapterReason, host._browserErrorCode, host._navigationErrorCode));

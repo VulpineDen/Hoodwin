@@ -1,24 +1,9 @@
 using System.Collections.ObjectModel;
 using System.Text.Json;
 
-internal sealed record ChatChoice(string Id, string Title)
-{
-    public override string ToString() => Title;
-}
+internal enum ConnectionState { Starting, Checking, SignInRequired, SessionUnknown, ChooseChat, Connected, CheckingExchange, Ready, ServiceError, Unavailable, Error, Idle, Disconnected }
 
-internal sealed record PageSnapshot(string State, ChatChoice[] Chats, string Path, bool Draft = false);
-internal interface ISetupBrowser : IDisposable
-{
-    Task InitializeAsync(CancellationToken token);
-    Task NavigateAsync(string url, CancellationToken token);
-    Task<PageSnapshot> ReadAsync(CancellationToken token);
-    void ShowSignIn();
-    void HideSignIn();
-}
-
-internal enum ConnectionState { Starting, Checking, SignInRequired, SessionUnknown, ChooseChat, Connected, CheckingExchange, Ready, ServiceError, Unavailable, Error, Idle }
-
-internal sealed partial class SetupController(ISetupBrowser browser, SettingsStore store, TimeSpan? recognitionTimeout = null,
+internal sealed partial class SetupController(ProviderCatalog providers, SettingsStore store,
     ServiceCoordinator? services = null, GameSessions? games = null, UserConversation? conversation = null, bool manageLifecycle = false,
     TimeSpan? handshakeTimeout = null, StartupTiming? startupTiming = null) : IDisposable
 {
@@ -27,34 +12,94 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
     internal StartupTiming Timing { get; } = startupTiming ?? new();
     readonly CancellationTokenSource _lifetime = new();
     CancellationTokenSource? _operation;
+    enum MessageOperation { None, Send, DiscardImage }
+    MessageOperation _messageOperation;
     bool _initialized;
     bool _browserTouched;
     bool _sessionAvailable;
     bool _cancelledByUser;
-    IRecoverableBrowser? Recovery => browser as IRecoverableBrowser;
-    bool _reconnecting;
+    ITransportProvider provider = providers.Providers[0];
+    IDestinationChannel Connection => provider.Connection;
+    public IReadOnlyList<ITransportProvider> Providers => providers.Providers;
+    public string ProviderName => provider.DisplayName;
+
+    void ActivateScope(ProviderScope scope)
+    {
+        var next = providers.Resolve(scope);
+        if (_transportSubscribed)
+        {
+            Connection.Failed -= BrowserFailed;
+            if (provider.Gameplay != Connection) provider.Gameplay.Failed -= GameplayFailed;
+        }
+        provider = next;
+        Connection.Failed += BrowserFailed;
+        if (provider.Gameplay != Connection) provider.Gameplay.Failed += GameplayFailed;
+        _transportSubscribed = true;
+        if (services != null) services.Scope = scope;
+        if (conversation != null) conversation.Scope = scope;
+    }
+    bool _transportSubscribed;
+    TaskCompletionSource? _resetFinished;
+    bool _reconnecting => _resetFinished != null;
+    bool _connectionActive;
+    bool _disconnectRequested;
     bool _resettingHistory;
     bool _preparingExit;
     bool _settingsLoaded;
+    bool _connectionCommandsReady;
     public GameFoxSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
     public string Message { get; private set; } = "Starting GameFox…";
+    string? _settingsProgress;
+    public bool ConnectionNeedsAttention => State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown
+        or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError;
+    public string SettingsStatus
+    {
+        get
+        {
+            if (_messageOperation == MessageOperation.Send && !_reconnecting && !_preparingExit &&
+                !ConnectionNeedsAttention && conversation?.Pending is { } request)
+            {
+                if (_operation?.IsCancellationRequested == true) return "Cancelling message operation…";
+                if (request.MessageId == null) return "Sending message…";
+                var turn = conversation.History.LastOrDefault(t => t.Id == request.Id);
+                return turn != null && (turn.Response.Length > 0 || turn.ResponseImages.Length > 0)
+                    ? "Receiving response…" : "Waiting for response…";
+            }
+            if (Message.Length > 0) return Message;
+            if (_settingsProgress != null) return _settingsProgress;
+            if (conversation?.Waiting?.Turn is { Submitted: false, Complete: false }) return "Message queued.";
+            if (HandshakeReady)
+                return games?.Current is { } game ? "Connected · " + game.Name : "Connected. Ready for attachment.";
+            return Settings.HasSelection ? "Chat selected." : "Select a chat.";
+        }
+    }
+    public bool CanCancelMessageOperation => CanReconnect && _operation is { IsCancellationRequested: false } &&
+        conversation?.Pending != null && (_messageOperation == MessageOperation.DiscardImage ||
+        _messageOperation == MessageOperation.Send && !ConnectionNeedsAttention);
     public ReadOnlyCollection<ChatChoice> Chats { get; private set; } = Array.AsReadOnly(Array.Empty<ChatChoice>());
-    bool HasActiveWork => _operation != null || _resettingHistory || _releasingBrowser || conversation?.HistoryBusy == true;
+    bool HasActiveWork => _releasingGame || _gameSetup != null || _connecting || _operation != null || _resettingHistory || _releasingBrowser || conversation?.HistoryBusy == true;
     public bool Busy => HasActiveWork || _preparingExit;
     public bool CanSignIn => _initialized && !Busy && !_sessionAvailable &&
-        State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error;
-    public bool CanSelectChat => !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
+        (State == ConnectionState.SignInRequired || !HermesSelected && provider is not OpenClawProvider && State is ConnectionState.SessionUnknown or ConnectionState.Error);
+    public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
     public bool HasServiceExchanges => services != null;
     public GameSessions? Games => games;
     public UserConversation? Conversation => conversation;
-    public string AgentName => manageLifecycle && games?.Current != null && !HandshakeReady ? "agent" : services?.NameFor(Settings.ConversationId) ?? AgentIdentity.Fallback;
-    public bool GameReady => State == ConnectionState.Ready && games?.Current is { } game && (services?.NeedsGame(Settings.ConversationId, game) == false || (manageLifecycle && BackgroundHandshake));
+    public string AgentName => manageLifecycle && !HandshakeReady ? "agent" : services?.NameFor(Settings.ConversationId) ?? AgentIdentity.Fallback;
+    public bool GameReady => manageLifecycle
+        ? _connectionActive && games?.Current != null && (_connecting || HandshakeReady) && _gameError == null
+        : State == ConnectionState.Ready && games?.Current is { } game && services?.NeedsGame(Settings.ConversationId, game) == false;
+    public bool CanAttach => _connectionCommandsReady && !_releasingGame && !_resettingHistory && !_preparingExit && !_reconnecting && !PickerOpen &&
+        conversation?.HistoryBusy != true && conversation?.Pending == null && conversation?.Waiting == null &&
+        (!Busy || (manageLifecycle && _connecting && _gameSetup == null && !_drainingQueued)) &&
+        (!manageLifecycle || (_connectionActive && Settings.HasSelection && !_cleanupRequested && conversation?.ArchiveNotice == null && (_connecting || HandshakeReady)));
     public bool PreparingComposerImage { get; private set; }
     bool HasPendingComposerWork => PreparingComposerImage || conversation?.Waiting != null || conversation?.Pending != null;
     public bool CanChangeTextRender => _settingsLoaded && !HasPendingComposerWork && !_reconnecting &&
         !_resettingHistory && !_preparingExit && conversation?.HistoryBusy != true;
-    public bool CanSend => !HasPendingComposerWork && !_reconnecting && (!Busy || CanQueueMessage) && Settings.OverlayEnabled && GameReady &&
+    public bool CanSend => !HasPendingComposerWork && !_reconnecting && Settings.OverlayEnabled && GameReady &&
+        (CanQueueMessage || (!Busy && State == ConnectionState.Ready && (!manageLifecycle || _gamePageReady))) &&
         conversation?.Buffer.CanAppend != false && conversation?.ArchiveNotice == null;
 
     public void SetPreparingComposerImage(bool preparing)
@@ -63,35 +108,76 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         PreparingComposerImage = preparing;
         Changed?.Invoke();
     }
-    public bool CanReconnect => !_reconnecting && !_preparingExit;
-    public bool CanContinue => State is ConnectionState.Connected or ConnectionState.Ready or ConnectionState.Idle;
+    public bool CanReconnect => _connectionCommandsReady && !_reconnecting && !_preparingExit;
+    public bool CanConnect => CanReconnect && !_connectionActive;
+    public bool CanDisconnect => _connectionCommandsReady && !_preparingExit && _connectionActive && !_disconnectRequested;
+    public bool CanContinue => (!manageLifecycle || _connectionActive) && State is ConnectionState.Connected or ConnectionState.Ready or ConnectionState.Idle;
     public event Action? Changed;
     public event Action? TextRenderChanging;
     public event Action? BrowserRecoveryStarted;
 
-    void Set(ConnectionState state, string message)
+    void Set(ConnectionState state, string message = "", string? settingsProgress = null)
     {
         Timing.Mark("connection_state", state.ToString());
-        State = state; Message = message; Changed?.Invoke();
+        State = state; Message = message; _settingsProgress = settingsProgress; Changed?.Invoke();
     }
 
-    void UpdateChats(ChatChoice[] chats)
+    void ConnectionFailed(ConnectionState state, string message)
+    {
+        _connectionActive = false;
+        if (manageLifecycle)
+        {
+            _gamePageReady = false;
+            services?.Invalidate();
+            _connectionReady.TrySetResult(false);
+            HandshakeStatus = state == ConnectionState.SignInRequired ? "Sign-in required" : "Failed · " + message;
+        }
+        Set(state, message);
+    }
+
+    static readonly HashSet<string> UnassignedChatTitles = new(StringComparer.OrdinalIgnoreCase)
+        { "ChatGPT", "New chat", "Untitled chat", "Новый чат" };
+    static bool AssignedTitle(string? title) => !string.IsNullOrWhiteSpace(title) && !UnassignedChatTitles.Contains(title) &&
+        !ServiceCoordinator.IsIntroductionPreview(title);
+
+    void UpdateChats(ChatChoice[] chats, DestinationView? page = null)
     {
         if (!Chats.SequenceEqual(chats)) Chats = Array.AsReadOnly((ChatChoice[])chats.Clone());
-        if (manageLifecycle && chats.FirstOrDefault(c => c.Id == Settings.ConversationId) is { } active && active.Title != Settings.ConversationTitle)
+        if (!manageLifecycle || Settings.ConversationId is not { } id) return;
+        var title = chats.FirstOrDefault(c => c.Id == id)?.Title;
+        if (HermesSelected)
         {
-            SaveSelection(new(active.Id, active.Title));
+            if (title != null) SaveHermesTitle(title);
+            return;
         }
+        if (Settings.ConversationTitlePending && !AssignedTitle(title) &&
+            page?.State == "signedIn" && page.Matches(id))
+        {
+            title = page.Title;
+        }
+        if (Settings.ConversationTitlePending ? AssignedTitle(title) :
+            title != null && title != Settings.ConversationTitle && !ServiceCoordinator.IsIntroductionPreview(title))
+            SaveSelection(new(id, title));
     }
 
     public async Task StartAsync()
     {
-        if (Recovery != null) Recovery.Failed += BrowserFailed;
         try
         {
             Settings = store.Load();
+            if (InstalledCodex is { } local)
+            {
+                local.Cli.ManualPath = Settings.CodexExecutable;
+                local.SavedChoice = (account, chat) => Settings.CodexChatModels.GetValueOrDefault(account + "/" + chat);
+                local.NewChatChoice = account => Settings.CodexModelDefaults.GetValueOrDefault(account);
+                local.Cli.Changed += CliChanged;
+            }
+            ActivateScope(Settings.Scope);
             _settingsLoaded = true;
-            if (conversation != null) conversation.SaveHistoryEnabled = Settings.SaveHistoryEnabled;
+            if (conversation != null) {
+                conversation.SaveHistoryEnabled = Settings.SaveHistoryEnabled;
+                await conversation.InitializeHistoryAsync(Settings.HistoryDepth, Settings.HistoryPreload);
+            }
             if (conversation != null) await conversation.Buffer.ConfigureAsync(Settings.HistoryTextMemoryMiB, Settings.HistoryImageMemoryMiB);
             Timing.SetEnabled(Settings.DebugStartupTimingEnabled, store.DataDirectory);
             services?.Load();
@@ -99,11 +185,13 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             if (!manageLifecycle && games != null) games.Detached += LegacySessionDetached;
             if (services != null) services.ConversationAssigned += AssignConversation;
             // A receipt can outlive a crash between journal and settings writes.
-            if (Settings.NewChatPending && services?.Pending?.ConversationId is { } recovered) AssignConversation(recovered);
+            if (Settings.NewChatPending && services?.Pending is { ConversationId: { } recovered } receipt && receipt.Scope == Settings.Scope)
+                AssignConversation(recovered);
             await PollGameAsync();
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
+            _connectionCommandsReady = true;
             Set(ConnectionState.Error, "Settings could not be loaded. " + ex.Message);
             return;
         }
@@ -112,47 +200,69 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (HasUnresolvedWork)
         {
             await StopWaitingAsync("application_restart");
-            if (HasUnresolvedWork) return;
+            if (HasUnresolvedWork) { _connectionCommandsReady = true; Changed?.Invoke(); return; }
         }
-        await CheckAsync(Settings.SelectedChat);
-        if (manageLifecycle) await ContinueLifecycleAsync();
-        if (conversation?.RestartNotice is { } notice) Set(State, Message + " " + notice);
+        _connectionCommandsReady = true;
+        if (manageLifecycle) await StartConnectionAsync();
+        else await CheckAsync(Settings.SelectedChat);
+        if (conversation?.RestartNotice is { } notice) Set(State, Message.Length == 0 ? notice : Message + " " + notice);
     }
 
     public Task RefreshAsync() => ReconnectAsync();
-    public Task SelectAsync(string input)
+    public Task SelectAsync(string input, CodexModelChoice? choice = null, string? reasoningEffort = null)
     {
-        if (Busy) return Task.CompletedTask;
-        if (manageLifecycle && !CanUsePicker) return Task.CompletedTask;
-        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Reconnect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
+        if (manageLifecycle && PickerOpen) return SelectForConnectionAsync(input, choice, reasoningEffort);
+        if (Busy || manageLifecycle) return Task.CompletedTask;
+        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted response will not be read."); return Task.CompletedTask; }
         var id = GameFoxSettings.ParseConversation(input);
         if (id == null) { Set(ConnectionState.Error, "Enter an ordinary ChatGPT conversation URL or ID."); return Task.CompletedTask; }
         if (services?.Pending is { MayHaveSent: true, ConversationId: { } pendingId } && id != pendingId)
         {
-            Set(ConnectionState.ServiceError, "Use Reconnect before changing chats. The interrupted exchange will not be repeated."); return Task.CompletedTask;
+            Set(ConnectionState.ServiceError, "Use Connect before changing chats. The interrupted exchange will not be repeated."); return Task.CompletedTask;
         }
         return CheckAsync(new(id, Chats.FirstOrDefault(c => c.Id == id)?.Title ?? id));
     }
-    public Task NewChatAsync()
+    public Task NewChatAsync(string? workingDirectory = null, CodexModelChoice? choice = null, string? reasoningEffort = null)
     {
-        if (Busy) return Task.CompletedTask;
-        if (manageLifecycle && !CanUsePicker) return Task.CompletedTask;
-        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Reconnect before starting another chat."); return Task.CompletedTask; }
+        if (manageLifecycle && PickerOpen)
+        {
+            if (!CanSelectChat || PickerClaw is { CanCreate: false }) return Task.CompletedTask;
+            if (workingDirectory == null && _pickerProvider is CodexProvider local)
+            {
+                try { workingDirectory = local.EnsureDefaultWorkingDirectory(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    PickerMessage = "Could not open the default Codex working folder. " + ex.Message;
+                    Changed?.Invoke();
+                    return Task.CompletedTask;
+                }
+            }
+            return ReplaceSelectionAsync(new(null, "New chat", WorkingDirectory: workingDirectory, ModelChoice: choice ?? PickerChoice(null), ReasoningEffort: reasoningEffort));
+        }
+        if (Busy || manageLifecycle) return Task.CompletedTask;
+        if (conversation?.Pending != null) { Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask; }
         if (services?.Pending?.MayHaveSent == true)
         {
-            Set(ConnectionState.ServiceError, "Use Reconnect before starting another chat."); return Task.CompletedTask;
+            Set(ConnectionState.ServiceError, "Use Connect before starting another chat."); return Task.CompletedTask;
         }
         return CheckAsync(new(null, "New chat"));
     }
     public void Cancel()
     {
-        _cancelledByUser = true; _operation?.Cancel();
-        if (!Busy && Recovery?.NeedsRecovery == true) ReportBrowserFailure();
+        _cancelledByUser = true; _operation?.Cancel(); _gameSetup?.Cancel();
+        if (!Busy && !_reconnecting && Connection.NeedsRecovery) ReportBrowserFailure();
+    }
+
+    public void CancelMessageOperation()
+    {
+        if (!CanCancelMessageOperation) return;
+        if (!provider.CancelOrdinary()) _operation!.Cancel();
+        Changed?.Invoke();
     }
 
     void BrowserFailed()
     {
-        if (_lifetime.IsCancellationRequested) return;
+        if (_lifetime.IsCancellationRequested || _reconnecting) return;
         _initialized = false;
         _sessionAvailable = false;
         services?.Invalidate();
@@ -160,14 +270,15 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         ReportBrowserFailure();
     }
 
-    void ReportBrowserFailure() => Set(ConnectionState.Error,
-        "Connection to ChatGPT was lost. Use Reconnect to restart the connection. No message will be resent.");
+    void ReportBrowserFailure() => ConnectionFailed(ConnectionState.Error,
+        $"Connection to {ProviderName} was lost. Use Connect to restart the connection. No message will be resent.");
 
     void FinishOperation()
     {
+        _messageOperation = MessageOperation.None;
         _operation = null;
         if (_lifetime.IsCancellationRequested) return;
-        if (!_reconnecting && Recovery?.NeedsRecovery == true) ReportBrowserFailure();
+        if (!_reconnecting && Connection.NeedsRecovery && State != ConnectionState.Error) ReportBrowserFailure();
         else Changed?.Invoke();
     }
 
@@ -176,20 +287,34 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         if (!CanSignIn) return;
         try
         {
-            browser.ShowSignIn();
-            Set(ConnectionState.SignInRequired, "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
+            Connection.ShowSignIn();
+            Set(ConnectionState.SignInRequired, provider is OpenClawProvider ? "After authorizing GameFox, use Connect." : HermesSelected ? "After signing in to Hermes, use Connect." :
+                "Complete sign-in or website verification in the opened browser window. GameFox will detect the session automatically.");
         }
-        catch (Exception ex) { Set(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
     }
 
-    void SaveSelection(ChatSelection selection)
+    void SaveSelection(ChatSelection selection, bool awaitingTitle = false)
     {
-        Settings = store.Save(Settings with
+        var scope = selection.Scope ?? Settings.Scope;
+        var existingSession = scope == Settings.Scope && selection.Id == Settings.ConversationId ? Settings.OpenClawSessionId : null;
+        var next = Settings with
         {
+            Scope = scope,
             ConversationId = selection.Id,
             ConversationTitle = selection.Title,
-            NewChatPending = selection.Id == null
-        });
+            OpenClawSessionId = scope.ProviderId == OpenClawProvider.Id && selection.Id != null
+                ? selection.BackingSessionId ?? existingSession : null,
+            WorkingDirectory = selection.Scope?.ProviderId == CodexProvider.Id || selection.Scope == null && provider is CodexProvider
+                ? selection.WorkingDirectory ?? Settings.WorkingDirectory : null,
+            ProvisionalCodexThread = null,
+            NewChatPending = selection.Id == null,
+            HermesCreationEffort = selection.Id == null && selection.Scope?.ProviderId == HermesProvider.Id ? selection.ReasoningEffort : null,
+            ConversationTitlePending = awaitingTitle
+        };
+        if (next.Scope.ProviderId == CodexProvider.Id && selection.ModelChoice is { } choice)
+            next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, selection.Id, choice);
+        Settings = store.Save(next);
     }
 
     void ApplySettings(GameFoxSettings settings)
@@ -214,30 +339,42 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         Changed?.Invoke();
     }
 
-    public void SetHandshakeTimeoutSeconds(int seconds)
+    public async Task SetHandshakeTimeoutSeconds(int seconds)
     {
         if (Settings.HandshakeTimeoutSeconds == seconds) return;
         ApplySettings(Settings with { HandshakeTimeoutSeconds = seconds });
+        if (manageLifecycle && _connectionActive && Settings.HasSelection) await RestartConnectionAsync(keepAttachment: true);
     }
-    public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB)
+    public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB, int? depth = null, int? preload = null)
     {
-        var next = Settings with { HistoryTextMemoryMiB = textMiB, HistoryImageMemoryMiB = imageMiB };
+        var next = Settings with { HistoryTextMemoryMiB = textMiB, HistoryImageMemoryMiB = imageMiB,
+            HistoryDepth = depth ?? Settings.HistoryDepth, HistoryPreload = preload ?? Settings.HistoryPreload };
         Settings = store.Save(next);
-        if (conversation != null) await conversation.Buffer.ConfigureAsync(textMiB, imageMiB);
+        if (conversation != null) {
+            await conversation.ConfigureHistoryAsync(next.HistoryDepth, next.HistoryPreload);
+            await conversation.Buffer.ConfigureAsync(textMiB, imageMiB);
+        }
         Changed?.Invoke();
     }
-    public void SetSaveHistory(bool enabled)
+    public async Task SetSaveHistoryAsync(bool enabled)
     {
         if (conversation?.HistoryBusy == true || _preparingExit) throw new IOException("Wait for the current history operation to finish.");
         var next = Settings with { SaveHistoryEnabled = enabled };
         Settings = store.Save(next);
-        if (conversation != null) conversation.SaveHistoryEnabled = enabled;
+        if (conversation != null) {
+            conversation.SaveHistoryEnabled = enabled;
+            if (enabled && games?.Current != null) await conversation.RestoreAfterEnablingAsync();
+        }
         Changed?.Invoke();
     }
     public void SetChatAutoScroll(bool enabled)
     {
         if (Settings.ChatAutoScrollEnabled == enabled) return;
         ApplySettings(Settings with { ChatAutoScrollEnabled = enabled });
+    }
+    public void SetHideGamePrefix(bool enabled)
+    {
+        if (Settings.HideGamePrefix != enabled) ApplySettings(Settings with { HideGamePrefix = enabled });
     }
     public bool SetExperimentalTextRender(bool enabled)
     {
@@ -278,43 +415,80 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
 
     void AssignConversation(string id)
     {
+        if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
+        if (provider is CodexProvider && Settings.NewChatPending) return;
         if (Settings.ConversationId == id && !Settings.NewChatPending) return;
-        var title = Chats.FirstOrDefault(c => c.Id == id)?.Title ?? (Settings.NewChatPending ? "New chat" : id);
-        SaveSelection(new ChatSelection(id, title));
+        var title = Chats.FirstOrDefault(c => c.Id == id)?.Title;
+        SaveSelection(new ChatSelection(id, title ?? (Settings.NewChatPending && !HermesSelected ? "New chat" : id)),
+            awaitingTitle: Settings.NewChatPending && !AssignedTitle(title));
         conversation?.BindWaiting(id, AgentName);
     }
 
-    async Task VerifyAsync(CancellationToken token)
+    async Task VerifyAsync(CancellationToken token, string? preparation)
     {
         if (services == null) return;
         if (conversation?.Pending != null || services.Pending != null)
-            throw new IOException("A previous operation was interrupted. Reconnect before attaching again; its old response will not be read.");
+            throw new IOException("A previous operation was interrupted. Use Connect before attaching again; its old response will not be read.");
         if (!manageLifecycle)
         {
             await VerifyLegacySessionAsync(token);
             return;
         }
-        await services.CompleteEndingsAsync(token, ReportServiceProgress);
-        await PollGameAsync();
-        if (games?.Current is not { } activeGame || PickerOpen)
+        CreatedConversation? created = null;
+        if (Settings.NewChatPending)
         {
-            Set(ConnectionState.Connected, Settings.NewChatPending
-                ? "New chat selected. It will be created when you attach to a game."
-                : "Saved sign-in and selected chat verified. Attach to a game when ready.");
-            return;
+            created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
+                handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
+            token.ThrowIfCancellationRequested();
+            if (created.RequiresPersistenceCheck)
+            {
+                var next = Settings with { ProvisionalCodexThread = created.ConversationId };
+                if (next.CodexModelDefaults.TryGetValue(next.Scope.AccountOrEndpoint, out var choice))
+                    next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, created.ConversationId, choice);
+                ApplySettings(next);
+                try
+                {
+                    await IntroduceCreatedChatAsync(created.ConversationId, token);
+                }
+                finally
+                {
+                    if (!token.IsCancellationRequested && !_reconnecting && !_preparingExit)
+                        await ConfirmCodexCreationAsync(created.ConversationId, token);
+                }
+                await RunHandshakeAsync(null, token);
+                token.ThrowIfCancellationRequested();
+                Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
+                return;
+            }
+            if (created.BackingSessionId is { } backing)
+            {
+                SaveSelection(new(created.ConversationId, created.ConversationId, Settings.Scope, BackingSessionId: backing), awaitingTitle: true);
+                conversation?.BindWaiting(created.ConversationId, AgentName);
+            }
+            else AssignConversation(created.ConversationId);
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(token);
+            opening.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
+            var page = await OpenDestinationAsync(created.ConversationId, opening.Token);
+            token.ThrowIfCancellationRequested();
+            if (page?.State != "signedIn" || !page.Matches(created.ConversationId) || Settings.ConversationId != created.ConversationId)
+                throw new IOException("The newly created chat could not be opened for its connection check.");
+            UpdateChats(page.Chats, page);
+            if (provider is HermesProvider or OpenClawProvider) await IntroduceCreatedChatAsync(created.ConversationId, token);
         }
-        _handshakeContext = activeGame.ContextKey;
-        Set(ConnectionState.Ready, "Ready. You can open chat or send a screenshot.");
-        try
+        AssignConversation(await RunHandshakeAsync(null, token, created?.CreationMessageId));
+        if (created != null && ActiveHermes is { } hermes)
         {
-            AssignConversation(await RunHandshakeAsync(activeGame, token));
+            var page = await hermes.ReadAsync(token);
+            token.ThrowIfCancellationRequested();
+            UpdateChats(page.Chats, page);
         }
-        finally
-        {
-            _handshakeContext = null;
-        }
-        Set(ConnectionState.Ready, "Ready. The game-session exchange completed.");
+        token.ThrowIfCancellationRequested();
+        Set(ConnectionState.Connected, settingsProgress: "Connection check complete.");
     }
+
+    Task<ServiceReceipt> IntroduceCreatedChatAsync(string chat, CancellationToken token) =>
+        HandshakeDeadline.RunAsync(deadline => services!.IntroduceAsync(deadline, ReportServiceProgress, replaceDraftKey: null, chat: chat),
+            token, handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
 
     // The external compatibility fixtures still exercise the original two-exchange sequence.
     async Task VerifyLegacySessionAsync(CancellationToken token)
@@ -331,14 +505,15 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         Set(ConnectionState.Ready, "Ready. The service exchange completed in the selected chat.");
     }
 
-    async Task<string> RunHandshakeAsync(GameSession? game, CancellationToken token)
+    async Task<string> RunHandshakeAsync(GameSession? game, CancellationToken token, string? introductionMessageId = null, string? targetChat = null)
     {
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         ServicePhase phase = ServicePhase.Preparing;
         try
         {
-            return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(Settings.ConversationId, game, deadline.Token,
-                progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline), token,
+            return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(targetChat ?? Settings.ConversationId, game, deadline.Token,
+                progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline, requireName: manageLifecycle,
+                introductionMessageId: introductionMessageId), token,
                 handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
         }
         catch (Exception ex)
@@ -346,7 +521,7 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             var request = services?.Pending;
             ConnectionFailureLog.WriteOnce(store.DataDirectory, ex, new(
                 ex is HandshakeTimeoutException ? "handshake_timeout" : ex is OperationCanceledException ? "cancelled" : "transport_error",
-                phase.ToString(), request?.Id, game == null ? "connection" : "game", elapsed.ElapsedMilliseconds,
+                phase.ToString(), request?.Id, request?.Kind ?? (game == null ? "connection" : "game"), elapsed.ElapsedMilliseconds,
                 request?.MayHaveSent == true, request?.MessageId != null));
             throw;
         }
@@ -354,36 +529,35 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
 
     void ReportServiceProgress(ServiceProgress progress)
     {
-        if (manageLifecycle && progress.Kind == "game") return;
-        var check = progress.Kind == "game_end" ? "session-end report" : progress.Kind == "game" ? "game-session check" : "connection check";
-        var message = progress.Phase switch
-        {
-            ServicePhase.Preparing => "Preparing the " + check + "…",
-            ServicePhase.WaitingForSend => "Preparing the " + check + ": waiting for ChatGPT's Send button…",
-            ServicePhase.Sending => "Sending the " + check + "…",
-            ServicePhase.ConfirmingSubmission => "Confirming that ChatGPT received the " + check + "…",
-            ServicePhase.WaitingForResponse => "The " + check + " was received. Waiting for ChatGPT's completed response…",
-            _ => "Observing the current " + check + "…"
-        };
-        Set(ConnectionState.CheckingExchange, message);
+        if (_reconnecting || _preparingExit) return;
+        SetCheckProgress(ConnectionState.CheckingExchange, provider.DescribeProgress(progress));
     }
 
-    public async Task<bool> AttachAsync(GameProcess process)
+    void SetCheckProgress(ConnectionState state, string detail) =>
+        Set(state, _connecting ? "" : detail, settingsProgress: detail);
+
+    public async Task<bool> AttachAsync(GameProcess process, Action? onAttached = null)
     {
         if (manageLifecycle) await PollGameAsync();
-        if (Busy || _reconnecting || conversation?.Waiting != null || conversation?.Pending != null || games == null || !Settings.OverlayEnabled) return false;
-        if (services?.Pending != null || (manageLifecycle && (PickerOpen || _cleanupRequested || conversation?.ArchiveNotice != null || !Settings.HasSelection || services?.HasEndings == true || _unsavedEnd != null)))
+        if (!CanAttach || games == null || !Settings.OverlayEnabled) return false;
+        if (!_connecting && services?.Pending != null)
         {
-            Set(ConnectionState.ServiceError, "Use Reconnect to clear the interrupted connection before attaching again."); return false;
+            ConnectionFailed(ConnectionState.ServiceError, "Use Connect to clear the interrupted connection before attaching again."); return false;
         }
+        var attachment = Guid.NewGuid().ToString("N");
         try
         {
             _resettingHistory = true;
+            if (manageLifecycle && _gameTouched) await ReleaseGameplayAsync();
+            if (_reconnecting || _preparingExit) return false;
             games.Attach(process);
             _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
-            _handshakeContext = null; _cancelledQueuedNotice = null;
-            services?.RefreshGameIdentity();
-            if (conversation != null) await conversation.BeginSessionAsync(Settings.ConversationId);
+            _attachmentId = attachment;
+            _gamePageReady = false;
+            _gameError = null;
+            _cancelledQueuedNotice = null;
+            if (!manageLifecycle) services?.RefreshGameIdentity();
+            if (conversation != null) await conversation.BeginSessionAsync();
             Changed?.Invoke();
         }
         catch (Exception ex)
@@ -391,8 +565,14 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
             Set(ConnectionState.ServiceError, "Attachment failed: " + ex.Message); return false;
         }
         finally { _resettingHistory = false; }
-        if (Settings.SelectedChat is { } selection) await CheckAsync(selection, allowExchange: true);
-        if (manageLifecycle) await ContinueLifecycleAsync();
+        if (_attachmentId != attachment || _reconnecting || _preparingExit) return false;
+        onAttached?.Invoke();
+        if (manageLifecycle)
+        {
+            await PrepareGameplayAsync(attachment);
+            await ContinueLifecycleAsync();
+        }
+        else if (Settings.SelectedChat is { } selection) await CheckAsync(selection, allowExchange: true);
         return true;
     }
 
@@ -400,145 +580,166 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         string.IsNullOrWhiteSpace(text) ? Task.CompletedTask : SubmitAsync(text, null);
 
     public Task SendImageAsync(string chat, string comment, ImageSelection image, Action? accepted = null) =>
-        InteractionChat == chat && Recovery?.NeedsRecovery != true
+        InteractionChat == chat && !GameplayNeedsRecovery
             ? SubmitAsync(comment, image, accepted)
             : Task.CompletedTask;
 
     Task SubmitAsync(string text, ImageSelection? image, Action? accepted = null)
     {
         if (!CanSend || conversation == null) return Task.CompletedTask;
-        if (!CanQueueMessage) return SendOrdinaryAsync(text, image, accepted: accepted);
-        conversation.WaitForHandshake(HistoryChat!, games!.Current!.ContextKey, text, image, accepted);
+        var origin = new HistoryOrigin(provider.HistoryName, Game: games!.Current!.Name) { Scope = Settings.Scope };
+        if (provider is OpenClawProvider claw && !(CanQueueMessage && image == null && claw.Channel.SessionKey == null) &&
+            !OpenClawPayload.Fits(claw.Channel, GameMessagePrefix.Combine(GameMessagePrefix.ForProcess(origin.Game), text), image))
+        {
+            Set(State, claw.Channel.SessionKey == null ? "Wait for the OpenClaw session to open before preparing an attachment." :
+                "This draft exceeds the OpenClaw attachment or frame limit. Shorten the caption or prepare a smaller image.");
+            return Task.CompletedTask;
+        }
+        if (!CanQueueMessage) return SendOrdinaryAsync(text, image, origin, accepted: accepted);
+        conversation.WaitForHandshake(HistoryChat!, _attachmentId!, text, image, accepted, origin);
         Changed?.Invoke();
         return Task.CompletedTask;
     }
 
     public async Task<bool> DiscardImageAsync()
     {
-        if (Busy || Recovery?.NeedsRecovery == true || conversation?.Pending is not { ImageName: not null, MayHaveSent: false }) return false;
+        if (Busy || GameplayNeedsRecovery || conversation?.Pending is not { ImageName: not null, MayHaveSent: false }) return false;
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int DiscardDraftTimeoutSeconds = 10;
-        pending.CancelAfter(TimeSpan.FromSeconds(DiscardDraftTimeoutSeconds)); _operation = pending; Changed?.Invoke();
+        pending.CancelAfter(TimeSpan.FromSeconds(DiscardDraftTimeoutSeconds));
+        _operation = pending;
+        _messageOperation = MessageOperation.DiscardImage;
+        Changed?.Invoke();
         try
         {
             await conversation.DiscardImageAsync(pending.Token);
-            Set(ConnectionState.Ready, "Unsent screenshot cancelled."); return true;
+            Set(manageLifecycle && !_connectionActive ? ConnectionState.Disconnected : ConnectionState.Ready, "Unsent screenshot cancelled."); return true;
         }
-        catch (Exception ex) { Set(ConnectionState.ServiceError, "Screenshot draft could not be removed. " + ex.Message); return false; }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.ServiceError, "Screenshot draft could not be removed. " + ex.Message); return false; }
         finally { FinishOperation(); }
     }
 
-    async Task SendOrdinaryAsync(string text, ImageSelection? image, ChatTurn? preparedTurn = null, Action? accepted = null)
+    async Task SendOrdinaryAsync(string text, ImageSelection? image, HistoryOrigin? origin, ChatTurn? preparedTurn = null, Action? accepted = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        const int OrdinaryExchangeTimeoutMinutes = 8;
-        pending.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes)); _operation = pending; Changed?.Invoke();
+        _operation = pending;
+        _messageOperation = MessageOperation.Send;
+        Set(ConnectionState.Ready);
         try
         {
-            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, image, preparedTurn, AgentName, accepted);
-            Set(ConnectionState.Ready, "Response complete.");
+            await conversation!.SendAsync(Settings.ConversationId!, text, pending.Token, origin, image, preparedTurn, AgentName, accepted);
+            Set(ConnectionState.Ready);
         }
-        catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Recovery?.NeedsRecovery == true) { }
+        catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || Connection.NeedsRecovery || GameplayNeedsRecovery || (manageLifecycle && !_connectionActive)) { }
+        catch (OrdinaryTurnException ex) when (ActiveClaw?.SessionChanged == true)
+        { ConnectionFailed(ConnectionState.Unavailable, ex.Message + " " + OpenClawChannel.Replaced().Message); }
+        catch (OrdinaryTurnException ex) { Set(ConnectionState.Ready, ex.Message); }
         catch (Exception ex)
         {
-            Set(ConnectionState.ServiceError, "Response interrupted. Use Reconnect. The message will not be resent and its old response will not be read. " + ex.Message);
+            ConnectionFailed(ConnectionState.ServiceError, "Response interrupted. Use Connect. The message will not be resent and its old response will not be read. " + ex.Message);
         }
         finally { FinishOperation(); }
         if (manageLifecycle) await ContinueLifecycleAsync();
     }
 
-    async Task<PageSnapshot?> OpenPageAsync(string path, CancellationToken token)
+    async Task<DestinationView?> OpenDestinationAsync(string? id, CancellationToken token)
     {
         if (!_initialized)
         {
-            Set(ConnectionState.Checking, "Initializing the ChatGPT browser…");
+            SetCheckProgress(ConnectionState.Checking, provider is CodexProvider ? "Searching for local Codex…" : provider is OpenClawProvider ? "Connecting to OpenClaw Gateway…" : provider is HermesProvider ? "Connecting to Hermes Gateway…" : $"Initializing the {provider.DisplayName} browser…");
             _browserTouched = true;
-            await browser.InitializeAsync(token);
+            await Connection.InitializeAsync(token);
             _initialized = true;
         }
-        browser.HideSignIn();
-        Set(ConnectionState.Checking, "Opening the selected ChatGPT page…");
-        await browser.NavigateAsync("https://chatgpt.com" + path, token);
-        Set(ConnectionState.Checking, "Waiting for the ChatGPT session and message composer…");
-        const int DefaultRecognitionTimeoutSeconds = 8;
-        const int RecognitionPollIntervalMs = 500;
-        var timeout = recognitionTimeout ?? TimeSpan.FromSeconds(DefaultRecognitionTimeoutSeconds);
-        var recognition = System.Diagnostics.Stopwatch.StartNew();
-        while (true)
-        {
-            var page = await browser.ReadAsync(token);
-            if (page.State != "loading") return page;
-            if (recognition.Elapsed >= timeout) return null;
-            await Task.Delay(RecognitionPollIntervalMs, token);
-        }
+        if (Connection is OpenClawChannel claw) claw.ExpectedSessionId = Settings.OpenClawSessionId;
+        return await Connection.OpenAsync(Settings.Scope, id, token, detail => SetCheckProgress(ConnectionState.Checking, detail));
     }
 
-    async Task CheckAsync(ChatSelection? selection, bool allowExchange = false)
+    async Task CheckAsync(ChatSelection? selection, bool allowExchange = false, bool explicitNewChat = false)
     {
-        if (Busy) return;
+        if (_operation != null || _preparingExit) return;
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int PageSetupTimeoutSeconds = 45;
         pending.CancelAfter(TimeSpan.FromSeconds(PageSetupTimeoutSeconds));
         _operation = pending;
         _cancelledByUser = false;
         _sessionAvailable = false;
-        Set(ConnectionState.Checking, "Checking the ChatGPT session…");
+        SetCheckProgress(ConnectionState.Checking, $"Checking the {ProviderName} session…");
         try
         {
-            var path = selection?.Id is { } id ? "/c/" + id : "/";
-            var page = await OpenPageAsync(path, pending.Token);
+            if (provider is CodexProvider && Settings.ProvisionalCodexThread is { } provisional)
+            {
+                await ConfirmCodexCreationAsync(provisional, pending.Token);
+                ConnectionFailed(ConnectionState.Unavailable, "The Codex chat was saved. Use Connect to run a fresh connection check.");
+                return;
+            }
+            var page = await OpenDestinationAsync(selection?.Id, pending.Token);
             if (page == null)
             {
-                Set(ConnectionState.SessionUnknown, "GameFox could not recognize the ChatGPT session. Open Sign in to check the page manually, or use Reconnect. No message was sent.");
+                ConnectionFailed(ConnectionState.SessionUnknown, $"GameFox could not recognize the {ProviderName} session. Open Sign in to check the page manually, or use Connect. No message was sent.");
                 return;
             }
             pending.Token.ThrowIfCancellationRequested();
-            UpdateChats(page.Chats);
+            UpdateChats(page.Chats, page);
             if (page.State != "signedIn") services?.Invalidate();
-            if (page.State == "signIn") { Set(ConnectionState.SignInRequired, "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
-            if (page.State == "verification") { Set(ConnectionState.SignInRequired, "ChatGPT requires website verification. Open Sign in and complete it manually."); return; }
-            if (page.State != "signedIn" || page.Path.TrimEnd('/') != path.TrimEnd('/'))
+            if (page.State == "signIn") { ConnectionFailed(ConnectionState.SignInRequired, Connection is OpenClawChannel claw ? claw.AccessMessage : provider is CodexProvider
+                ? "Sign in using the local Codex client, then use Connect." : "Sign in is required. Open the sign-in page, then finish sign-in and MFA yourself."); return; }
+            if (page.State == "verification") { ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually."); return; }
+            if (page.State != "signedIn" || !page.Matches(selection?.Id))
             {
-                Set(ConnectionState.Unavailable, "This conversation is unavailable. Select another chat or use Reconnect."); return;
+                bool savedChatMissing = selection?.Id != null &&
+                    (page.State == "unavailable" || page.AtHome);
+                ConnectionFailed(ConnectionState.Unavailable, savedChatMissing ? SavedChatUnavailableException.Guidance :
+                    "This conversation is unavailable. Use Choose or create chat to select another chat.");
+                return;
             }
-            browser.HideSignIn();
+            Connection.HideSignIn();
             _sessionAvailable = true;
             if (selection == null) { Set(ConnectionState.ChooseChat, "Signed in. Select an existing chat or start a new chat."); return; }
-            if (selection.Id == null && page.Draft && services?.Pending == null)
-            {
-                Set(ConnectionState.Unavailable, "The new-chat page contains a draft or attachment. It was preserved. Select an existing chat instead."); return;
-            }
+            var preparation = selection.Id == null && services?.Pending == null
+                ? await provider.PrepareCreationAsync(selection, explicitNewChat, store.DataDirectory, pending.Token) : null;
+            pending.Token.ThrowIfCancellationRequested();
             services?.ChangeSelection(selection.Id);
-            var title = page.Chats.FirstOrDefault(chat => chat.Id == selection.Id)?.Title ?? selection.Title;
-            SaveSelection(selection with { Title = title });
-            if (allowExchange && services != null && !PickerOpen)
+            var sameChat = manageLifecycle && selection.Id != null && selection.Id == Settings.ConversationId;
+            var title = sameChat ? Settings.ConversationTitle : page.Chats.FirstOrDefault(chat => chat.Id == selection.Id)?.Title;
+            SaveSelection(selection with { Title = title ?? selection.Title }, sameChat && Settings.ConversationTitlePending);
+            if (allowExchange && services != null)
             {
                 const int ServiceVerificationTimeoutMinutes = 8;
                 pending.CancelAfter(TimeSpan.FromMinutes(ServiceVerificationTimeoutMinutes));
-                await VerifyAsync(pending.Token);
+                if (selection.Id != null && selection.ReasoningEffort is { } effort && provider is HermesProvider hermes)
+                    await hermes.Channel.SetEffortAsync(effort, pending.Token);
+                if (selection.Id != null && selection.ReasoningEffort is { } clawEffort && provider is OpenClawProvider openClaw)
+                    await openClaw.Channel.ApplyEffortAsync(clawEffort, pending.Token);
+                await VerifyAsync(pending.Token, preparation);
                 return;
             }
             Set(ConnectionState.Connected, selection.Id == null
                 ? "New chat selected. It will be created with the first message. You can continue in tray. No message has been sent."
                 : "Chat selection saved. You can continue in tray. Model exchange has not been verified yet.");
         }
-        catch (Exception) when (_lifetime.IsCancellationRequested || (_reconnecting && allowExchange) || (!_reconnecting && Recovery?.NeedsRecovery == true))
+        catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || (State == ConnectionState.Error && (Connection.NeedsRecovery || _gameError != null)))
         {
-            // Shutdown cancels pending work without reopening UI or reporting an error.
+            // The reset or browser failure already owns the visible status.
+        }
+        catch (DestinationUnavailableException ex) { ConnectionFailed(ConnectionState.Unavailable, ex.Message); }
+        catch (SavedChatUnavailableException ex)
+        {
+            ConnectionFailed(ConnectionState.Unavailable, ex.Message);
         }
         catch (OperationCanceledException) when (!_lifetime.IsCancellationRequested)
         {
             if (services?.Pending != null || conversation?.Pending != null)
             {
-                Set(ConnectionState.ServiceError, "Exchange cancelled or timed out. Use Reconnect. No message will be resent."); return;
+                ConnectionFailed(ConnectionState.ServiceError, "Exchange cancelled or timed out. Use Connect. No message will be resent."); return;
             }
-            Set(ConnectionState.Error, _cancelledByUser
-                ? "Connection check cancelled. Use Reconnect or open Sign in when ready. No message was sent."
-                : "Connection check timed out. Use Reconnect or open Sign in to check the page manually. No message was sent.");
+            ConnectionFailed(ConnectionState.Error, _cancelledByUser
+                ? "Connection check cancelled. Use Connect or open Sign in when ready. No message was sent."
+                : "Connection check timed out. Use Connect or open Sign in to check the page manually. No message was sent.");
         }
         catch (Exception ex) when (!_lifetime.IsCancellationRequested)
         {
-            Set(services?.Pending != null || conversation?.Pending != null || ex is ServiceResponseException ? ConnectionState.ServiceError : ConnectionState.Error, "Connection failed: " + ex.Message);
+            ConnectionFailed(services?.Pending != null || conversation?.Pending != null || ex is ServiceResponseException ? ConnectionState.ServiceError : ConnectionState.Error, "Connection failed: " + ex.Message);
         }
         finally
         {
@@ -547,14 +748,18 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         }
     }
 
-    public async Task MonitorAsync()
+    public Task MonitorAsync() => Task.WhenAll(MonitorPickerAsync(), MonitorConnectionAsync());
+
+    async Task MonitorConnectionAsync()
     {
-        if (_reconnecting) return;
+        if (!_connectionCommandsReady || _reconnecting) return;
         if (manageLifecycle) await PollGameAsync();
         if (Busy || _lifetime.IsCancellationRequested) return;
-        if (manageLifecycle && _cleanupRequested && games?.Current == null && !PickerOpen) { await ContinueLifecycleAsync(); return; }
-        if (Recovery?.NeedsRecovery == true || State is ConnectionState.ServiceError or ConnectionState.Error) return;
-        if (!_initialized) return;
+        if (manageLifecycle && _cleanupRequested && games?.Current == null) { await ContinueLifecycleAsync(); return; }
+        if (Connection.NeedsRecovery || State is ConnectionState.ServiceError or ConnectionState.Error) return;
+        var attachment = _attachmentId;
+        var monitorGame = manageLifecycle && _gamePageReady && games?.Current != null;
+        if (!monitorGame && !_initialized) return;
         // Share the operation gate with selection, refresh, and shutdown.
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         const int MonitorTimeoutSeconds = 8;
@@ -562,49 +767,69 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
         try
         {
             if (!manageLifecycle) await PollGameAsync();
-            var page = await browser.ReadAsync(pending.Token);
+            var page = await (monitorGame ? Gameplay : Connection).ReadAsync(pending.Token);
+            if (pending.IsCancellationRequested || (monitorGame && attachment != _attachmentId)) return;
             var recovering = !_sessionAvailable;
             _sessionAvailable = page.State == "signedIn";
-            if (!_sessionAvailable) services?.Invalidate();
-            if (_sessionAvailable) UpdateChats(page.Chats);
-            if (page.State == "verification")
-                Set(ConnectionState.SignInRequired, "ChatGPT requires website verification. Open Sign in and complete it manually.");
+            if (!_sessionAvailable)
+            {
+                services?.Invalidate();
+                if (monitorGame) _gamePageReady = false;
+                if (manageLifecycle) HandshakeStatus = page.State is "signIn" or "verification" ? "Sign-in required" : "Not checked";
+            }
+            var waitingForTitle = Settings.ConversationTitlePending;
+            if (_sessionAvailable) UpdateChats(page.Chats, page);
+            if (monitorGame && Settings.ConversationTitlePending && _initialized && HandshakeReady)
+            {
+                var connectionPage = await Connection.ReadAsync(pending.Token);
+                pending.Token.ThrowIfCancellationRequested();
+                if (connectionPage.State == "signedIn") UpdateChats(connectionPage.Chats, connectionPage);
+            }
+            if (ActiveClaw is { SessionChanged: true })
+                ConnectionFailed(ConnectionState.Unavailable, OpenClawChannel.Replaced().Message);
+            else if (page.State == "verification")
+                ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} requires website verification. Open Sign in and complete it manually.");
             else if (page.State == "signIn" && State != ConnectionState.SignInRequired)
-                Set(ConnectionState.SignInRequired, "ChatGPT sign-in expired. Open Settings to sign in again.");
+                ConnectionFailed(ConnectionState.SignInRequired, $"{ProviderName} sign-in expired. Open Settings to sign in again.");
             else if (page.State == "signedIn" && recovering && State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error)
             {
-                browser.HideSignIn();
-                Set(ConnectionState.ChooseChat, "Signed in. Select a chat or use Reconnect with the saved selection.");
+                Connection.HideSignIn();
+                Set(ConnectionState.ChooseChat, "Signed in. Select a chat or use Connect with the saved selection.");
             }
             else if (CanContinue && (page.State != "signedIn" ||
-                page.Path.TrimEnd('/') != (Settings.ConversationId is { } id ? "/c/" + id : "")))
+                !page.Matches(Settings.ConversationId)))
             {
-                Set(ConnectionState.Unavailable, "The selected conversation is no longer available. Open Settings and use Reconnect.");
+                ConnectionFailed(ConnectionState.Unavailable, "The selected conversation is no longer available. Open Settings and use Connect.");
             }
+            if (waitingForTitle && !Settings.ConversationTitlePending && HandshakeReady)
+                await ReleaseConnectionIfIdleAsync();
         }
-        catch (Exception) when (_lifetime.IsCancellationRequested)
-        {
-        }
+        catch (Exception) when (_lifetime.IsCancellationRequested || _reconnecting || _preparingExit || (monitorGame && attachment != _attachmentId)) { }
         catch (Exception ex) when (!_lifetime.IsCancellationRequested)
         {
-            if (services?.Pending != null || ex is ServiceResponseException) Set(ConnectionState.ServiceError, "Service exchange interrupted. Use Reconnect. " + ex.Message);
+            if (services?.Pending != null || ex is ServiceResponseException) ConnectionFailed(ConnectionState.ServiceError, "Service exchange interrupted. Use Connect. " + ex.Message);
             else
             {
                 _sessionAvailable = false;
-                Set(ConnectionState.Error, "The ChatGPT page could not be checked. Open Settings and use Reconnect.");
+                ConnectionFailed(ConnectionState.Error, $"The {ProviderName} session could not be checked. Open Settings and use Connect.");
             }
         }
-        finally { FinishOperation(); await DrainQueuedAsync(); }
-        if (manageLifecycle) await ContinueLifecycleAsync();
+        finally
+        {
+            FinishOperation();
+            await DrainQueuedAsync();
+            await ContinueLifecycleAsync();
+        }
     }
 
     public async Task PrepareExitAsync()
     {
         _preparingExit = true;
-        _operation?.Cancel();
+        Cancel();
         Changed?.Invoke();
         try
         {
+            await CloseChatPickerAsync();
             var deadline = Environment.TickCount64 + OperationDrainTimeoutMs;
             while (HasActiveWork || _drainingQueued || _reconnecting)
             {
@@ -616,18 +841,27 @@ internal sealed partial class SetupController(ISetupBrowser browser, SettingsSto
                 Set(State, "Saving local history before Exit…");
                 await conversation.SaveHistoryAsync();
             }
+            if (provider.RetainsConnectionForGameplay) await Connection.ReleaseAsync(_lifetime.Token);
         }
         catch { _preparingExit = false; Changed?.Invoke(); throw; }
     }
     public void Dispose()
     {
         _lifetime.Cancel();
+        if (InstalledCodex is { } local) local.Cli.Changed -= CliChanged;
         _operation?.Cancel();
         if (!manageLifecycle && games != null) games.Detached -= LegacySessionDetached;
-        if (Recovery != null) Recovery.Failed -= BrowserFailed;
+        Connection.Failed -= BrowserFailed;
         if (services != null) services.ConversationAssigned -= AssignConversation;
+        if (Gameplay != Connection) Gameplay.Failed -= GameplayFailed;
+        _pickerOperation?.Cancel();
+        _pickerChannel?.Dispose();
+        foreach (var item in Providers)
+        {
+            if (item.Gameplay != item.Connection) item.Gameplay.Dispose();
+            item.Connection.Dispose();
+        }
         conversation?.Dispose();
-        browser.Dispose();
         _lifetime.Dispose();
     }
 }

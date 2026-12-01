@@ -1,4 +1,5 @@
 .cache/
+/docs/versions/
 /build/
 artifacts/
 **/private/

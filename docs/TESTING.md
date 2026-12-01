@@ -16,8 +16,11 @@ run directory and its `report.json` for review.
    bring their own windows to the foreground or capture their pixels. Let those
    windows finish before switching focus. For a first run without desktop
    interaction, choose `connection-failures`.
-3. Run one of the commands below. PowerShell prints `Run directory:` at startup
-   and the HTML path when the export succeeds. Each invocation creates a new run.
+3. Run one of the commands below. PowerShell prints the run directory, numbered
+   progress and the result of each group as it finishes. In an interactive
+   terminal, passing groups are green, failures red and other outcomes yellow.
+   The final summary ends with a highlighted link when HTML export succeeds.
+   Redirected output is plain text.
 4. In the same shell, `$LASTEXITCODE` gives the runner's exit code. Open
    `report.html` in the printed directory to review exactly that run.
 
@@ -145,6 +148,13 @@ out, the runner continues with later selected groups. When another runner alread
 owns the Windows session, wait for its run to finish before starting a new one.
 Each retry has its own run ID. Retain the first report for comparison.
 
+A temporary failure to update `report.json` or `summary.txt` produces a
+warning with the path and OS error code. The running build or group keeps
+its deadline, and the next checkpoint retries with the current results.
+If a required final file cannot be saved, the console still shows the
+group outcomes. An otherwise passing run exits with code 3. An existing
+test failure keeps its exit code. HTML export requires finalized JSON.
+
 ## How a run works
 
 The [PowerShell runner](../scripts/test.ps1) captures the target Git revision
@@ -175,6 +185,8 @@ Choose any group in the middle column with `-Group`.
 | Image, region, native capture, stages 4 and 5 | `hdr`, `hdr-native`, `clipboard`, `preview`, `region`, `capture`, `notification` | Desktop. Synthetic frames and clipboard providers, region selection and overlays. Foreground, minimize/restore and pixel capture need an available display. `hdr-native` also needs desktop duplication. |
 | WebView harness recovery, hidden transcript, hidden browser and idle phases | `webview-recovery`, `webview-transcript`, `webview-host`, `webview-idle` | Desktop and WebView2. Intercepted or locally mapped pages, isolated profiles, hidden production host, current-turn ownership, images, browser release and recreation. |
 | WebView harness comparison, exchange and remaining DOM phases | `webview-comparison`, `webview-exchange`, `webview-dom` | Desktop and WebView2. Response comparisons, service and image exchange, setup detection, transport refusal and incremental repeated-message checks. |
+| Provider transports | `codex`, `hermes`, `openclaw` | Headless. Local protocol fixtures cover provider selection, owned turns, streaming, cancellation and image delivery. |
+| ChatGPT new conversation | `webview-new-chat` | Desktop and WebView2. New-chat routes, the permanent conversation ID and the connection handshake on intercepted pages. |
 
 The [external project](../tests/GameFox.Tests/GameFox.Tests.csproj) references
 the product through MSBuild. The former WebView harness consumes the embedded adapters

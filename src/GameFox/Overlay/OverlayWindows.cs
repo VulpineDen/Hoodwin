@@ -140,7 +140,7 @@ internal sealed partial class ChatOverlay : W.Window
         autoScroll.Checked += (_, _) => SetAutoScroll(); autoScroll.Unchecked += (_, _) => SetAutoScroll();
         send.Content = "Send  ·  Ctrl+Enter"; send.Padding = ActionButtonPadding; send.Click += async (_, _) => await SendComposerAsync();
         C.DockPanel.SetDock(send, C.Dock.Right); actions.Children.Add(send);
-        retry.Content = "Reconnect"; retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
+        retry.Content = "Connect"; retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
         actions.Children.Add(retry); bottom.Children.Add(actions); C.Grid.SetRow(bottom, 3); root.Children.Add(bottom);
         historyRetry.Content = "Retry history storage"; historyRetry.Margin = HistoryRetryMargin;
         historyRetry.Click += async (_, _) => { if (controller.Conversation != null) await controller.Conversation.Buffer.TrimAsync(retry: true); Render(); };
@@ -305,8 +305,16 @@ internal sealed partial class ChatOverlay : W.Window
         history.AutoScroll = controller.Settings.ChatAutoScrollEnabled;
         history.Refresh();
         if (composer.Text != conversation?.Draft) composer.Text = conversation?.Draft ?? "";
-        status.Text = controller.State != ConnectionState.Ready ? controller.Message : controller.Busy && !controller.BackgroundHandshake || controller.HasQueuedMessage ? "Receiving response… You can close chat and return later." :
-            controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach a target to initialize its game context.";
+        if (controller.ConnectionNeedsAttention)
+            status.Text = controller.Message;
+        else if (conversation?.Waiting is { } waiting && conversation.Pending == null)
+            status.Text = waiting.Turn.SubmissionError ?? "Message queued.";
+        else if (controller.State != ConnectionState.Ready && controller.Message.Length > 0)
+            status.Text = controller.Message;
+        else if (conversation?.Pending != null && controller.Busy)
+            status.Text = "Receiving response… You can close chat and return later.";
+        else
+            status.Text = controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · Enter inserts a newline" : "Attach to a game to open its chat.";
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
         if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + archiveNotice + " Open Settings > Memory to retry.";
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;
@@ -449,10 +457,10 @@ internal sealed class ResponseToast : PassiveOverlay
         if (pinnedTurn != turn) { ReleaseContent(); historyPin = buffer?.Pin(turn); pinnedTurn = turn; }
         refreshContent = null;
         text.SetExperimentalRender(experimentalTextRender);
-        text.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.ResponseImages.Length > 0 ? "" : turn.SubmissionError ?? "Waiting for " + agentName + "…", turn.ResponseMarkdown && turn.Response.Length > 0);
+        text.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.SubmissionError ?? "Waiting for " + agentName + "…"), turn.ResponseMarkdown && turn.Response.Length > 0);
         refreshContent = () => Present(turn, receiving, hotkey, screenWidth, screenHeight, agentName, buffer, experimentalTextRender);
-        media.Present(turn.ResponseImages, buffer?.Images);
-        heading.Text = agentName + (turn.Complete ? " · response complete" : receiving ? " · receiving response…" : " · response interrupted");
+        media.Present(turn.ResponseImages, buffer?.Images, turn.ProviderDisplayName);
+        heading.Text = turn.Failure != null ? "GameFox · Failed" : agentName + (turn.Complete ? " · response complete" : receiving ? " · receiving response…" : " · response interrupted");
         const int minHeightDip = 120;
         const int maxHeightDip = 480;
         const double maxScreenHeightFraction = 0.55;

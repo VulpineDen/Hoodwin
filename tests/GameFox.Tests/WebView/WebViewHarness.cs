@@ -34,7 +34,8 @@ internal sealed class WebViewHarness : Form
         results.Add(new {name,pass}); if(!pass) throw new Exception(name+": "+result);
     }
     async Task SetupChecks() {
-        var script = BrowserScripts.Setup.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        var setup = BrowserScripts.Setup.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        var script = setup + "(false)";
         const string id = "12345678-1234-1234-1234-123456789abc";
         const string account = "<button data-testid='accounts-profile-button'>Account</button>";
         const string editor = "<form><div id='prompt-textarea' contenteditable='true'></div></form>";
@@ -66,6 +67,15 @@ internal sealed class WebViewHarness : Form
         await Test("setup: unavailable conversation is not connected", account + editor + "<div role='alert'>Unable to load conversation</div>", "unavailable");
         await Test("setup: existing new-chat draft is detected", account + "<div id='prompt-textarea' contenteditable='true'>Keep my draft</div>", "signedIn", draft: true);
         await Test("setup: existing attachment preview is detected", account + "<form><div id='prompt-textarea' contenteditable='true'></div><img src='data:image/png;base64,iVBORw0KGgo='></form>", "signedIn", draft: true);
+        var pickerHtml = account + editor + $"<nav><a href='/c/{id}'>Listed chat</a></nav>" +
+            "<article data-message-author-role='assistant'><aside><a href='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'>Private text</a></aside></article>";
+        await Eval("document.body.innerHTML=" + JsonSerializer.Serialize(pickerHtml) +
+            ";for(const e of [document.querySelector('#prompt-textarea'),document.querySelector('article a')])" +
+            "for(const key of ['innerText','textContent'])Object.defineProperty(e,key,{get(){throw Error('payload_read')}})");
+        using var metadata = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
+        var list = metadata.RootElement.GetProperty("chats");
+        results.Check("picker reads only sidebar metadata, skipping the composer and conversation links inside earlier replies",
+            list.GetArrayLength() == 1 && list[0].GetProperty("id").GetString() == id && !metadata.RootElement.TryGetProperty("serviceDraft", out _));
     }
     async Task HiddenBrowserCheck() {
         var fixture = Path.Combine(root, "hidden-fixture");
@@ -121,10 +131,18 @@ internal sealed class WebViewHarness : Form
         if (!pass) throw new Exception("cancel left a sender running");
         await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText='';window.userSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.userSends++;let n=window.userSends;let text=document.querySelector('[role=textbox]').innerText;document.querySelector('[role=textbox]').innerText='';let turn=document.createElement('div');turn.setAttribute('data-turn-key','ordinary'+n);let user=document.createElement('div');user.setAttribute('data-message-author-role','user');user.setAttribute('data-message-id','ordinary-user'+n);user.innerText=text;turn.append(user);let answer=document.createElement('div');answer.setAttribute('data-message-author-role','assistant');answer.innerHTML='<div class=markdown>Increment one</div>';turn.append(answer);document.querySelector('main').append(turn);setTimeout(()=>answer.querySelector('.markdown').innerText='Increment one\\nIncrement two',650);setTimeout(()=>turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>'),1000)}");
         ServiceRequest? ordinarySaved = null;
+        await control.CoreWebView2.ExecuteScriptAsync(
+            "document.querySelector('[data-testid=send-button]').addEventListener('click', () => " +
+            "window.submittedText = document.querySelector('[role=textbox]').innerText, true)");
         for (int n = 1; n <= 2; n++) {
             var updates = new List<string>();
-            var ordinary = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Same text\r\nwith line breaks", chatId);
+            var ordinary = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "[GameFox | game=literal]\r\n  Same  text\t🦊  ", chatId)
+                { GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
             var ordinaryReceipt = await host.SendUserAsync(ordinary, value => ordinarySaved = value, value => updates.Add(value.Text), timeout.Token);
+            var received = await control.CoreWebView2.ExecuteScriptAsync("window.submittedText");
+            pass = JsonSerializer.Deserialize<string>(received) == "[GameFox | game=Cyberpunk2077] [GameFox | game=literal]\n  Same  text\t🦊  ";
+            results.Add(new { name = "user prefix, literal text and spacing reach the local Send button " + n, pass });
+            if (!pass) throw new InvalidDataException("The local page received different ordinary message text: " + received);
             pass = ordinaryReceipt.MessageId == "ordinary-user" + n && updates.Distinct().Count() >= 2 && updates.Last().Contains("\n") && !host.Visible;
             results.Add(new { name = "stage 3: hidden production host streams repeated ordinary message " + n + " with its own ID", pass });
             if (!pass) throw new Exception("ordinary stream or association failed");
@@ -132,12 +150,13 @@ internal sealed class WebViewHarness : Form
         bool oldOrdinaryRefused = false;
         await control.CoreWebView2.ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const name of ['innerText','textContent'])Object.defineProperty(e,name,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
         try { await host.SendUserAsync(ordinarySaved!, _ => { }, _ => { }, timeout.Token); }
-        catch (IOException ex) { oldOrdinaryRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldOrdinaryRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         pass = oldOrdinaryRefused && await control.CoreWebView2.ExecuteScriptAsync("window.userSends===2&&window.oldReads===0") == "true";
         results.Add(new { name = "stage 3: old ordinary receipt is refused without reading transcript text or sending", pass });
         if (!pass) throw new Exception("old ordinary receipt was not refused");
         await HiddenImageChecks(host, control, chatId, timeout.Token);
         await IncomingImageChecks(host, control, chatId, timeout.Token);
+        await ChatGptReplyImageChecks.RunAsync(root, fixture, host, chatId, results.Check, timeout.Token);
     }
 
     async Task IncomingImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
@@ -166,7 +185,7 @@ internal sealed class WebViewHarness : Form
         }
         bool oldMediaRefused = false;
         try { await host.SendUserAsync(saved!, _ => { }, _ => { }, token); }
-        catch (IOException ex) { oldMediaRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldMediaRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         Check("old receipt cannot reload remote media or send again", oldMediaRefused && await control.CoreWebView2.ExecuteScriptAsync("window.incomingSends") == "3");
         // Structure observed in the user's live page: generated media has an ID,
         // but no assistant role/search-unit marker. Its final action is Copy image.
@@ -207,17 +226,22 @@ internal sealed class WebViewHarness : Form
             bool submittedBeforeComplete = false;
             var updates = new List<string>();
             var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", n < 3 ? "" : "Comment\r\nsecond line", chatId,
-                ImageName: "gamefox-" + n + (n == 3 ? ".jpg" : ".png"), ImageMime: n == 3 ? "image/jpeg" : null) { ImageBytes = n == 3 ? jpeg : png };
+                ImageName: "gamefox-" + n + (n == 3 ? ".jpg" : ".png"), ImageMime: n == 3 ? "image/jpeg" : null)
+                { ImageBytes = n == 3 ? jpeg : png, GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
             var receipt = await host.SendUserAsync(request, update => { saved = update; if (update.MessageId != null) submittedBeforeComplete = true; }, text => updates.Add(text.Text), token);
             Check("image " + n + " has correct ID, incremental response and hidden host", receipt.MessageId == "image-user" + n && submittedBeforeComplete && updates.Distinct().Count() >= 2 && !host.Visible);
+            var received = await control.CoreWebView2.ExecuteScriptAsync($"document.querySelector('[data-message-id=image-user{n}]').innerText");
+            Check("image " + n + " reaches the page with its exact prefix and caption", JsonSerializer.Deserialize<string>(received) ==
+                (n < 3 ? "[GameFox | game=Cyberpunk2077]" : "[GameFox | game=Cyberpunk2077] Comment\nsecond line"));
             if (n == 3) Check("JPEG bytes, extension and MIME reach the native File unchanged", saved?.ImageMime == "image/jpeg" && await control.CoreWebView2.ExecuteScriptAsync("window.uploadedType==='image/jpeg' && window.uploadedName==='gamefox-3.jpg' && window.uploadedSignature==='255,216,255'") == "true");
         }
         bool oldImageRefused = false;
         try { await host.SendUserAsync(saved! with { ImageBytes = null }, _ => { }, _ => { }, token); }
-        catch (IOException ex) { oldImageRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldImageRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         Check("old image receipt is refused without upload or duplicate send", oldImageRefused && await control.CoreWebView2.ExecuteScriptAsync("[window.imageSends,window.uploads]") == "[3,3]");
 
-        var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png") { ImageBytes = png };
+        var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png")
+            { ImageBytes = png, GeneratedPrefix = "[GameFox | game=Cyberpunk2077]" };
         ServiceRequest? cancelled = null;
         using (var cancel = new CancellationTokenSource(150)) {
             try { await host.SendUserAsync(cancelRequest, value => cancelled = value, _ => { }, cancel.Token); }
@@ -234,7 +258,8 @@ internal sealed class WebViewHarness : Form
             uncertain = value; if (value.MayHaveSent) throw new IOException("Simulated interruption before dispatch");
         }, _ => { }, token); } catch (IOException) { }
         bool refused = false;
-        try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); } catch (IOException ex) { refused = ex.Message.Contains("inactive_operation"); }
+        try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); }
+        catch (OrdinaryTurnException ex) { refused = ex.Failure == OrdinaryTurnFailure.ReplyUnconfirmed; }
         Check("uncertain missing image refuses history lookup and resend after restart", refused && await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
     }
 
@@ -286,7 +311,7 @@ internal sealed class WebViewHarness : Form
         Check("deferred image reaches bounded unavailable state", (await Call("inspect", anchored)).GetProperty("images")[0].GetProperty("state").GetString() == "unavailable");
         await Eval("document.querySelector('[data-turn-key=new] .markdown').replaceChildren()");
         var responseMedia = new ResponseMedia();
-        for (int imageCount = 1; imageCount <= 9; imageCount++) {
+        for (int imageCount = 1; imageCount <= 12; imageCount++) {
             bitmap.SetPixel(0, 0, Color.FromArgb(imageCount, 0, 0));
             using var png = new MemoryStream();
             bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
@@ -303,14 +328,11 @@ internal sealed class WebViewHarness : Form
             }
             var records = snapshot.GetProperty("images").EnumerateArray().Select(i =>
                 (Id: i.GetProperty("id").GetString()!, State: i.GetProperty("state").GetString()!)).ToArray();
-            var real = records.Take(8).ToArray();
             var parsed = responseMedia.Read(snapshot, true).Images;
-            bool expectedRecords = records.Length == imageCount && real.Select(i => i.Id).Distinct().Count() == 8 &&
-                real.All(i => i.Id != "image-limit" && i.State == "ready") &&
-                (imageCount == 8 || records[8] == ("image-limit", "unavailable"));
-            Check($"adapter and receiver keep eight images with {(imageCount == 8 ? "no overflow marker" : "one overflow marker for the ninth image")}",
-                expectedRecords && parsed.Select(i => (i.Id, i.State)).SequenceEqual(records) &&
-                parsed.Take(8).All(i => i.Bytes is { Length: > 0 }));
+            Check($"adapter and receiver deliver all {imageCount} distinct images in order",
+                records.Length == imageCount && records.Select(i => i.Id).Distinct().Count() == imageCount &&
+                parsed.Select(i => (i.Id, i.State)).SequenceEqual(records) &&
+                parsed.All(i => i.State == "ready" && i.Bytes is { Length: > 0 }));
         }
         operationId = Guid.NewGuid().ToString("N");
         var ambiguous = new { id = "ambiguous-image-fixture", payload.kind, payload.conversationId, payload.text, imageName = "ambiguous.png", imageData = data };
@@ -428,6 +450,9 @@ internal sealed class WebViewHarness : Form
                 return;
             case "webview-transcript":
                 await HiddenTranscriptChecks.RunAsync(root, HiddenTranscriptCheck);
+                return;
+            case "webview-new-chat":
+                await NewChatChecks.RunAsync(root, results.Check);
                 return;
             case "webview-host":
                 await HiddenBrowserCheck();

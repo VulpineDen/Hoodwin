@@ -63,7 +63,11 @@ internal sealed partial class ChatOverlay
         controller.SetPreparingComposerImage(true);
         try {
             ImageSelection image;
-            using (pixels) image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard"));
+            using (pixels)
+            {
+                var budget = controller.DraftImageBudget;
+                image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard", budget));
+            }
             if (version != attachmentVersion || attachmentClosed || chat != controller.InteractionChat || session != controller.Games?.Current?.ContextKey || !controller.Settings.OverlayEnabled) return;
             SetAttachment(image, chat!, session!);
         } catch (Exception ex) { if (version == attachmentVersion) attachmentNotice = "Could not paste the image. " + ex.Message; }
@@ -120,8 +124,7 @@ internal sealed partial class ChatOverlay
     }
     internal async Task RetryComposerAsync()
     {
-        if (!controller.CanReconnect) return;
-        await controller.ReconnectAsync();
+        await controller.ConnectAsync();
     }
     internal async Task DiscardPreviousImageAsync()
     {
@@ -142,10 +145,11 @@ internal sealed partial class ChatOverlay
         bool unsent = pending is { ImageName: not null, MayHaveSent: false };
         discardPreviousImage.Content = controller.HasQueuedMessage ? "Discard waiting message" : "Discard previous image";
         discardPreviousImage.Visibility = (unsent || controller.HasQueuedMessage) && !controller.Busy ? W.Visibility.Visible : W.Visibility.Collapsed;
-        retry.Content = "Reconnect";
+        retry.Content = "Connect";
+        retry.IsEnabled = controller.CanConnect;
         retry.Visibility = !controller.Busy && (controller.HasQueuedMessage || pending != null) ? W.Visibility.Visible : W.Visibility.Collapsed;
-        if (unsent && !controller.Busy) status.Text += "\nPrevious image not sent. Reconnect or discard it; reconnect will not send it.";
-        else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\nConnection interrupted. Reconnect will not resend the message or read its old response.";
+        if (unsent && !controller.Busy) status.Text += "\nPrevious image not sent. Use Connect or discard the image. It will stay unsent.";
+        else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\nConnection interrupted. Connect will not resend the message or read its old response.";
         if (attachmentNotice.Length > 0) status.Text += "\n" + attachmentNotice;
     }
 }

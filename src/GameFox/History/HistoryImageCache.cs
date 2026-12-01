@@ -1,7 +1,7 @@
 using System.Windows.Media.Imaging;
 
 // UI-thread-owned ID index and LRU. File reads/decoding never hold the text-page gate.
-internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, Func<string, Task<byte[]>>? read = null)
+internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, Func<string, Task<byte[]>>? read = null, Func<string, Task>? deleteTemporary = null)
 {
     readonly Dictionary<string, Entry> _entries = [];
     readonly Dictionary<ResponseImage, Entry> _images = [];
@@ -59,8 +59,9 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
     public ResponseImage Receive(ChatTurn turn, ReceivedImage received)
     {
         var key = turn.Id + ":received:" + received.Id;
-        if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State) return existing.Image;
-        var image = new ResponseImage(received.Id, received.State, received.Bytes);
+        if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State &&
+            existing.Image.UnavailableReason == received.UnavailableReason) return existing.Image;
+        var image = new ResponseImage(received.Id, received.State, received.TakeHistoryBytes()) { UnavailableReason = received.UnavailableReason };
         image.SetDimensions(received.Width, received.Height);
         Register(key, image, turn);
         return image;
@@ -136,7 +137,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         foreach (var old in _lru.ToArray()) {
             if (ResidentBytes + additional <= _limit) break;
             if (old == exclude || old.Views.Count > 0 || old.Image.ResidentBytes == 0) continue;
-            if (!old.Owner.Complete) { old.Image.ReleaseBitmap(); continue; }
+            if (!old.Owner.Complete && old.Image == old.Owner.SentImage) { old.Image.ReleaseBitmap(); continue; }
             if (old.Image.Bytes != null && old.File == null) {
                 if (old.Image.PixelWidth == 0) await Task.Run(() => old.Image.Describe(old.Image.Bytes!));
                 old.EncodedLength = old.Image.Bytes.LongLength;
@@ -190,6 +191,8 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         await _worker.WaitAsync();
         try {
             foreach (var entry in _entries.Values.Where(e => e.Owner == turn).ToArray()) {
+                if (entry.Image.ArchiveFile == null && entry.File != null && deleteTemporary != null)
+                    await deleteTemporary(entry.File);
                 RemoveEntry(entry, "This history entry was removed.");
             }
         } finally { _worker.Release(); }

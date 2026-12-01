@@ -8,6 +8,7 @@ internal static class ScrollSelfTest
     {
         await RestoredHistoryAsync(directory, check);
         if (Environment.GetCommandLineArgs().Contains("--native-session")) return;
+        await StreamScrollFrames.RunAsync(directory, check);
         await ShortHistoryPagesAsync(directory, check);
         void Check(string name, bool pass) => check("auto-scroll: " + name, pass);
         const string chatId = "12345678-1234-1234-1234-123456789abc";
@@ -15,7 +16,7 @@ internal static class ScrollSelfTest
         var store = new SettingsStore(Path.Combine(directory, "scroll-settings.json")); store.Save(new() { ConversationId = chatId });
         var user = new UserConversation(transport, Path.Combine(directory, "scroll-user.json"));
         var processes = new Stage3SelfTest.FakeProcesses();
-        using var controller = new SetupController(setup, store, conversation: user,
+        using var controller = ControllerFixture.Create(setup, store, conversation: user,
             services: new ServiceCoordinator(setup, Path.Combine(directory, "scroll-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "scroll-games.json")));
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -92,6 +93,15 @@ internal static class ScrollSelfTest
             using var file = File.Create(Path.Combine(directory, "chat-auto-scroll.png")); encoder.Save(file);
         } finally { transport.Finish.TrySetResult(true); if (sending != null) await sending; window.Close(); }
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetWindowRgnBox(IntPtr window, out Rectangle bounds);
+
+    internal static bool IsPresentationClipped(ChatOverlay window)
+    {
+        const int emptyRegion = 1;
+        return GetWindowRgnBox(window.Handle, out _) == emptyRegion;
+    }
+
     static async Task RestoredHistoryAsync(string directory, Action<string, bool> check)
     {
         const string chatId = "12345678-1234-1234-1234-123456789abc";
@@ -102,7 +112,7 @@ internal static class ScrollSelfTest
             store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = enabled });
             var user = new UserConversation(browser, Path.Combine(root, "user.json"));
             var processes = new Stage3SelfTest.FakeProcesses();
-            using var controller = new SetupController(browser, store, conversation: user,
+            using var controller = ControllerFixture.Create(browser, store, conversation: user,
                 services: new ServiceCoordinator(browser, Path.Combine(root, "service.json")),
                 games: new GameSessions(processes, Path.Combine(root, "games.json")));
             await controller.StartAsync();
@@ -137,15 +147,17 @@ internal static class ScrollSelfTest
                         await Task.Delay(20); window.UpdateLayout();
                         stable = extent == scroll.ExtentHeight && !MemorySelfTest.Visuals(list).OfType<TurnView>().Any(v => v.HasPendingContent) ? stable + 1 : 0;
                         extent = scroll.ExtentHeight;
-                        if (i >= 10 && stable >= 5) return;
+                        if (i >= 10 && stable >= 5 && !list.NeedsInitialPresentation && !IsPresentationClipped(window)) return;
                     }
-                    throw new InvalidOperationException("Restored history layout did not settle.");
+                    throw new InvalidOperationException($"Restored history layout did not settle (initial={list.NeedsInitialPresentation}, " +
+                        $"clipped={IsPresentationClipped(window)}, offset={scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1}).");
                 }
                 await Settle();
                 bool placedBeforePixels = scroll.ScrollableHeight - scroll.VerticalOffset < 2 && MemorySelfTest.Visuals(list).OfType<HistoryImageSlot>().Any(slot => slot.ShowingPlaceholder);
                 await user.Buffer.Images.SetLimitAsync(80L * 1024 * 1024); await Settle();
-                check($"restored history: first opening reaches rich/image tail with auto-scroll {enabled}",
-                    placedBeforePixels && initialResident == 7 && user.History.Count(t => t.TextResident) == 7 && user.History.Count == 24 && scroll.ScrollableHeight > 0 && scroll.ScrollableHeight - scroll.VerticalOffset < 2 &&
+                check($"restored history: first opening reaches rich/image tail with auto-scroll {enabled} " +
+                    $"(beforePixels={placedBeforePixels}, resident={user.History.Count(t => t.TextResident)}, offset={scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1})",
+                    placedBeforePixels && (enabled || initialResident == 0) && list.Items.Count == 10 && user.History.Count(t => t.TextResident) == 10 && user.History.Count == 24 && scroll.ScrollableHeight > 0 && scroll.ScrollableHeight - scroll.VerticalOffset < 2 &&
                     checkbox.IsChecked == enabled && store.Load().ChatAutoScrollEnabled == enabled &&
                     MemorySelfTest.Visuals(list).OfType<HistoryImageSlot>().Any(slot => slot.ShowingImage) && list.RealizedCount < 12);
                 // A new game session reuses the same window and virtualizing panel.
@@ -169,7 +181,9 @@ internal static class ScrollSelfTest
                 var sessionFrames = new List<object>();
                 int missingTail = 0; double maxTailGap = 0;
                 EventHandler sampleSession = (_, _) => {
-                    if (!list.IsVisible) return;
+                    // A restored page starts reading on Show. While its HWND has an
+                    // empty native region, its WPF preparation frames are not displayed.
+                    if (!list.IsVisible || IsPresentationClipped(window)) return;
                     var row = MemorySelfTest.Visuals(list).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, user.History.Last()));
                     bool ready = row != null && !row.NeedsPresentation && !row.HasPendingContent;
                     if (!ready) missingTail++;
@@ -221,12 +235,12 @@ internal static class ScrollSelfTest
                 // The new unrealized row has an estimated height. Require a stable
                 // visible anchor and separation from the tail, not a specific estimate.
                 bool initialPlacementEnded = tailY != null && TailY() is { } afterY && Math.Abs(afterY - tailY.Value) < 2 && scroll.ScrollableHeight - scroll.VerticalOffset > 2;
-                var boundary = user.History[17]; list.ReadTurn(boundary); await Settle();
+                var boundary = user.History[14]; list.ReadTurn(boundary); await Settle();
                 double? BoundaryY() => MemorySelfTest.Visuals(list).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, boundary))?.TranslatePoint(new(), list).Y;
                 scroll.ScrollToVerticalOffset(scroll.VerticalOffset + BoundaryY()!.Value - 32); window.UpdateLayout();
                 var beforePageY = BoundaryY(); await Settle();
                 check($"restored history: older page keeps the visible text anchor (before={beforePageY:F2}, after={BoundaryY():F2})",
-                    beforePageY != null && BoundaryY() is { } pageY && Math.Abs(pageY - beforePageY.Value) < 2 && user.History.Count(t => t.TextResident) == 15);
+                    beforePageY != null && BoundaryY() is { } pageY && Math.Abs(pageY - beforePageY.Value) < 2 && user.History.Count(t => t.TextResident) >= 11);
                 list.ReadTurn(user.History[12]); await Settle(); var offset = scroll.VerticalOffset;
                 window.Hide(); window.Show(); window.UpdateLayout(); await Settle();
                 user.RefreshPresentation(); await Settle();
@@ -242,7 +256,7 @@ internal static class ScrollSelfTest
             } finally { window.Close(); }
         }
     }
-    static async Task ShortHistoryPagesAsync(string directory, Action<string, bool> check)
+    internal static async Task ShortHistoryPagesAsync(string directory, Action<string, bool> check)
     {
         const string chatId = "12345678-1234-1234-1234-123456789abc";
         var root = Path.Combine(directory, "short-pages"); Directory.CreateDirectory(root);
@@ -250,10 +264,10 @@ internal static class ScrollSelfTest
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = false });
         var user = new UserConversation(browser, Path.Combine(root, "user.json"));
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 40; i++) user.Buffer.Add(new("short-" + i, chatId, "Q " + i) { Complete = true, Response = "A " + i });
-        await user.EndSessionAsync(); await user.BeginSessionAsync(chatId);
+        await user.EndSessionAsync(); await user.BeginSessionAsync();
         int initialResident = user.History.Count(t => t.TextResident);
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000, Height = 1600 };
         try {
@@ -262,12 +276,36 @@ internal static class ScrollSelfTest
             var scroll = MemorySelfTest.Visuals(list).OfType<C.ScrollViewer>().First();
             for (int i = 0; i < 60; i++) { await Task.Delay(20); window.UpdateLayout(); }
             int resident = user.History.Count(t => t.TextResident);
-            check($"restored history: short pairs fill a tall viewport with additional pages (resident={resident})",
-                initialResident == 7 && resident > 7 && resident < 40 && resident % 7 == 0 && scroll.ScrollableHeight - scroll.VerticalOffset < 2 &&
+            check($"restored history: a tall viewport opens with just the configured ten turns (resident={resident})",
+                initialResident == 0 && resident == 10 && list.Items.Count == 10 && scroll.ScrollableHeight - scroll.VerticalOffset < 2 &&
                 !MemorySelfTest.Visuals(list).OfType<TurnView>().Any(v => v.NeedsPresentation && v.TranslatePoint(new(), list).Y >= 0 && v.TranslatePoint(new(), list).Y < list.ActualHeight));
+            scroll.ScrollToTop(); window.UpdateLayout();
+            var wheel = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, 120) {
+                RoutedEvent = System.Windows.Input.Mouse.PreviewMouseWheelEvent
+            };
+            list.RaiseEvent(wheel);
+            for (int i = 0; i < 40; i++) { await Task.Delay(10); window.UpdateLayout(); }
+            check("scrolling up admits one older page while the archive retains all forty",
+                list.Items.Count == 17 && user.History.Count == 40 && ((ChatTurn)list.Items[0]).Id == "short-23");
+            bool OlderQuestionVisible() => MemorySelfTest.Visuals(list).OfType<SelectableHistoryText>()
+                .Any(t => t.Text == "Q 25" && t.TranslatePoint(new(), list).Y >= 0 &&
+                    t.TranslatePoint(new(), list).Y + t.ActualHeight <= list.ActualHeight);
+            for (int i = 0; i < 40 && !OlderQuestionVisible(); i++) {
+                var nextWheel = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, 120) {
+                    RoutedEvent = System.Windows.Input.Mouse.PreviewMouseWheelEvent
+                };
+                scroll.RaiseEvent(nextWheel);
+                nextWheel.RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent;
+                scroll.RaiseEvent(nextWheel);
+                await Task.Delay(30); window.UpdateLayout();
+            }
+            check($"scrolling into the older page renders its saved text without hydrating the rest of the feed " +
+                $"(shown={list.Items.Count}, loaded={user.History.Count(t => t.TextResident)}, offset={scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1})",
+                OlderQuestionVisible() &&
+                user.History.Count(t => t.TextResident) == 17 && !user.History[0].TextResident);
             window.Hide();
             var oldest = user.History[0]; var source = oldest.ArchiveSource!;
-            var file = Path.Combine(user.Archive.Root, chatId, source.Entry.Folder, "turn.json");
+            var file = Path.Combine(user.Archive.Root, source.Entry.Folder, "turn.json");
             var original = await File.ReadAllTextAsync(file); await File.WriteAllTextAsync(file, "{broken");
             bool failed = false;
             try { await user.Buffer.LoadTextAsync(oldest, CancellationToken.None); } catch (InvalidDataException) { failed = true; }
@@ -276,12 +314,12 @@ internal static class ScrollSelfTest
             var stalePage = user.Buffer.LoadTextAsync(user.History.First(t => !t.TextResident), CancellationToken.None);
             await user.ClearSavedHistoryAsync();
             try { await stalePage; } catch (Exception ex) when (ex is IOException or InvalidDataException) { /* Deletion may win the file-read race. */ }
-            await user.Buffer.LoadTextAsync(oldest, CancellationToken.None); await user.SaveHistoryAsync(); await user.BeginSessionAsync(chatId);
+            await user.Buffer.LoadTextAsync(oldest, CancellationToken.None); await user.SaveHistoryAsync(); await user.BeginSessionAsync();
             check("restored history: clearing discards resident and deferred history without restoring or saving it again",
                 await user.SavedHistorySizeAsync() == 0 && oldest.Text == "" && oldest.ArchiveSource == null && oldest.TextFile == null && user.History.Count == 0 && user.Buffer.Images.Count == 0);
         } finally { window.Close(); }
     }
-    sealed class StreamingBrowser : IUserBrowser
+    internal sealed class StreamingBrowser : IUserBrowser
     {
         public Action<ResponseContent>? Progress;
         public TaskCompletionSource<bool> Finish = new();

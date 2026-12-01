@@ -32,7 +32,7 @@ internal static class PlacementSelfTest
         File.WriteAllText(path, "{\"ChatPosition\":{\"X\":9000,\"Y\":-42}}");
         Check("invalid saved placement does not block startup", store.Load().ChatPosition == null);
         store.Save(new() { ChatPosition = saved });
-        using var controller = new SetupController(new Stage3SelfTest.FakeBrowser(), store);
+        using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
         await controller.StartAsync();
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         (Rectangle Area, double Scale)? context = (area, 1);
@@ -49,7 +49,7 @@ internal static class PlacementSelfTest
             Check("drop saves global placement and updates the surrounding shield", persisted != saved && updates > 0 && ChatPlacement.Frame(area, 1, persisted) == moved);
             window.Hide(); placement.Place(); window.Show(); window.UpdateLayout(); placement.Place();
             Check("hide reopen retains the dropped position", Bounds() == moved);
-            using (var restarted = new SetupController(new Stage3SelfTest.FakeBrowser(), store)) {
+            using (var restarted = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store)) {
                 await restarted.StartAsync(); Check("restart restores placement", restarted.Settings.ChatPosition == persisted);
             }
             placement.Begin(new(200, 200)); placement.Move(new(800, 900)); placement.End(true);
@@ -66,7 +66,7 @@ internal static class PlacementSelfTest
     {
         var store = new SettingsStore(Path.Combine(directory, "placement-owner-settings.json"));
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "placement-fixture") };
-        using var controller = new SetupController(new Stage3SelfTest.FakeBrowser(), store);
+        using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
         await controller.StartAsync();
         controller.SetHotkeys(new(7, (int)Keys.F19), new(7, (int)Keys.F20), false);
         using var game = new Form { Text = "GameFox placement target fixture", FormBorderStyle = FormBorderStyle.None,
@@ -101,7 +101,7 @@ internal static class PlacementSelfTest
     static async Task NativeDrag(string directory, Action<string, bool> check)
     {
         var store = new SettingsStore(Path.Combine(directory, "placement-mouse-settings.json"));
-        using var controller = new SetupController(new Stage3SelfTest.FakeBrowser(), store);
+        using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
         await controller.StartAsync();
         var window = new ChatOverlay(controller) { Title = "GameFox local drag fixture" };
         var area = Screen.PrimaryScreen!.WorkingArea;

@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using C = System.Windows.Controls;
 using W = System.Windows;
 using I = System.Windows.Input;
@@ -8,6 +10,9 @@ using System.Windows.Media.Imaging;
 // Synthetic captures and fake transport. The opt-in native probe samples only its solid fixture backdrop.
 internal static class ScreenshotAttachmentSelfTest
 {
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     internal static async Task RunAsync(string directory, Action<string, bool> check)
     {
         if (Environment.GetCommandLineArgs().Contains("--native-preview")) { await RunNativeAsync(directory, check); return; }
@@ -18,18 +23,19 @@ internal static class ScreenshotAttachmentSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "preview-settings.json")); store.Save(new() { NewChatPending = true });
         var conversation = new UserConversation(browser, Path.Combine(directory, "preview-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "preview-game.json")), conversation: conversation, manageLifecycle: true);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
-        Check("new-chat attachment keeps the local composer scope after assigning the remote history ID",
-            controller.InteractionChat != null && controller.InteractionChat != chatId && controller.HistoryChat == chatId);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
         using var game = new Form { Text = "GameFox synthetic preview fixture", ClientSize = new(800, 600) };
+        int captureCount = 0;
+        var captureLog = Path.Combine(directory, "preview-capture.jsonl");
         using var owner = new OverlayController(controller, processes, _ => { }, (window, _) => {
+            Interlocked.Increment(ref captureCount);
             using var pixels = new Bitmap(Native.ClientBounds(window.Handle)!.Value.Width, Native.ClientBounds(window.Handle)!.Value.Height);
             using (var g = Graphics.FromImage(pixels)) g.Clear(Color.CornflowerBlue);
             return new ScreenshotSource(ScreenshotEncoding.SelectionSource(pixels));
-        }, Path.Combine(directory, "preview-capture.jsonl"));
+        }, captureLog);
         T? Field<T>(object value, string name) => (T?)value.GetType().GetField(name, flags)!.GetValue(value);
         void Set(object value, string name, object? field) => value.GetType().GetField(name, flags)!.SetValue(value, field);
         object? Call(string name, params object[] args) => typeof(OverlayController).GetMethod(name, flags)!.Invoke(owner, args);
@@ -47,6 +53,52 @@ internal static class ScreenshotAttachmentSelfTest
         game.Hide(); game.Show(); game.Activate(); Native.SetForegroundWindow(game.Handle);
         var target = new AttachedWindow(game.Handle, processes.Process); Set(owner, "target", target);
         controller.SetOverlay(true);
+        var response = Field<ResponseToast>(owner, "response")!;
+        var hotkeyWindow = Field<OverlayHotkeys>(owner, "hotkeys")!.Handle;
+        void CaptureHotkey(bool region) => SendMessage(hotkeyWindow, 0x0312,
+            region ? OverlayHotkeys.RegionId : OverlayHotkeys.ScreenshotId, IntPtr.Zero);
+        conversation.Buffer.Add(new("capture-fixture", chatId, "Earlier question") { Complete = true, Response = "Saved reply" });
+        await conversation.BeginSessionAsync();
+        composer.Text = "Keep this capture draft";
+        foreach (var (region, openChat, showPopup) in new[] { (false, true, false), (true, true, true), (false, false, true), (true, false, true) }) {
+            if (openChat) Call("OpenChat");
+            else Native.SetForegroundWindow(game.Handle);
+            if (showPopup) response.Show();
+            var origin = Native.GetForegroundWindow();
+            int before = captureCount;
+            CaptureHotkey(region);
+            if (region) {
+                for (int i = 0; i < 200 && Field<CaptureOperation>(owner, "activeCapture")?.Selector == null; i++) await Task.Delay(10);
+                var selector = Field<CaptureOperation>(owner, "activeCapture")?.Selector ?? throw new IOException("Region hotkey did not open selection.");
+                Field<RegionDrag>(selector, "drag")!.Begin(new(20, 20)); selector.EndDrag(new(120, 100));
+            }
+            for (int i = 0; i < 200 && !preview.IsVisible; i++) await Task.Delay(10);
+            string scenario = $"{(region ? "region" : "full")} capture from {(openChat ? "focused chat" : "game")}{(showPopup ? " with popup" : "")}";
+            Check(scenario + " opens preview on the first hotkey",
+                origin == (openChat ? chat.Handle : game.Handle) && captureCount == before + 1 && preview.IsVisible &&
+                !chat.IsVisible && !response.IsVisible && composer.Text == "Keep this capture draft" && browser.Sends == 0);
+            var phases = File.ReadLines(captureLog).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToList();
+            var hiding = phases.Last(p => p.GetProperty("phase").GetString() == "before-hide").GetProperty("ownWindows").EnumerateArray().ToArray();
+            var hidden = phases.Last(p => p.GetProperty("phase").GetString() == "after-hide");
+            Check(scenario + " hides its overlays before reading the foreground target",
+                hiding.Single(w => w.GetProperty("role").GetString() == "chat").GetProperty("wpfVisible").GetBoolean() == openChat &&
+                hiding.Single(w => w.GetProperty("role").GetString() == "response").GetProperty("wpfVisible").GetBoolean() == showPopup &&
+                hidden.GetProperty("foreground").GetProperty("handle").GetString() == hidden.GetProperty("target").GetProperty("handle").GetString() &&
+                hidden.GetProperty("ownWindows").EnumerateArray().All(w => !w.GetProperty("native").GetProperty("visible").GetBoolean()));
+            Call("CancelScreenshot");
+        }
+        using (var switchedTo = new Form { Text = "Synthetic focus switch" }) {
+            Call("OpenChat"); int before = captureCount;
+            CaptureHotkey(region: false);
+            switchedTo.Show(); switchedTo.Activate(); Native.SetForegroundWindow(switchedTo.Handle);
+            for (int i = 0; i < 200 && Field<CaptureOperation>(owner, "activeCapture") != null; i++) await Task.Delay(10);
+            Check("switching away during the capture handoff keeps the other window focused and skips the frame",
+                Native.GetForegroundWindow() == switchedTo.Handle && captureCount == before && !preview.IsVisible && Field<ScreenshotDraft>(owner, "screenshot") == null);
+        }
+        if (Environment.GetCommandLineArgs().Contains("--capture-hotkeys-only")) return;
+        await conversation.ClearSavedHistoryAsync();
+        Check("attachment after new-chat verification uses the assigned conversation",
+            controller.InteractionChat == chatId && controller.HistoryChat == chatId);
         var source = new ScreenshotSource(HdrSelfTest.Fixture(i => i < 8000 ? new(.05f, .1f, .2f) : new System.Numerics.Vector3(6)));
         ScreenshotDraft Open(ScreenshotSource? input = null) {
             input ??= source;
@@ -85,7 +137,10 @@ internal static class ScreenshotAttachmentSelfTest
             return (bool)Call("OwnsHistoryView", view)!;
         }
         Check("viewer accepts the assigned history row in its original attachment only",
-            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow(chatId));
+            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow("expired-attachment-scope"));
+        assignedTurn.BindToChat("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Previous agent");
+        Check("an image from a different chat belongs to the feed in the current attachment",
+            OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow("expired-attachment-scope"));
         await conversation.Buffer.RemoveAsync(assignedTurn);
         chat.AttachScreenshot(oldImage, controller.InteractionChat!, controller.Games!.Current!.ContextKey);
         var draft = Open();
@@ -152,7 +207,7 @@ internal static class ScreenshotAttachmentSelfTest
         await chat.SendComposerAsync();
         browser.Release.TrySetResult(true); await send;
         Check("region capture attaches during streaming while shared Send stays blocked and preserves both payloads", sendBlocked && browser.Sends == sends + 1 && browser.LastRequest?.ImageBytes == regionImage.Bytes &&
-            browser.LastRequest.Text == "Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
+            browser.LastRequest.SubmittedText == "[GameFox | game=preview-fixture] Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
         draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot");
         Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && Field<ScreenshotDraft>(owner, "screenshot") == draft && browser.Sends == sends + 1);
         Set(owner, "target", target); Call("CancelScreenshot");
@@ -166,7 +221,7 @@ internal static class ScreenshotAttachmentSelfTest
         game.Location = new(screen.Left + (screen.Width - game.Width) / 2, screen.Top + (screen.Height - game.Height) / 2);
         controller.SetChatPosition(new(0, .5));
         controller.SetChatAutoScroll(false);
-        var turn = new ChatTurn("viewer-fixture", chatId, "Synthetic image gallery") { Complete = true, Response = "Two distinct received images",
+        var turn = new ChatTurn("viewer-fixture", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Synthetic gallery from the previous chat") { Complete = true, Response = "Two distinct received images",
             SentImage = new("sent", "ready", oldImage.Bytes), ResponseImages = [new("first", "ready", regionImage.Bytes), new("second", "ready", source.Render(false).Bytes)] };
         conversation.Buffer.Add(turn); conversation.Buffer.Images.Observe(turn);
         var expectedDraft = Field<ImageSelection>(chat, "attachment");
@@ -264,7 +319,7 @@ internal static class ScreenshotAttachmentSelfTest
             Field<ScreenshotDraft>(owner, "screenshot") == null && preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
         controller.SetChatAutoScroll(true);
         browser.Release = new(); browser.Pause = true;
-        var active = conversation.SendAsync(chatId, "Synthetic viewer streaming", CancellationToken.None);
+        var active = conversation.SendAsync(chatId, "Synthetic viewer streaming", CancellationToken.None, new(Game: "fixture-game"));
         await Task.Delay(40); var activeTurn = conversation.Pending;
         composer.Text = "Next draft";
         var imageSlot = MemorySelfTest.Visuals(history).OfType<HistoryImageSlot>().FirstOrDefault(s => Field<ResponseImage>(s, "image") == turn.SentImage);
@@ -322,7 +377,7 @@ internal static class ScreenshotAttachmentSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "native-preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "native-preview-settings.json")); store.Save(new() { ConversationId = chatId });
         using var conversation = new UserConversation(browser, Path.Combine(directory, "native-preview-user.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "native-preview-service.json")),
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "native-preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "native-preview-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));

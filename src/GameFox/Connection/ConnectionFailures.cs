@@ -4,7 +4,7 @@ using System.Text.Json;
 internal sealed class HandshakeTimeoutException(TimeSpan? timeout = null) : IOException(
     "The handshake did not finish within " + (timeout ?? HandshakeDeadline.Timeout).TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
     ((timeout ?? HandshakeDeadline.Timeout).TotalSeconds == 1 ? " second." : " seconds.") +
-    " Reconnect, then attach again when ready. No message was resent.")
+    " Use Connect, then attach again when ready. No message was resent.")
 {
     public const string ReasonCode = "handshake_timeout";
     public TimeSpan Timeout { get; } = timeout ?? HandshakeDeadline.Timeout;
@@ -63,7 +63,7 @@ internal static class ConnectionFailureLog
     static readonly FrozenSet<string> s_reasons = new[] { "handshake_timeout", "adapter_error", "acknowledgement_missing",
         "request_not_observed", "cancelled", "browser_unavailable", "navigation_failed", "checkpoint_failed",
         "transport_error", "operation_not_active", "comparison_unavailable", "comparison_timeout", "send_not_ready",
-        "image_upload_timeout", "missing_baseline", "unknown" }.ToFrozenSet(StringComparer.Ordinal);
+        "image_upload_timeout", "missing_baseline", "saved_chat_unavailable", "unknown" }.ToFrozenSet(StringComparer.Ordinal);
     static readonly FrozenSet<string> s_states = new[] { "baseline", "absent", "prepared", "clicked", "complete", "waiting",
         "submitted", "not_ready", "error", "comparison", "comparison_dismissed", "comparison_absent", "unknown" }.ToFrozenSet(StringComparer.Ordinal);
     static readonly FrozenSet<string> s_adapterReasons = new[] { "wrong_origin", "wrong_chat", "ambiguous_image_message", "ambiguous_message",
@@ -83,7 +83,7 @@ internal static class ConnectionFailureLog
         s_reasons.Contains(entry.ReasonCode) ? entry.ReasonCode : "unknown",
         Enum.TryParse<ServicePhase>(entry.Phase, out var phase) && Enum.IsDefined(phase) ? phase.ToString() : "Unknown",
         Guid.TryParseExact(entry.RequestId, "N", out var request) ? request.ToString("N") : null,
-        entry.Kind is "connection" or "game" or "game_end" or "user" ? entry.Kind : "unknown",
+        entry.Kind is "connection" or "introduction" or "game" or "game_end" or "user" ? entry.Kind : "unknown",
         Math.Clamp(entry.ElapsedMilliseconds, 0, MaxReportedElapsedMs), entry.MayHaveSent, entry.MessageIdKnown,
         entry.AdapterState == null ? null : s_states.Contains(entry.AdapterState) ? entry.AdapterState : "unknown",
         entry.AdapterReason == null ? null : AdapterReasonCode(entry.AdapterReason),

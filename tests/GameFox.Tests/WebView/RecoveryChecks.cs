@@ -36,7 +36,7 @@ internal static class RecoveryChecks
         var fake = new FakeBrowser();
         var conversation = new UserConversation(fake, Path.Combine(folder, "user.json"));
         var services = new ServiceCoordinator(fake, Path.Combine(folder, "service.json"));
-        using var controller = new SetupController(fake, Store(folder), services: services, conversation: conversation);
+        using var controller = ControllerFixture.Create(fake, Store(folder), services: services, conversation: conversation);
         int recoveryNotifications = 0;
         controller.BrowserRecoveryStarted += () => recoveryNotifications++;
         await controller.StartAsync();
@@ -51,7 +51,7 @@ internal static class RecoveryChecks
 
         // Crash after the uncertain-send checkpoint but before receiving the message ID.
         fake.InterruptUser = true;
-        var send = conversation.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
+        var send = conversation.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => conversation.Pending?.MayHaveSent == true);
         var identity = conversation.Pending!.Id;
         fake.Fail();
@@ -86,7 +86,7 @@ internal static class RecoveryChecks
         await controller.RefreshAsync();
 
         fake.InterruptUser = true; fake.BeforeSend = true;
-        var unsent = conversation.SendAsync(Chat, "Preserve unsent", CancellationToken.None);
+        var unsent = conversation.SendAsync(Chat, "Preserve unsent", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => conversation.Pending != null);
         fake.Fail();
         try { await unsent; } catch (BrowserFailureException) { }
@@ -99,7 +99,7 @@ internal static class RecoveryChecks
 
         fake.InterruptUser = true;
         var image = new ImageSelection([1, 2, 3], "fixture.png", "image/png", "fixture");
-        var upload = conversation.SendAsync(Chat, "Preserve screenshot", CancellationToken.None, image);
+        var upload = conversation.SendAsync(Chat, "Preserve screenshot", CancellationToken.None, new(Game: "fixture-game"), image);
         await Until(() => conversation.Pending?.ImageName != null);
         fake.Fail();
         try { await upload; } catch (BrowserFailureException) { }
@@ -162,7 +162,7 @@ internal static class RecoveryChecks
         var local = Path.Combine(folder, "native");
         var user = new UserConversation(host, Path.Combine(local, "user.json"));
         var services = new ServiceCoordinator(host, Path.Combine(local, "service.json"));
-        using var controller = new SetupController(host, Store(local), services: services, conversation: user);
+        using var controller = ControllerFixture.Create(host, Store(local), services: services, conversation: user);
         await controller.StartAsync();
         check("native fixture checks selection in a hidden host without a send", controller.CanContinue && !host.Visible && sends == 0);
         async Task Crash() {
@@ -181,26 +181,32 @@ internal static class RecoveryChecks
 
         hold = true;
         await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.hold=true");
-        var receive = user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
+        var receive = user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => user.Pending?.MessageId != null && user.History.Last().Response.Length > 0);
         var request = user.Pending!;
         await Crash();
-        try { await receive; } catch (Exception) when (host.NeedsRecovery) { }
+        try { await receive; } catch (OrdinaryTurnException ex) when (ex.Failure == OrdinaryTurnFailure.ReplyInterrupted) { }
         hold = false;
         await controller.MonitorAsync();
-        check("native interrupted receipt remains local and incomplete while waiting for reconnect", controller.State == ConnectionState.Error &&
-            user.Pending?.Id == request.Id && !user.History.Single().Complete && sends == 1 && generations == 2);
+        var interrupted = user.History.Single();
+        check("browser crash retains the received text and marks the reply interrupted", controller.State == ConnectionState.Error &&
+            user.Pending == null && interrupted.Id == request.Id && interrupted.Complete && interrupted.Failure == OrdinaryTurnFailure.ReplyInterrupted &&
+            interrupted.Response == "Recovered\nanswer" && sends == 1 && generations == 2);
         await controller.ReconnectAsync();
-        check("native reconnect retires the old receipt and replaces browser without a send", controller.CanContinue &&
-            user.Pending == null && controller.LastRecoveryRecord != null && sends == 1 && generations == 3 && failures == 2 && host.Controls.Count == 1);
+        check("native reconnect replaces the browser without resending the interrupted message", controller.CanContinue &&
+            user.Pending == null && sends == 1 && generations == 3 && failures == 2 && host.Controls.Count == 1);
         bool oldRefused = false;
         await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const p of ['innerText','textContent'])Object.defineProperty(e,p,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
         try { await host.SendUserAsync(request, _ => { }, _ => { }, CancellationToken.None); }
-        catch (IOException ex) { oldRefused = ex.Message.Contains("inactive_operation"); }
+        catch (OrdinaryTurnException ex) { oldRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         check("the old native receipt cannot reopen its answer", oldRefused && sends == 1 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
-        await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None);
-        check("subsequent explicitly sent repeated text is a fresh operation without old text reads", user.History.Count == 1 && user.History.Single().Complete && sends == 2 &&
+        var turnsBeforeSend = user.History.Count;
+        await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
+        var repeated = user.History.Last();
+        check("subsequent explicitly sent repeated text is a fresh operation without old text reads",
+            user.History.Count == turnsBeforeSend + 1 && repeated.Id != request.Id &&
+            repeated.Complete && repeated.Failure == null && sends == 2 &&
             await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
 
         var rejectInitialization = true;

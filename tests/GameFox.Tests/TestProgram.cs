@@ -5,6 +5,16 @@ internal static class TestProgram
     [STAThread]
     static int Main(string[] args)
     {
+        if (Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable) is { } fixtureRoot &&
+            args.FirstOrDefault() is "--version" or "app-server")
+            return CodexFixtureServer.Run(args, fixtureRoot);
+        if (args is ["attachment-window"]) {
+            InitializeDesktop();
+            using var target = new Form { Text = "GameFox attachment fixture", ClientSize = new(800, 600) };
+            target.Shown += (_, _) => Console.WriteLine(target.Handle.ToInt64());
+            Application.Run(target);
+            return 0;
+        }
         if (args.Length >= 3 && args[0] == "probe") return ManualProbes.Run(args);
         if (args.Length != (args.FirstOrDefault() == "runtime-assets" ? 3 : 2)) {
             Console.Error.WriteLine("Usage: GameFox.Tests <group> <new group directory> [source root for runtime-assets]");
@@ -18,10 +28,15 @@ internal static class TestProgram
                 RuntimeAssets.Check(args[2], report);
             } else if (group == "connection-failures") {
                 ConnectionFailuresSelfTest.RunAsync(directory, report.Check).GetAwaiter().GetResult();
-            } else if (group == "recovery-actions") {
+            } else if (group is "recovery-actions" or "codex" or "hermes" or "openclaw") {
                 var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
                 SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
-                var task = RecoveryActionsSelfTest.RunAsync(directory, report.Check);
+                var task = group switch {
+                    "codex" => CodexChecks.RunAsync(directory, report.Check),
+                    "openclaw" => OpenClawChecks.RunAsync(directory, report.Check),
+                    "hermes" => HermesChecks.RunAsync(directory, report.Check),
+                    _ => RecoveryActionsSelfTest.RunAsync(directory, report.Check)
+                };
                 _ = task.ContinueWith(_ => dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background),
                     TaskScheduler.Default);
                 System.Windows.Threading.Dispatcher.Run();
@@ -51,6 +66,9 @@ internal static class TestProgram
         } else if (group.StartsWith("webview-", StringComparison.Ordinal)) {
             using var form = new WebViewHarness(directory, report);
             RunWindow(form, () => form.RunAsync(group));
+        } else if (group == "chatgpt-image-restart") {
+            using var form = new FixtureHost();
+            RunWindow(form, () => ChatGptReplyImageChecks.RestoreAsync(directory, report.Check));
         } else {
             using var form = new FixtureHost();
             RunWindow(form, () => ApplicationGroups.RunAsync(group, directory, report.Check));

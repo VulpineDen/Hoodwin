@@ -1,13 +1,36 @@
-internal sealed class ChatTurn(string id, string chat, string text)
+internal sealed record HistoryOrigin(string? Provider = null, string? User = null, string? Game = null)
+{
+    public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+}
+
+internal static class GameMessagePrefix
+{
+    public static string ForProcess(string? processName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(processName);
+        return $"[GameFox | game={processName}]";
+    }
+
+    public static string Combine(string? prefix, string text) =>
+        prefix == null ? text : text.Length == 0 ? prefix : prefix + " " + text;
+}
+
+internal sealed class ChatTurn(string id, string chat, string text, string? generatedPrefix = null)
 {
     public string Id { get; } = id;
     public string Chat { get; private set; } = chat;
     public string Text { get; private set; } = text;
+    public string? GeneratedPrefix { get; private set; } = generatedPrefix;
+    public string DisplayText(bool hidePrefix) => hidePrefix ? Text : GameMessagePrefix.Combine(GeneratedPrefix, Text);
     public string Response { get; set; } = "";
     public bool ResponseMarkdown { get; set; }
     public ResponseImage[] ResponseImages { get; set; } = [];
     public bool GenerationComplete { get; set; }
     public bool Complete { get; set; }
+    // Complete ends the local row. Failure distinguishes it from a received reply.
+    public OrdinaryTurnFailure? Failure { get; set; }
+    public string ProviderDisplayName => Origin?.Scope.ProviderId switch { CodexProvider.Id => "Codex", HermesProvider.Id => "Hermes", OpenClawProvider.Id => "OpenClaw", _ => "ChatGPT" };
+    public string? FailureText => Failure is { } failure ? OrdinaryTurnException.Describe(failure, ProviderDisplayName) : null;
     public bool Submitted { get; set; }
     public string? ImageName { get; set; }
     public bool TextResident { get; private set; } = true;
@@ -16,6 +39,9 @@ internal sealed class ChatTurn(string id, string chat, string text)
     bool _archiveMetadataLoaded;
     public bool DiscardOnComplete { get; set; }
     public bool ArchiveExcluded { get; set; }
+    public bool Saved { get; set; }
+    public bool SessionOnly { get; set; }
+    public HistoryOrigin? Origin { get; set; }
     public string? AgentName { get; set; }
     public string? SubmissionError { get; set; }
     public ResponseImage? SentImage { get; set; }
@@ -37,7 +63,11 @@ internal sealed class ChatTurn(string id, string chat, string text)
     {
         RestoreText(saved.Text, saved.Response);
         if (_archiveMetadataLoaded) return;
-        ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
+        GeneratedPrefix = saved.GeneratedPrefix;
+        Failure = saved.Failure;
+        Submitted = saved.Submitted;
+        GenerationComplete = saved.GenerationComplete;
+        Origin = saved.Origin; ResponseMarkdown = saved.ResponseMarkdown; AgentName = saved.AgentName;
         ImageName = saved.ImageName; SentImage = saved.SentImage; ResponseImages = saved.ResponseImages;
         _archiveMetadataLoaded = true;
     }

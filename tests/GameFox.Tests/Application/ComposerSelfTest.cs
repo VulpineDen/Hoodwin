@@ -83,7 +83,7 @@ internal static class ComposerSelfTest
         var browser = new Stage3SelfTest.FakeBrowser(); var processes = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "composer-settings.json")); store.Save(new() { ConversationId = chat, ExperimentalTextRender = true });
         var conversation = new UserConversation(browser, Path.Combine(directory, "composer-user.json"));
-        using var controller = new SetupController(browser, store,
+        using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "composer-services.json")),
             games: new GameSessions(processes, Path.Combine(directory, "composer-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -94,7 +94,7 @@ internal static class ComposerSelfTest
             const string sent = "Literal **text** 🦊\nLine 👩🏽‍💻";
             editor.InsertPlainText(sent); browser.Pause = true;
             var sending = window.SendComposerAsync();
-            check("composer: sending clears the draft while preserving exact Unicode payload", editor.Text == "" && browser.LastRequest?.Text == sent);
+            check("composer: sending clears the draft while preserving exact Unicode payload", editor.Text == "" && browser.LastRequest?.SubmittedText == "[GameFox | game=fixture-game] " + sent);
             editor.InsertPlainText("Next 👍🏽\r\n");
             browser.Release.TrySetResult(true); await sending;
             check("composer: response completion preserves the independent next draft", editor.Text == "Next 👍🏽\r\n" && conversation.Draft == editor.Text && browser.Sends == 1);
@@ -121,7 +121,7 @@ internal static class ComposerSelfTest
         using var lease = user.Buffer.Images.Acquire(image, () => { });
         await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         user.Draft = "First text";
-        var sending = user.SendAsync(chat, user.Draft, CancellationToken.None);
+        var sending = user.SendAsync(chat, user.Draft, CancellationToken.None, new(Game: "fixture-game"));
         try
         {
             check("composer: text admission clears immediately while media I/O holds trimming",
@@ -131,11 +131,11 @@ internal static class ComposerSelfTest
         finally { finishRead.TrySetResult(png.ToArray()); }
         await sending;
         check("composer: delayed trimming preserves the next draft and the accepted text",
-            user.Draft == "New text typed during trimming" && browser.LastRequest?.Text == "First text" && browser.Sends == 1);
+            user.Draft == "New text typed during trimming" && browser.LastRequest?.SubmittedText == "[GameFox | game=fixture-game] First text" && browser.Sends == 1);
 
         Directory.CreateDirectory(path + ".tmp");
         bool failed = false;
-        try { await user.SendAsync(chat, user.Draft, CancellationToken.None); }
+        try { await user.SendAsync(chat, user.Draft, CancellationToken.None, new(Game: "fixture-game")); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }
         check("composer: journal admission failure keeps the editable draft and does not send",
             failed && user.Draft == "New text typed during trimming" && user.Pending == null && browser.Sends == 1);

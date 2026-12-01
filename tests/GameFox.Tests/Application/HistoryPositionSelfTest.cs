@@ -15,7 +15,7 @@ internal static class HistoryPositionSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "position-settings.json")); store.Save(new() { ConversationId = chatId });
         using var user = new UserConversation(browser, Path.Combine(directory, "position-user.json"));
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 40; i++) user.Buffer.Add(new("position-" + i, chatId, "Question " + i) {
             ResponseMarkdown = true, Complete = true, Response = "## Response " + i + "\n\n" + MarkdownSelfTest.Sample + "\n\n| A | B | C | D | E |\n|---|---|---|---|---|\n" +

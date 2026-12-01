@@ -9,7 +9,6 @@ internal sealed class GameFoxApplication : ApplicationContext
     readonly System.Windows.Forms.Timer monitor = new() { Interval = MonitorIntervalMs };
     bool exiting;
     bool exitRequested;
-    bool starting = true;
     ConnectionState lastState;
 
     internal static string PrivateDirectory => Path.Combine(AppContext.BaseDirectory, "private");
@@ -18,12 +17,16 @@ internal sealed class GameFoxApplication : ApplicationContext
     {
         var privateDir = PrivateDirectory;
         var timing = new StartupTiming();
-        var browser = new SetupBrowser(Path.Combine(privateDir, "browser-profile"), startupTiming: timing);
+        var profile = new BrowserProfile(Path.Combine(privateDir, "browser-profile"));
+        var browser = new SetupBrowser(profile, startupTiming: timing);
+        var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
+        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), privateDir), new HermesProvider(new HermesAccess(privateDir)),
+            new OpenClawProvider(new OpenClawAccess(privateDir)));
         var processes = new WindowsGameProcesses();
-        controller = new(browser, new SettingsStore(Path.Combine(privateDir, "settings.json")),
-            services: new ServiceCoordinator(browser, Path.Combine(privateDir, "service-journal.json")),
+        controller = new(providers, new SettingsStore(Path.Combine(privateDir, "settings.json")),
+            services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
             games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
-            conversation: new UserConversation(browser, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
+            conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
         settings = new MainSettingsForm(controller);
         var menu = new ContextMenuStrip();
         menu.Items.Add("Settings", null, (_, _) => ShowSettings());
@@ -36,26 +39,20 @@ internal sealed class GameFoxApplication : ApplicationContext
         tray.BalloonTipClicked += (_, _) => ShowSettings();
         const int overlayWarningDurationMs = 6_000;
         overlay = new OverlayController(controller, processes, message => tray.ShowBalloonTip(overlayWarningDurationMs, "GameFox", message, ToolTipIcon.Warning));
-        settings.TrayRequested += () => { if (!starting) settings.Hide(); };
+        settings.TrayRequested += settings.Hide;
         settings.FormClosing += (_, e) => {
-            if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; if (!starting) settings.Hide(); }
+            if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; settings.Hide(); }
             else if (!exiting) ExitThread();
         };
         controller.Changed += StateChanged;
         monitor.Tick += async (_, _) => await controller.MonitorAsync();
-        // Create the UI context, then show startup progress before browser initialization.
+        // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
         settings.BeginInvoke(async () => {
-            ShowSettings();
-            await controller.StartAsync();
-            starting = false;
-            if (exiting) return;
-            if (controller.CanContinue && !controller.Busy) {
-                settings.Hide();
-                const int readyNotificationDurationMs = 5_000;
-                tray.ShowBalloonTip(readyNotificationDurationMs, "GameFox ready", "Saved sign-in and chat checked. Use the attachment hotkey in your game.", ToolTipIcon.Info);
-            } else ShowSettings();
             monitor.Start();
+            await controller.StartAsync();
+            if (exiting || controller.Games?.Current != null) return;
+            if (controller.ConnectionNeedsAttention || controller.State == ConnectionState.ChooseChat) ShowSettings();
         });
     }
 
@@ -66,10 +63,10 @@ internal sealed class GameFoxApplication : ApplicationContext
         overlayItem.Checked = controller.Settings.OverlayEnabled;
         overlayItem.Text = controller.Settings.OverlayEnabled ? "Overlay On" : "Overlay Off";
         overlayItem.Enabled = true;
-        tray.Text = "GameFox — " + controller.State;
+        tray.Text = controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
+            ? "GameFox — " + controller.State : "GameFox";
         const int connectionWarningDurationMs = 7_000;
-        if (!starting && controller.State != lastState &&
-            controller.State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError)
+        if (controller.State != lastState && controller.ConnectionNeedsAttention)
             tray.ShowBalloonTip(connectionWarningDurationMs, "GameFox — connection needs attention", controller.Message, ToolTipIcon.Warning);
         lastState = controller.State;
     }

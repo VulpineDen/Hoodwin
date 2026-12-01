@@ -101,7 +101,7 @@ internal static class SelectionSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "selection-settings.json")); store.Save(new() { ConversationId = chatId });
         var user = new UserConversation(browser, Path.Combine(directory, "selection-user.json"));
-        using var controller = new SetupController(browser, store, conversation: user);
+        using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 50; i++) user.Buffer.Add(new("selection-" + i, chatId, "Question " + i + "\nA second question line") {
             Response = string.Join("\n", Enumerable.Repeat("Response " + i + " with selectable text", 8)), Complete = true });

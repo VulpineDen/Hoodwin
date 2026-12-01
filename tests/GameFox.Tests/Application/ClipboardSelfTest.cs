@@ -43,7 +43,7 @@ internal static class ClipboardSelfTest
         var store = new SettingsStore(Path.Combine(directory, "clipboard-settings.json")); store.Save(new() { ConversationId = chatId });
         var conversation = new UserConversation(browser, Path.Combine(directory, "clipboard-user.json"));
         var games = new GameSessions(processes, Path.Combine(directory, "clipboard-game.json"));
-        using var controller = new SetupController(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "clipboard-service.json")), games: games, conversation: conversation);
+        using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "clipboard-service.json")), games: games, conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         IDataObject? data = new ImageData(Pixels(Color.FromArgb(96, 240, 80, 20)));
         int reads = 0;
@@ -115,7 +115,7 @@ internal static class ClipboardSelfTest
             Check("next image and text can be prepared while upload is still pending", nextDraft != null && !composer.IsReadOnly && !Field<C.Button>("send")!.IsEnabled);
             browser.UploadReady.TrySetResult(true);
             for (int i = 0; i < 100 && browser.Sends != 2; i++) await Task.Delay(10);
-            Check("upload uses its frozen image/comment without touching the next draft", browser.LastRequest?.Text == "Image with comment" && ReferenceEquals(browser.LastRequest.ImageBytes, payload) && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Next comment");
+            Check("upload uses its frozen image/comment without touching the next draft", browser.LastRequest?.SubmittedText == "[GameFox | game=clipboard-fixture] Image with comment" && ReferenceEquals(browser.LastRequest.ImageBytes, payload) && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Next comment");
             await window.SendComposerAsync();
             Check("Send during streaming never queues another submission", browser.Sends == 2);
             browser.Release.TrySetResult(true); await active; browser.Pause = false; browser.UploadReady = null;

@@ -8,7 +8,8 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
     private static readonly Size s_signInWindowSize = new(1100, 800);
     private static readonly Size s_minimumSignInWindowSize = new(800, 600);
     private WebView2 _web;
-    private readonly string _profilePath;
+    private readonly BrowserProfile _profile;
+    private bool _ownsProfile;
     private readonly Action<CoreWebView2>? _configure;
     private CoreWebView2Environment? _environment;
     private CoreWebView2? _subscribedCore;
@@ -27,15 +28,19 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
 
     public bool NeedsRecovery { get; private set; }
     public event Action? Failed;
+    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
     internal WebView2 BrowserControl => _web;
 
     public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
+        : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
+
+    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
     {
         _timing = startupTiming ?? new();
         _configure = configure;
         _web = browserControl ?? new WebView2();
         _web.Dock = DockStyle.Fill;
-        _profilePath = profile;
+        _profile = profile;
         Text = "GameFox — manual ChatGPT sign-in";
         Size = s_signInWindowSize;
         MinimumSize = s_minimumSignInWindowSize;
@@ -70,7 +75,12 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         _timing.Mark("browser_initialize_start");
         // Create a normally sized native host without showing a working browser window.
         _ = Handle; _ = _web.Handle;
-        var env = await CoreWebView2Environment.CreateAsync(null, _profilePath).WaitAsync(token);
+        if (!_ownsProfile)
+        {
+            await _profile.AcquireAsync(token);
+            _ownsProfile = true;
+        }
+        var env = await CoreWebView2Environment.CreateAsync(null, _profile.Path).WaitAsync(token);
         token.ThrowIfCancellationRequested();
         if (_shuttingDown || version != _generation) throw new OperationCanceledException(token);
         _timing.Mark("environment_created");
@@ -138,7 +148,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         if (_shuttingDown || version != _generation || NeedsRecovery) return;
         _browserErrorCode = errorCode;
         NeedsRecovery = true;
-        _navigationError = "The ChatGPT browser stopped responding. Reconnect before attaching again.";
+        _navigationError = "The ChatGPT browser stopped responding. Use Connect before attaching again.";
         _browserLifetime.Cancel();
         Failed?.Invoke();
     }
@@ -196,7 +206,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         var owned = new List<System.Diagnostics.Process>();
         try
         {
-            if (_web.CoreWebView2 is { } core)
+            if (_ownsProfile && _profile.LastOwner && _web.CoreWebView2 is { } core)
             {
                 foreach (var info in core.Environment.GetProcessInfos())
                 {
@@ -210,7 +220,9 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
             ReplaceBrowserControl();
             NeedsRecovery = false;
             var exits = Task.WhenAll(owned.Select(process => process.WaitForExitAsync(token)));
-            await exits.WaitAsync(TimeSpan.FromSeconds(processExitTimeoutSeconds), token);
+            var closing = exits.WaitAsync(TimeSpan.FromSeconds(processExitTimeoutSeconds), token);
+            DropProfile(closing);
+            await closing;
         }
         finally
         {
@@ -219,6 +231,13 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
                 process.Dispose();
             }
         }
+    }
+
+    private void DropProfile(Task closing)
+    {
+        if (!_ownsProfile) return;
+        _ownsProfile = false;
+        _profile.Release(closing);
     }
 
     private void CheckBrowser()
@@ -272,12 +291,15 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         }
     }
 
-    public async Task<PageSnapshot> ReadAsync(CancellationToken token)
+    public Task<PageSnapshot> ReadAsync(CancellationToken token) => ReadPageAsync(false, token);
+    public Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadPageAsync(true, token);
+
+    async Task<PageSnapshot> ReadPageAsync(bool metadataOnly, CancellationToken token)
     {
         CheckBrowser();
         if (_signInNavigationBlocked) return new("signIn", [], "");
         if (_navigationError != null) throw new IOException(_navigationError);
-        var json = await ExecuteAsync(BrowserScripts.Setup, token);
+        var json = await ExecuteAsync(BrowserScripts.Setup + (metadataOnly ? "(true)" : "(false)"), token);
         var snapshot = JsonSerializer.Deserialize<PageSnapshot>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
             ?? throw new IOException("The ChatGPT page could not be inspected.");
         _timing.Mark("session_snapshot", snapshot.State);
@@ -303,7 +325,7 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
     {
-        if (deadline == null && request.Kind is ("connection" or "game"))
+        if (deadline == null && request.Kind is ("connection" or "game" or "introduction"))
         {
             return HandshakeDeadline.RunAsync(active => new BrowserExchange(this, request, checkpoint,
                 active.Token, active, serviceProgress: progress).RunAsync(), token);
@@ -316,13 +338,17 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
         Action<ResponseContent> progress, CancellationToken token) =>
         new BrowserExchange(this, request, checkpoint, token, userProgress: progress).RunAsync();
 
+    public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress,
+        CancellationToken token, Func<CancellationToken, Task> finishImages) =>
+        new BrowserExchange(this, request, checkpoint, token, userProgress: progress, finishImages: finishImages).RunAsync();
+
     public async Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
     {
         const int DiscardPollIntervalMs = 200;
         if (request.BaselineIds == null) return; // Preparation cannot start before the baseline checkpoint.
         while (true) {
             token.ThrowIfCancellationRequested();
-            var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.Text,
+            var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.SubmittedText,
                 conversationId = request.ConversationId, imageName = request.ImageName, baselineIds = request.BaselineIds });
             var json = await ExecuteAsync(BrowserScripts.Service + "(" + payload + ")", token);
             var result = JsonSerializer.Deserialize<JsonElement>(json);
@@ -339,5 +365,6 @@ internal sealed partial class SetupBrowser : Form, ISetupBrowser, IServiceBrowse
             _browserLifetime.Cancel(); DetachFailureHandlers(); _browserLifetime.Dispose();
         }
         base.Dispose(disposing);
+        if (disposing) DropProfile(Task.CompletedTask);
     }
 }

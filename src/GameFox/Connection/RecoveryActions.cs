@@ -5,40 +5,74 @@ internal sealed partial class SetupController
 {
     bool _recoveryStopPending;
     bool HasUnresolvedWork => services?.Pending != null || services?.HasEndings == true ||
-        conversation?.Pending != null || conversation?.Waiting != null || _unsavedEnd != null || _recoveryStopPending;
+        conversation?.Pending != null || conversation?.Waiting != null || _recoveryStopPending;
     public bool CanStopWaiting => !Busy && !_drainingQueued && HasUnresolvedWork;
-    public bool CanOpenRecoveryBrowser => !Busy && _initialized && Recovery?.NeedsRecovery != true && HasUnresolvedWork;
+    bool InspectGameplay => conversation?.Pending != null && _gameTouched;
+    public bool CanOpenRecoveryBrowser => !Busy && (InspectGameplay ? !GameplayNeedsRecovery : _initialized && !Connection.NeedsRecovery) && HasUnresolvedWork;
     public string? LastRecoveryRecord { get; private set; }
 
     public void OpenRecoveryBrowser()
     {
         if (!CanOpenRecoveryBrowser) return;
-        try { browser.ShowSignIn(); }
-        catch (Exception ex) { Set(ConnectionState.ServiceError, "The ChatGPT page could not be opened. " + ex.Message); }
+        try { (InspectGameplay ? Gameplay : Connection).ShowSignIn(); }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.ServiceError, "The ChatGPT page could not be opened. " + ex.Message); }
     }
 
-    public async Task ReconnectAsync()
+    public Task ReconnectAsync() => RestartConnectionAsync();
+
+    public Task DisconnectAsync()
+    {
+        if (_disconnectRequested && _resetFinished != null) return _resetFinished.Task;
+        if (!CanDisconnect) return Task.CompletedTask;
+        if (_resetFinished == null) return RestartConnectionAsync(disconnect: true);
+        // The current reset already owns cleanup. Let it finish without opening a browser.
+        _disconnectRequested = true;
+        var finished = _resetFinished.Task;
+        Set(ConnectionState.Checking, "Disconnecting…");
+        return finished;
+    }
+
+    async Task RestartConnectionAsync(ChatSelection? replacement = null, bool keepAttachment = false, bool disconnect = false)
     {
         if (!CanReconnect || _lifetime.IsCancellationRequested) return;
-        _reconnecting = true;
+        var finished = _resetFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _disconnectRequested = disconnect;
+        _connectionActive = !disconnect;
+        HandshakeStatus = disconnect ? "Not checked" : "Checking…";
+        _connectionReady.TrySetResult(false);
+        services?.Invalidate();
         Cancel();
-        Set(ConnectionState.Checking, "Restarting the connection. No previous message will be sent or read…");
+        Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
         try
         {
+            if (replacement != null) ReleaseGameAttachment();
+            await CloseChatPickerAsync();
             var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;
             while (!_preparingExit && (HasActiveWork || _drainingQueued))
             {
                 if (Environment.TickCount64 >= drainUntil)
-                    throw new IOException("The previous operation is still stopping. Reconnect again when it has stopped.");
+                    throw new IOException("The previous operation is still stopping. Use Connect when it has stopped.");
                 await Task.Delay(OperationDrainPollIntervalMs, _lifetime.Token);
             }
             if (_preparingExit) return;
             if (HasUnresolvedWork)
             {
-                await StopWaitingAsync("reconnect");
-                if (HasUnresolvedWork || _preparingExit) return;
+                await StopWaitingAsync(replacement != null ? "destination_change" : _disconnectRequested ? "disconnect" : "reconnect");
+                if (HasUnresolvedWork || _preparingExit)
+                {
+                    HandshakeStatus = "Failed · " + Message;
+                    _connectionActive = false;
+                    return;
+                }
             }
-            await ResetGameSessionAsync();
+            bool detach = _disconnectRequested || !keepAttachment;
+            if (detach) await ResetGameSessionAsync(attachmentReleased: replacement != null);
+            else
+            {
+                _attachmentId = null;
+                _gamePageReady = false;
+                _gameError = null;
+            }
             if (_preparingExit) return;
             using (var reset = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
             {
@@ -46,11 +80,11 @@ internal sealed partial class SetupController
                 reset.CancelAfter(TimeSpan.FromSeconds(ReconnectBrowserResetTimeoutSeconds)); _operation = reset;
                 try
                 {
-                    BrowserRecoveryStarted?.Invoke();
-                    if (_initialized || _browserTouched || Recovery?.NeedsRecovery == true)
+                    if (detach) BrowserRecoveryStarted?.Invoke();
+                    await ReleaseGameplayAsync();
+                    if (_initialized || _browserTouched || Connection.NeedsRecovery)
                     {
-                        if (browser is IIdleBrowser idle) await idle.ReleaseAsync(reset.Token);
-                        else if (Recovery != null) await Recovery.RecreateAsync(reset.Token);
+                        await Connection.ReleaseAsync(reset.Token);
                     }
                     _initialized = false;
                     _browserTouched = false;
@@ -58,12 +92,41 @@ internal sealed partial class SetupController
                 }
                 finally { FinishOperation(); }
             }
-            await CheckAsync(Settings.SelectedChat);
-            if (manageLifecycle) await ReleaseIdleAsync();
+            if (replacement != null)
+            {
+                SaveSelection(replacement);
+                ActivateScope(Settings.Scope);
+            }
+            if (_disconnectRequested)
+            {
+                if (!detach) await ResetGameSessionAsync();
+                _connectionActive = false;
+                _gameError = null;
+                HandshakeStatus = "Not checked";
+                Set(ConnectionState.Disconnected, "Disconnected.");
+                return;
+            }
+            if (games?.Current != null)
+            {
+                _attachmentId = Guid.NewGuid().ToString("N");
+                _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
+            }
         }
-        catch (Exception) when (_lifetime.IsCancellationRequested || _preparingExit) { }
-        catch (Exception ex) { Set(ConnectionState.Error, "Reconnect stopped. " + ex.Message); }
-        finally { _reconnecting = false; Changed?.Invoke(); }
+        catch (Exception) when (_lifetime.IsCancellationRequested || _preparingExit) { return; }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, (_disconnectRequested ? "Disconnect" : "Connect") + " stopped. " + ex.Message); return; }
+        finally
+        {
+            _resetFinished = null;
+            _disconnectRequested = false;
+            finished.TrySetResult();
+            if (!_connectionActive || _preparingExit) Changed?.Invoke();
+        }
+        if (_preparingExit) return;
+        if (!manageLifecycle) { _connectionActive = false; await CheckAsync(Settings.SelectedChat); return; }
+        var attachment = _attachmentId;
+        var connection = StartConnectionAsync(replacement);
+        if (attachment != null) await PrepareGameplayAsync(attachment);
+        await connection;
     }
 
     public async Task StopWaitingAsync(string reason = "explicit_stop")
@@ -79,19 +142,28 @@ internal sealed partial class SetupController
             // Once its evidence is safe, revoke the waiting Send intent even if a
             // later journal commit fails. A subsequent Retry cannot dispatch it.
             conversation?.RetireWaiting("Not sent. Waiting was stopped; the message was not submitted.");
+            // An uncertain introduction might already have created a remote chat.
+            // A fresh picker decision is required if the permanent ID was never anchored.
+            if (Settings.NewChatPending && services?.Pending is { Kind: "introduction", MayHaveSent: true, ConversationId: null })
+                ApplySettings(Settings with { NewChatPending = false, ConversationTitle = null, ConversationTitlePending = false });
 
             // Both owners retain their own blocker if their atomic replacement
             // fails. The preserved combined record also covers a partial commit.
             services?.StopWaiting();
-            conversation?.StopWaiting();
+            conversation?.StopWaiting(changingDestination: reason == "destination_change");
             _recoveryStopPending = false;
-            _handshakeContext = null;
-            _cleanupRequested = false; _unsavedEnd = null;
+            _attachmentId = null;
+            _gamePageReady = false;
+            _cleanupRequested = false;
             conversation?.RefreshPresentation();
-            browser.HideSignIn();
-            // In particular, do not enter Ready while still attached: MonitorAsync
-            // would start a replacement handshake without another explicit action.
-            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Attach again when ready. Recovery record: " + savedRecord);
+            if (_gameTouched) Gameplay.HideSignIn();
+            Connection.HideSignIn();
+            if (!_reconnecting)
+            {
+                _connectionActive = false;
+                HandshakeStatus = "Not checked";
+            }
+            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Use Connect when ready. Recovery record: " + savedRecord);
         }
         catch (Exception ex)
         {
@@ -99,11 +171,18 @@ internal sealed partial class SetupController
                 (savedRecord == null ? "" : "Recovery record: " + savedRecord + ". ") + ex.Message);
         }
         finally { _resettingHistory = false; Changed?.Invoke(); }
-        if (State == ConnectionState.Connected && games?.Current == null)
+        if (State == ConnectionState.Connected && !_reconnecting && games?.Current != null)
+            await ReleaseConnectionIfIdleAsync();
+        if (!_reconnecting && State == ConnectionState.Connected && games?.Current == null)
         {
             var message = Message;
-            await ReleaseIdleAsync();
-            if (State == ConnectionState.Idle) Set(ConnectionState.Idle, message);
+            if (_gameTouched)
+            {
+                _cleanupRequested = true;
+                await ContinueLifecycleAsync();
+            }
+            await ReleaseConnectionIfIdleAsync();
+            if (State == ConnectionState.Connected) Set(ConnectionState.Idle, message);
         }
     }
 
@@ -163,6 +242,7 @@ internal sealed partial class SetupController
                 turn.Id,
                 turn.Chat,
                 Text = text.Question,
+                turn.GeneratedPrefix,
                 Response = text.Answer,
                 TextReadError = textReadError,
                 turn.ResponseMarkdown,
@@ -184,7 +264,6 @@ internal sealed partial class SetupController
             UserRequest = excludeUser ? null : user,
             UserIdentity = user == null ? null : new { user.Id, user.ConversationId, user.MayHaveSent, user.MessageId, ExcludeFromHistory = excludeUser },
             QueuedRequest = queued == null ? null : new { queued.Turn.Id, queued.Context, Sent = false },
-            UnsavedEnding = _unsavedEnd,
             Turns = snapshots
         };
         var path = Path.Combine(folder, "receipt.json");

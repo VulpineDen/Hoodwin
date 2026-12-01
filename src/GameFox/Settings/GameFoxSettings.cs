@@ -7,22 +7,37 @@ internal sealed record ChatPosition(double X, double Y)
     [JsonIgnore] public bool Valid => double.IsFinite(X) && double.IsFinite(Y) && X is >= 0 and <= 1 && Y is >= 0 and <= 1;
 }
 
-internal sealed record ChatSelection(string? Id, string? Title);
+internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
+    CodexModelChoice? ModelChoice = null, string? ReasoningEffort = null, string? BackingSessionId = null);
 
 internal sealed record GameFoxSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
+    public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+    public string? LastOpenClawUrl { get; init; }
+    public string? LastHermesUrl { get; init; }
     public string? ConversationId { get; init; }
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
+    public string? OpenClawSessionId { get; init; }
+    public string? HermesCreationEffort { get; init; }
+    public string? CodexExecutable { get; init; }
+    public Dictionary<string, CodexModelChoice> CodexChatModels { get; init; } = [];
+    public Dictionary<string, CodexModelChoice> CodexModelDefaults { get; init; } = [];
+    public string? WorkingDirectory { get; init; }
+    public string? ProvisionalCodexThread { get; init; }
+    public bool ConversationTitlePending { get; init; }
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
     public bool ChatAutoScrollEnabled { get; init; } = true;
+    public bool HideGamePrefix { get; init; } = true;
     public bool ExperimentalTextRender { get; init; }
     public ChatPosition? ChatPosition { get; init; }
-    public bool SaveHistoryEnabled { get; init; }
+    public bool SaveHistoryEnabled { get; init; } = true;
+    public int HistoryDepth { get; init; } = HistoryLimits.DefaultDepth;
+    public int HistoryPreload { get; init; } = HistoryLimits.DefaultPreload;
     public int HistoryTextMemoryMiB { get; init; } = HistoryLimits.DefaultTextMiB;
     public int HistoryImageMemoryMiB { get; init; } = HistoryLimits.DefaultImageMiB;
     public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F8);
@@ -35,25 +50,40 @@ internal sealed record GameFoxSettings
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
-    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle) : null;
+    [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, ReasoningEffort: HermesCreationEffort, BackingSessionId: OpenClawSessionId) : null;
 
-    public static string? ParseConversation(string value)
+    public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
+
+    internal ProviderScope PickerStartScope(ProviderScope fallback)
     {
-        value = value.Trim();
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-        {
-            if (uri.Scheme != "https" || uri.Host != "chatgpt.com" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0) return null;
-            var parts = uri.AbsolutePath.TrimEnd('/').Split('/');
-            if (parts.Length != 3 || parts[1] != "c") return null;
-            value = parts[2];
-        }
-        return Guid.TryParseExact(value, "D", out var id) ? id.ToString("D") : null;
+        if (fallback.ProviderId is not (OpenClawProvider.Id or HermesProvider.Id)) return fallback;
+        var address = fallback.ProviderId == OpenClawProvider.Id
+            ? OpenClawAccess.Endpoint(LastOpenClawUrl ?? "") : HermesAccess.Endpoint(LastHermesUrl ?? "");
+        var confirmed = Scope.ProviderId == fallback.ProviderId ? Scope : fallback;
+        return address == null || confirmed.AccountOrEndpoint == address.AbsoluteUri
+            ? confirmed : new(fallback.ProviderId, address.AbsoluteUri);
+    }
+
+    internal GameFoxSettings RememberGatewayUrl(ProviderScope scope) => scope.ProviderId switch
+    {
+        OpenClawProvider.Id when LastOpenClawUrl != scope.AccountOrEndpoint => this with { LastOpenClawUrl = scope.AccountOrEndpoint },
+        HermesProvider.Id when LastHermesUrl != scope.AccountOrEndpoint => this with { LastHermesUrl = scope.AccountOrEndpoint },
+        _ => this
+    };
+
+    internal GameFoxSettings WithCodexChoice(string account, string? chat, CodexModelChoice choice)
+    {
+        var next = this with { CodexModelDefaults = new(CodexModelDefaults) { [account] = choice } };
+        return chat == null ? next : next with { CodexChatModels = new(CodexChatModels) { [account + "/" + chat] = choice } };
     }
 
     public void Validate()
     {
         if (HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
             throw new InvalidDataException($"Handshake timeout must be between {HandshakeLimits.MinSeconds} and {HandshakeLimits.MaxSeconds} seconds.");
+        if (HistoryDepth is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns ||
+            HistoryPreload is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns)
+            throw new InvalidDataException($"History depth and initial load must be between {HistoryLimits.MinHistoryTurns} and {HistoryLimits.MaxHistoryTurns} turns.");
         if (HistoryTextMemoryMiB is < HistoryLimits.MinTextMiB or > HistoryLimits.MaxTextMiB ||
             HistoryImageMemoryMiB is < HistoryLimits.MinImageMiB or > HistoryLimits.MaxImageMiB)
             throw new InvalidDataException($"History memory limits must be {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB for text and {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB for images.");
@@ -64,8 +94,14 @@ internal sealed record GameFoxSettings
         HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
         if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
-        if (Version != CurrentVersion || (ConversationId != null && ParseConversation(ConversationId) != ConversationId) || (ConversationId != null && NewChatPending))
+        if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
             throw new InvalidDataException("Invalid GameFox settings. Select a conversation again.");
+        if ((Scope.ProviderId == OpenClawProvider.Id && ConversationId != null) != !string.IsNullOrWhiteSpace(OpenClawSessionId))
+            throw new InvalidDataException("The OpenClaw destination is incomplete. Choose the conversation again.");
+        if (HermesCreationEffort != null && (Scope.ProviderId != HermesProvider.Id || !NewChatPending || !HermesProvider.Efforts.Contains(HermesCreationEffort)))
+            throw new InvalidDataException("Invalid reasoning level for the new Hermes chat.");
+        if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
+            throw new InvalidDataException("Invalid provisional Codex chat. Choose a conversation again.");
     }
 }
 
@@ -78,6 +114,8 @@ internal sealed class SettingsStore(string path)
         var json = File.ReadAllText(path);
         var value = JsonSerializer.Deserialize<GameFoxSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
         using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.SaveHistoryEnabled), out _))
+            value = value with { SaveHistoryEnabled = false };
         if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.ScreenshotHotkey), out _))
         {
             var available = MigrationHotkeysFrom(Keys.F10)
@@ -94,6 +132,10 @@ internal sealed class SettingsStore(string path)
         if (value.HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
             value = value with { HandshakeTimeoutSeconds = HandshakeLimits.DefaultSeconds };
         value.Validate();
+        // Older settings kept the URL only as part of the confirmed destination.
+        if (value.Scope.ProviderId == OpenClawProvider.Id && value.LastOpenClawUrl == null ||
+            value.Scope.ProviderId == HermesProvider.Id && value.LastHermesUrl == null)
+            value = value.RememberGatewayUrl(value.Scope);
         return value;
     }
 
@@ -107,7 +149,7 @@ internal sealed class SettingsStore(string path)
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, path, true);
+        WindowsFileReplacement.Commit(path);
         return settings;
     }
 }

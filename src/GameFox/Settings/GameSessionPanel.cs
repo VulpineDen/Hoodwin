@@ -14,6 +14,7 @@ internal sealed class GameSessionPanel : UserControl
     readonly CheckBox escape = new() { Text = "Send ESC to the game when opening chat", AutoSize = true };
     readonly CheckBox hdrCorrection = new() { Text = "HDR correction (saved immediately)", AutoSize = true };
     readonly CheckBox autoScroll = new() { Text = "Auto-scroll (saved immediately)", AutoSize = true };
+    readonly CheckBox hideGamePrefix = new() { Text = "Hide game prefix in chat", AutoSize = true };
     readonly NumericUpDown responseSeconds = new() { Minimum = ResponseNotification.MinSeconds, Maximum = ResponseNotification.MaxSeconds, Value = ResponseNotification.DefaultSeconds, Width = OptionInputWidth };
     readonly Label status = new() { AutoSize = true, MaximumSize = StatusMaximumSize };
     readonly Label feedback = new() { AutoSize = true, MaximumSize = StatusMaximumSize };
@@ -36,6 +37,14 @@ internal sealed class GameSessionPanel : UserControl
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
                 autoScroll.Checked = controller.Settings.ChatAutoScrollEnabled;
                 feedback.Text = "Could not save auto-scroll preference. " + ex.Message;
+            }
+        };
+        panel.Controls.Add(hideGamePrefix);
+        hideGamePrefix.CheckedChanged += (_, _) => {
+            try { controller.SetHideGamePrefix(hideGamePrefix.Checked); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                hideGamePrefix.Checked = controller.Settings.HideGamePrefix;
+                feedback.Text = "Could not save game prefix preference. " + ex.Message;
             }
         };
         panel.Controls.Add(new Label { Text = "Attachment hotkey", AutoSize = true }); panel.Controls.Add(attach);
@@ -70,6 +79,7 @@ internal sealed class GameSessionPanel : UserControl
     {
         if (IsDisposed) return;
         autoScroll.Checked = controller.Settings.ChatAutoScrollEnabled;
+        hideGamePrefix.Checked = controller.Settings.HideGamePrefix;
         hdrCorrection.Checked = controller.Settings.HdrCorrectionEnabled;
         if (!loaded && controller.State != ConnectionState.Starting) {
             attach.Text = controller.Settings.AttachHotkey.ToString(); chat.Text = controller.Settings.ChatHotkey.ToString();

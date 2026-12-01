@@ -15,7 +15,7 @@ internal static class Stage3SelfTest
         var store = new SettingsStore(Path.Combine(directory, "overlay-settings.json"));
         store.Save(new() { ConversationId = Chat });
         var services = new ServiceCoordinator(browser, Path.Combine(directory, "overlay-services.json"));
-        using var controller = new SetupController(browser, store, services: services,
+        using var controller = ControllerFixture.Create(browser, store, services: services,
             games: new GameSessions(source, Path.Combine(directory, "overlay-games.json")), conversation: conversation);
         await controller.StartAsync();
         Check("initial readiness check has no handshake, game or ordinary history", browser.Services == 0 && controller.State == ConnectionState.Connected && !controller.GameReady && conversation.History.Count == 0);
@@ -77,7 +77,7 @@ internal static class Stage3SelfTest
         using (var restored = new UserConversation(browser, userPath)) {
             restored.Load();
             bool oldReadRejected = false;
-            try { await restored.SendAsync(Chat, null, CancellationToken.None); }
+            try { await restored.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); }
             catch (IOException) { oldReadRejected = true; }
             Check("restored uncertain request cannot start an old response reader", oldReadRejected && browser.UserCalls == calls && browser.Sends == count && restored.Pending?.Id == interruptedId && !restored.History.Single().Complete);
         }
@@ -85,7 +85,7 @@ internal static class Stage3SelfTest
         Check("controller reconnect retires the pending response locally and requires fresh attachment", controller.State == ConnectionState.Connected && controller.Games?.Current == null && !controller.CanSend && conversation.Pending == null && browser.UserCalls == calls && browser.Sends == count && browser.Services == 3 && controller.LastRecoveryRecord != null);
         await controller.AttachAsync(source.Process);
         await controller.SendTextAsync("Repeat me");
-        Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Single().Id != interruptedId && conversation.History.Single().Complete);
+        Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Last().Id != interruptedId && conversation.History.Last().Complete && conversation.History.All(t => t.Id != interruptedId));
         Check("completed replies are not persisted to the recovery journal", File.ReadAllText(userPath) == "null");
         source.Alive = false; await controller.MonitorAsync();
         Check("target exit blocks fresh ordinary sends", !controller.CanSend && controller.Games?.Current == null);
@@ -93,7 +93,7 @@ internal static class Stage3SelfTest
         var startupBrowser = new FakeBrowser { Pause = true, PageReady = new() };
         var startupJournal = Path.Combine(directory, "startup-recovery.json");
         File.WriteAllText(startupJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message", [])));
-        using var startup = new SetupController(startupBrowser, store,
+        using var startup = ControllerFixture.Create(startupBrowser, store,
             services: new ServiceCoordinator(startupBrowser, Path.Combine(directory, "startup-service.json")),
             conversation: new UserConversation(startupBrowser, startupJournal));
         var starting = startup.StartAsync();
@@ -134,7 +134,7 @@ internal static class Stage3SelfTest
     {
         public ChatChoice[] Chats = [];
         public int Services, Sends, UserCalls, Navigations;
-        public string? AgentName;
+        public string? AgentName = "ChatGPT";
         public string? LastServiceText;
         public bool Pause, Interrupt;
         public bool FailPreparation, Uncertain;

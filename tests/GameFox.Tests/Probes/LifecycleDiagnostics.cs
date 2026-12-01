@@ -47,7 +47,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             var processes = new Stage3SelfTest.FakeProcesses();
             var games = new GameSessions(processes, Path.Combine(work, "games.json"));
             var user = new UserConversation(browser, Path.Combine(work, "user-journal.json"));
-            using var controller = new SetupController(browser, store, services: services, games: games, conversation: user, startupTiming: timing);
+            using var controller = ControllerFixture.Create(browser, store, services: services, games: games, conversation: user, startupTiming: timing);
             using var settings = new SetupForm(controller);
             using var overlay = new OverlayController(controller, processes, _ => { });
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));

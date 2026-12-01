@@ -5,11 +5,36 @@ internal static class ManualProbes
 {
     internal static string ArtifactsRoot { get; private set; } = null!;
 
+    // Explicit saved-data replays retain their own read budget independently of
+    // the product feed's depth and per-window preload.
+    internal static async Task<List<ChatTurn>> ReadSavedTurnsAsync(string profile, GameFoxSettings settings,
+        bool loadText, int? maximumTurns = null, long? maximumBytes = null)
+    {
+        var entries = await DurableHistory.ForProfile(profile).RestoreAsync(
+            Math.Min(maximumTurns ?? settings.HistoryDepth, settings.HistoryDepth), settings.HistoryPreload);
+        long remaining = maximumBytes ?? settings.HistoryTextMemoryMiB * 1024L * 1024 / 4;
+        var result = new List<ChatTurn>();
+        foreach (var turn in entries.AsEnumerable().Reverse()) {
+            var source = turn.ArchiveSource!;
+            if (source.Entry.TextBytes > remaining) break;
+            remaining -= source.Entry.TextBytes;
+            result.Add(loadText ? await Task.Run(source.Read) : turn);
+        }
+        result.Reverse();
+        return result;
+    }
+
     internal static int Run(string[] args)
     {
         var mode = args[1];
         ArtifactsRoot = Path.GetFullPath(args[2]);
         TestProgram.InitializeDesktop();
+        if (mode == "--deleted-chat-validation")
+        {
+            using var validation = new TestProgram.FixtureHost();
+            TestProgram.RunWindow(validation, () => SetupDiagnostics.ValidateDeletedChatAsync(ArtifactsRoot));
+            return 0;
+        }
         using Form? form = mode switch {
             "--lifecycle-measure" or "--handshake-measure" => new LifecycleDiagnostics(false),
             "--lifecycle-local" or "--handshake-local" or "--lifecycle-release-local" => new LifecycleDiagnostics(true),
@@ -25,6 +50,20 @@ internal static class ManualProbes
         }
 
         Func<string, Action<string, bool>, Task> run = mode switch {
+            "--chatgpt-reply-images" when args.Length == 4 => (directory, check) =>
+                ChatGptReplyImageLiveCheck.RunAsync(directory, args[3], check),
+            "--provider-reply-images" when args.Length is 4 or 5 => (directory, check) =>
+                ProviderReplyImageLiveCheck.RunAsync(directory, args[3], args.ElementAtOrDefault(4) ?? "both", check),
+            "--codex-received-image" => CodexImageLiveCheck.RunAsync,
+            "--openclaw-folder-policy" when args.Length == 3 => OpenClawReceivedImageLiveCheck.CheckFolderPolicyAsync,
+            "--openclaw-received-image" when args.Length is 4 or 5 => (directory, check) =>
+                OpenClawReceivedImageLiveCheck.RunAsync(directory, args[3], check, args.ElementAtOrDefault(4)),
+            "--hermes-new-chat" => HermesNewChatLiveCheck.RunAsync,
+            "--hermes-short-scroll" => HermesShortScrollLiveCheck.RunAsync,
+            "--hermes-picker-metadata" when args.Length == 5 => (directory, check) =>
+                HermesPickerLiveCheck.RunAsync(directory, args[3], args[4], check),
+            "--hermes-received-image" when args.Length is 5 or 6 => (directory, check) =>
+                HermesReceivedImageLiveCheck.RunAsync(directory, args[3], args[4], check, args.ElementAtOrDefault(5)),
             "--reopen-selftest" or "--reopen-saved-selftest" => ReopenLayoutSelfTest.RunAsync,
             "--text-render-saved-probe" => TextRenderSelfTest.ReplaySavedAsync,
             "--text-render-selftest" => TextRenderSelfTest.RunAsync,
@@ -33,6 +72,7 @@ internal static class ManualProbes
             "--selection-mouse-selftest" => SelectionSelfTest.RunAsync,
             "--preview-selftest" => ScreenshotAttachmentSelfTest.RunAsync,
             "--scroll-selftest" => ScrollSelfTest.RunAsync,
+            "--history-preload-selftest" => ScrollSelfTest.ShortHistoryPagesAsync,
             "--region-selftest" => RegionSelfTest.RunAsync,
             _ => throw new ArgumentException("Unknown probe: " + mode)
         };

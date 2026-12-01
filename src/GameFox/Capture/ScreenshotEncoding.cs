@@ -12,11 +12,12 @@ internal static class ScreenshotEncoding
         return new(output.ToArray(), "selection.bmp", "image/bmp", "selection");
     }
 
-    internal static ImageSelection Encode(Bitmap pixels, string source)
+    internal static ImageSelection Encode(Bitmap pixels, string source, int maxBytes = ImageSelection.MaxBytes)
     {
+        if (maxBytes <= 0) throw new IOException("This connection has no room for an image in the draft.");
         using (var png = new MemoryStream()) {
             pixels.Save(png, ImageFormat.Png);
-            if (png.Length <= ImageSelection.MaxBytes) return Payload(png.ToArray(), "png", "image/png", source);
+            if (png.Length <= maxBytes) return Payload(png.ToArray(), "png", "image/png", source);
         }
         var codec = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
         byte[] Jpeg(Bitmap image, long quality) {
@@ -30,7 +31,7 @@ internal static class ScreenshotEncoding
         ReadOnlySpan<long> fullResolutionJpegQualities = [90, 80, 70];
         foreach (long quality in fullResolutionJpegQualities) {
             bytes = Jpeg(pixels, quality);
-            if (bytes.Length <= ImageSelection.MaxBytes) return Payload(bytes, "jpg", "image/jpeg", source);
+            if (bytes.Length <= maxBytes) return Payload(bytes, "jpg", "image/jpeg", source);
         }
         // Keep the entire selected rectangle. Only unusually large/noisy images
         // need fewer pixels after the full-resolution JPEG attempts.
@@ -38,7 +39,7 @@ internal static class ScreenshotEncoding
         const double targetByteBudgetFraction = 0.85;
         const double resizeStepFactor = 0.8;
         const long resizedJpegQuality = 80;
-        double scale = Math.Min(maxInitialScale, Math.Sqrt(ImageSelection.MaxBytes * targetByteBudgetFraction / bytes.Length));
+        double scale = Math.Min(maxInitialScale, Math.Sqrt(maxBytes * targetByteBudgetFraction / bytes.Length));
         while (true) {
             int width = Math.Max(1, (int)(pixels.Width * scale));
             int height = Math.Max(1, (int)(pixels.Height * scale));
@@ -49,7 +50,8 @@ internal static class ScreenshotEncoding
                 graphics.DrawImage(pixels, new Rectangle(0, 0, width, height), 0, 0, pixels.Width, pixels.Height, GraphicsUnit.Pixel);
             }
             bytes = Jpeg(resized, resizedJpegQuality);
-            if (bytes.Length <= ImageSelection.MaxBytes) return Payload(bytes, "jpg", "image/jpeg", source) with { Resized = true };
+            if (bytes.Length <= maxBytes) return Payload(bytes, "jpg", "image/jpeg", source) with { Resized = true };
+            if (width == 1 && height == 1) throw new IOException("Even the smallest image exceeds this connection’s attachment or frame limit.");
             scale *= resizeStepFactor;
         }
     }
