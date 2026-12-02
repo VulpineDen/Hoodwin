@@ -198,7 +198,7 @@ internal static class SetupSelfTest
         await restarted.PrepareExitAsync();
     }
 
-    static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
+    internal static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
 
     sealed class PreviewForm(SetupController controller) : SetupForm(controller)
     {

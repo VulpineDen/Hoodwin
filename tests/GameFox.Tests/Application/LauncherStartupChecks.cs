@@ -1,0 +1,447 @@
+using GameFox.Desktop;
+using ElementHost = System.Windows.Forms.Integration.ElementHost;
+
+internal static partial class LauncherChecks
+{
+    sealed class StartupRun : IDisposable
+    {
+        public readonly SetupController Controller;
+        public readonly LauncherForm Window;
+        public readonly LauncherView View;
+        public readonly Stage3SelfTest.FakeProcesses Processes = new();
+        public readonly List<string> Errors = [];
+        public int Notifications;
+        public bool ErrorOwnedByVisibleLauncher;
+        readonly System.Windows.Forms.Timer dialogs = new() { Interval = 20 };
+
+        public StartupRun(ProviderCatalog providers, SettingsStore store, string directory)
+        {
+            Controller = new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
+                new GameSessions(Processes, Path.Combine(directory, "games.json")),
+                new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
+            Window = new(Controller, () => { });
+            View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
+            Window.ConnectTray(() => Notifications++);
+            dialogs.Tick += (_, _) =>
+            {
+                if (Window.OwnedForms.OfType<StartupErrorForm>().FirstOrDefault(f => f.Visible) is not { } error) return;
+                ErrorOwnedByVisibleLauncher = Window.Visible && error.Modal && error.Owner == Window;
+                Errors.Add(SetupSelfTest.Descendants(error).OfType<TextBox>().Single().Text);
+                var preview = Path.Combine(directory, "startup-error.png");
+                if (!File.Exists(preview))
+                {
+                    using var bitmap = new Bitmap(error.Width, error.Height);
+                    error.DrawToBitmap(bitmap, new Rectangle(Point.Empty, error.Size));
+                    bitmap.Save(preview);
+                }
+                ((Button)error.AcceptButton!).PerformClick();
+            };
+            dialogs.Start();
+        }
+
+        public async Task DisconnectAsync()
+        {
+            Window.OpenLauncher();
+            Invoke(View.Primary);
+            await Until(() => Controller.CanEditDestination && Controller.PickerReady && !Controller.PickerBusy &&
+                View.Primary.IsEnabled && Equals(View.Primary.Content, "FOX IT!"));
+        }
+
+        public void Dispose() { dialogs.Dispose(); Window.Dispose(); Controller.Dispose(); }
+    }
+
+    internal static async Task CheckStartupAsync(string directory, Action<string, bool> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(directory, "startup")).FullName;
+        var wire = Directory.CreateDirectory(Path.Combine(root, "wire")).FullName;
+        var thread = CodexFixtureServer.Other;
+        File.WriteAllText(CodexFixtureServer.Store(root, thread), root);
+        File.WriteAllText(Path.Combine(root, "mode"), "normal");
+        var login = new LoginBrowser { State = "signedIn", Chats = [new(Saved, "A"), new(Created, "B")] };
+        var web = new LifecycleSelfTest.FakeBrowser();
+        var gameplay = new LifecycleSelfTest.FakeBrowser();
+        using var hermes = new HermesFixture(false);
+        using var claw = new OpenClawFixture();
+        var previousRoot = Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable);
+        Environment.SetEnvironmentVariable(CodexFixtureServer.RootVariable, root);
+        var webId = ChatGptProvider.SignedInAccount.ProviderId;
+        var store = new SettingsStore(Path.Combine(root, "settings.json"));
+        StartupRun Launch() => new(new ProviderCatalog(new ChatGptProvider(web, gameplay, () => login),
+            new CodexProvider(new CodexCli(() => [], _ => Task.FromResult<string?>(null)), root),
+            new HermesProvider(new HermesAccess(root, hermes.Handler())), new OpenClawProvider(new(root))), store, root);
+        int Handshakes(string id) => id switch
+        {
+            CodexProvider.Id => Directory.GetFiles(wire).Count(file => File.ReadAllText(file) == "turn/start"),
+            HermesProvider.Id => hermes.Count("prompt.submit"),
+            OpenClawProvider.Id => claw.Count("chat.send"),
+            _ => web.Requests.Count(r => r.Kind == "connection")
+        };
+        try
+        {
+            using (var first = Launch())
+            {
+                await first.Window.StartAsync();
+                check("First launch opens with automatic connection off, minimize on and no handshake",
+                    first.Window.Visible && !first.Controller.Settings.ConnectOnStartup && first.Controller.Settings.MinimizeToTrayWhenReady &&
+                    !first.Controller.LauncherConnected && first.Errors.Count == 0 && web.Requests.Count == 0);
+                await first.Controller.PrepareExitAsync();
+            }
+            File.WriteAllText(Path.Combine(root, "settings.json"), System.Text.Json.JsonSerializer.Serialize(new { ConversationId = Saved }));
+            var interrupted = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Interrupted fixture turn", Saved, true, "fixture-message", []);
+            File.WriteAllText(Path.Combine(root, "user.json"), System.Text.Json.JsonSerializer.Serialize(interrupted));
+            using (var upgrade = Launch())
+            {
+                await upgrade.Window.StartAsync();
+                check("A 0.5.0 settings file restores A for manual connection with the independent defaults",
+                    upgrade.View.Conversation.SelectedItem is ChatChoice { Id: Saved } && upgrade.View.Startup.IsChecked == false &&
+                    upgrade.Controller.Settings.MinimizeToTrayWhenReady && upgrade.View.NewChat.IsChecked == false && web.Requests.Count == 0);
+                check("Startup off still retires interrupted ordinary work without replay", File.Exists(upgrade.Controller.LastRecoveryRecord) &&
+                    upgrade.Controller.Conversation?.Pending == null && web.UserCalls == 0 && web.RecoveredIds.Count == 0);
+                var preferences = upgrade.View.Gear.ContextMenu.Items.OfType<System.Windows.Controls.MenuItem>().Single(item => Equals(item.Header, "Preferences"));
+                preferences.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                var prefs = upgrade.Window.OwnedForms.OfType<MainSettingsForm>().Single();
+                var minimizeBox = SetupSelfTest.Descendants(prefs).OfType<CheckBox>().Single(box => box.Text == "Automatically minimize to tray");
+                minimizeBox.Checked = false;
+                check("Preferences saves minimize independently of startup", !store.Load().MinimizeToTrayWhenReady && !store.Load().ConnectOnStartup);
+                minimizeBox.Checked = true;
+                prefs.Close();
+                Invoke(upgrade.View.Primary);
+                await Until(() => Equals(upgrade.View.Primary.Content, "Disconnect"));
+                await upgrade.DisconnectAsync();
+                upgrade.View.Conversation.SelectedItem = upgrade.Controller.PickerChats.Single(c => c.Id == Created);
+                await upgrade.Controller.PrepareExitAsync();
+            }
+            store.Save(store.Load() with { CodexExecutable = Path.Combine(AppContext.BaseDirectory, "GameFox.Tests.exe"),
+                LastHermesUrl = hermes.Url.AbsoluteUri, LastOpenClawUrl = claw.Url.AbsoluteUri });
+            foreach (var id in new[] { webId, CodexProvider.Id, HermesProvider.Id, OpenClawProvider.Id })
+            {
+                var target = id switch { CodexProvider.Id => thread, HermesProvider.Id => "gui", OpenClawProvider.Id => "global", _ => Created };
+                await StageChoiceAsync(id, target);
+                var baseline = store.Load();
+                var draft = baseline.LauncherChoice(id)!;
+                await CheckSettingsAsync(id, baseline, draft);
+                await CheckCancellationAsync(id, baseline);
+                await CheckUnavailableAsync(id, baseline, draft);
+                store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = false });
+                if (id == webId) await CheckWebStartupRacesAsync(Launch, store, baseline, login, web, gameplay, check);
+                if (id == CodexProvider.Id) await CheckCodexRecoveryAsync(baseline);
+                else await CheckSignInAsync(id, draft);
+                store.Save(baseline with { ConnectOnStartup = false });
+            }
+        }
+        finally { Environment.SetEnvironmentVariable(CodexFixtureServer.RootVariable, previousRoot); }
+
+        async Task StageChoiceAsync(string id, string target)
+        {
+            using var stage = Launch();
+            await stage.Window.StartAsync();
+            stage.View.Provider.SelectedItem = stage.View.Provider.Items.Cast<ProviderRow>().Single(r => r.Transport.DefaultScope.ProviderId == id);
+            await Until(() => stage.Controller.PickerScope.ProviderId == id && (stage.Controller.PickerReady || stage.Controller.PickerFailed || stage.Controller.PickerSignInRequired));
+            if (!stage.Controller.PickerReady) throw new IOException(id + " fixture could not open: " + stage.Controller.PickerMessage);
+            if (id is HermesProvider.Id or OpenClawProvider.Id)
+            {
+                stage.View.GatewayAgents.SelectedItem = stage.Controller.PickerAgents.Single(a => a.Id == "beta");
+                await Until(() => stage.Controller.PickerReady && stage.Controller.PickerScope.AgentId == "beta");
+            }
+            stage.View.Conversation.SelectedItem = stage.Controller.PickerChats.Single(c => c.Id == target);
+            await Until(() => stage.View.Primary.IsEnabled);
+            if (id == CodexProvider.Id)
+            {
+                stage.View.CodexModels.SelectedItem = stage.View.CodexModels.Items.OfType<CodexModel>().Single(m => m.Name == "fixture-vision");
+                stage.View.CodexEfforts.SelectedItem = "high";
+            }
+            if (id == HermesProvider.Id) stage.View.GatewayLevels.SelectedItem = "high";
+            if (id == OpenClawProvider.Id) stage.View.GatewayLevels.SelectedItem = "session-only";
+            await stage.Controller.PrepareExitAsync();
+        }
+
+        async Task CheckSettingsAsync(string id, GameFoxSettings baseline, ProviderDraft draft)
+        {
+            foreach (bool automatic in new[] { false, true })
+            foreach (bool minimize in new[] { false, true })
+            {
+                store.Save(baseline with { ConnectOnStartup = automatic, MinimizeToTrayWhenReady = minimize });
+                int before = Handshakes(id);
+                using var run = Launch();
+                await run.Window.StartAsync();
+                if (!automatic)
+                {
+                    await Until(() => run.View.Primary.IsEnabled);
+                    check($"{id} manual start waits with the restored chat", run.Window.Visible && run.Notifications == 0 && Handshakes(id) == before);
+                    Invoke(run.View.Primary);
+                }
+                await Until(() => Equals(run.View.Primary.Content, "Disconnect"));
+                var saved = store.Load();
+                check($"{id} automatic={automatic} minimize={minimize} confirms the prepared destination exactly once",
+                    saved.ConversationId == draft.ChatId && saved.Scope == draft.Scope && run.Notifications == 1 && run.Errors.Count == 0 &&
+                    run.Window.Visible == !minimize && Handshakes(id) == before + 1 &&
+                    (id != CodexProvider.Id || run.Controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "high")) &&
+                    (id != HermesProvider.Id || hermes.Level("beta", draft.ChatId!) == "high") &&
+                    (id != OpenClawProvider.Id || saved.OpenClawSessionId == "physical-b"));
+                run.Window.OpenLauncher();
+                check($"{id} tray reopens the connected session", run.Window.Visible && !run.View.Conversation.IsEnabled &&
+                    Equals(run.View.Primary.Content, "Disconnect") && run.Notifications == 1);
+                Toggle(run.View.Startup);
+                check($"{id} editing startup while connected affects only its saved preference", store.Load().ConnectOnStartup != automatic &&
+                    store.Load().MinimizeToTrayWhenReady == minimize && run.Controller.LauncherConnected);
+                await run.DisconnectAsync();
+                check($"{id} Disconnect returns to green Ready to connect, visible and silent (status '{run.View.Status.Text}', visible {run.Window.Visible}, notifications {run.Notifications})",
+                    run.View.Status.Text == "Ready to connect" && run.Window.Visible && run.Notifications == 1);
+                await run.Controller.PrepareExitAsync();
+            }
+        }
+
+        async Task CheckCancellationAsync(string id, GameFoxSettings baseline)
+        {
+            store.Save(baseline with { ConnectOnStartup = true });
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var gate = Path.Combine(root, "hold-handshake");
+            if (id == webId) web.OnRelease = () => held.Task;
+            if (id == CodexProvider.Id) { File.Delete(gate + ".entered"); File.WriteAllText(gate, ""); }
+            if (id == HermesProvider.Id) hermes.BeforeReply = method => method == "prompt.submit" ? held.Task : Task.CompletedTask;
+            if (id == OpenClawProvider.Id) claw.BeforeReply = method => method == "chat.send" ? held.Task : Task.CompletedTask;
+            using (var cancel = Launch())
+            {
+                int before = Handshakes(id);
+                var starting = cancel.Window.StartAsync();
+                Task? attaching = null;
+                try
+                {
+                    await Until(() => Handshakes(id) > before && cancel.Controller.CanAttach &&
+                        (id != CodexProvider.Id || File.Exists(gate + ".entered")) &&
+                        (id != webId || cancel.Controller.HandshakeStatus.StartsWith("Verified")));
+                    check($"{id} pending completion allows early Attach, locks the destination and keeps the window visible",
+                        cancel.Notifications == 0 && cancel.Window.Visible && !cancel.View.Provider.IsEnabled && Equals(cancel.View.Primary.Content, "Cancel"));
+                    cancel.Window.Hide();
+                    cancel.Window.OpenLauncher();
+                    check($"{id} reopening during automatic connection retains Cancel and the same locked destination",
+                        Equals(cancel.View.Primary.Content, "Cancel") && !cancel.View.Conversation.IsEnabled &&
+                        cancel.View.Startup.IsEnabled && cancel.Notifications == 0 && Handshakes(id) == before + 1);
+                    Toggle(cancel.View.Startup);
+                    check($"{id} toggling startup during the attempt preserves Cancel", !store.Load().ConnectOnStartup && cancel.Controller.ConnectingFromLauncher);
+                    Toggle(cancel.View.Startup);
+                    if (id == webId)
+                    {
+                        attaching = cancel.Controller.AttachAsync(cancel.Processes.Process);
+                        check("A synthetic game can attach during automatic connection before the ready notification",
+                            cancel.Controller.GameReady && cancel.Notifications == 0 && cancel.Window.Visible);
+                    }
+                    Invoke(cancel.View.Primary);
+                    await Until(() => cancel.Controller.CancellingConnection || !cancel.Controller.ConnectingFromLauncher);
+                }
+                finally
+                {
+                    held.TrySetResult(); web.OnRelease = null; claw.BeforeReply = hermes.BeforeReply = null;
+                    if (id == CodexProvider.Id) File.Delete(gate);
+                }
+                await starting;
+                if (attaching != null) await attaching;
+                await Until(() => cancel.View.Primary.IsEnabled && cancel.Controller.PickerReady);
+                check($"{id} late completion after explicit Cancel stays disconnected, visible and silent",
+                    cancel.Notifications == 0 && cancel.Errors.Count == 0 && cancel.Window.Visible && !cancel.Controller.LauncherConnected &&
+                    cancel.View.Status.Text == "Ready to connect" && store.Load().ConnectOnStartup && Handshakes(id) == before + 1);
+                await cancel.Controller.PrepareExitAsync();
+            }
+        }
+
+        async Task CheckUnavailableAsync(string id, GameFoxSettings baseline, ProviderDraft draft)
+        {
+            var missing = id == OpenClawProvider.Id ? draft with { BackingSessionId = "replaced-id" } :
+                id == HermesProvider.Id ? draft with { Scope = draft.Scope with { AgentId = "gone" } } :
+                draft with { ChatId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" };
+            store.Save(baseline.WithLauncherChoice(missing) with { ConnectOnStartup = true });
+            using (var failed = Launch())
+            {
+                int before = Handshakes(id);
+                await failed.Window.StartAsync();
+                string reason = id switch { HermesProvider.Id => "agent or profile", OpenClawProvider.Id => "session changed", _ => "saved conversation is unavailable" };
+                check($"{id} unavailable saved choice opens one owned error with its actual reason",
+                    failed.Errors.Count == 1 && failed.Errors[0].Contains(reason) && failed.ErrorOwnedByVisibleLauncher && failed.Window.Visible &&
+                    failed.Notifications == 0 && failed.View.Conversation.SelectedItem == null && Handshakes(id) == before &&
+                    (id != HermesProvider.Id || failed.Controller.PickerScope.AgentId == "alpha"));
+                failed.Window.OpenLauncher();
+                await failed.Controller.MonitorAsync();
+                check($"{id} manual recovery stays available after dismissal without repeating the startup error", failed.View.Conversation.IsEnabled &&
+                    failed.Errors.Count == 1 && Handshakes(id) == before);
+                await failed.Controller.PrepareExitAsync();
+            }
+        }
+
+        async Task CheckCodexRecoveryAsync(GameFoxSettings baseline)
+        {
+            File.WriteAllText(Path.Combine(root, "mode"), "signed-out");
+            var loginGate = Path.Combine(root, "hold-login");
+            File.WriteAllText(loginGate, "");
+            using (var signedOut = Launch())
+            {
+                var starting = signedOut.Window.StartAsync();
+                try
+                {
+                    await Until(() => File.Exists(loginGate + ".entered"));
+                    Toggle(signedOut.View.Startup);
+                    check("Local Codex login opens automatically and preserves an editable startup preference",
+                        signedOut.Window.Enabled && signedOut.Controller.SigningIn && Equals(signedOut.View.Primary.Content, "Sign in") &&
+                        !store.Load().ConnectOnStartup && signedOut.Notifications == 0);
+                    signedOut.Window.OwnedForms.Single(f => f.Text.Contains("Sign in")).Close();
+                    await starting;
+                    check("Explicitly closing Codex login keeps GameFox open without reporting a startup failure",
+                        signedOut.Errors.Count == 0 && signedOut.Notifications == 0 && signedOut.Window.Visible &&
+                        Equals(signedOut.View.Primary.Content, "Sign in") && signedOut.View.Primary.IsEnabled);
+                }
+                finally { File.Delete(loginGate); }
+                await signedOut.Controller.PrepareExitAsync();
+            }
+            File.WriteAllText(Path.Combine(root, "mode"), "normal");
+            store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = false });
+            using var busy = Launch();
+            int before = Handshakes(CodexProvider.Id);
+            using (File.Open(Path.Combine(root, thread + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                await busy.Window.StartAsync();
+            check("A busy Codex writer reports the recovery action in the startup dialog", busy.Errors.Count == 1 &&
+                busy.Errors[0].Contains("quit the Codex desktop app") && busy.Window.Visible && busy.Notifications == 0 && Handshakes(CodexProvider.Id) == before);
+            Invoke(busy.View.Primary);
+            await Until(() => Equals(busy.View.Primary.Content, "Disconnect"));
+            check("Manual retry after writer release delivers one ready notification", busy.Notifications == 1 && busy.Errors.Count == 1 && Handshakes(CodexProvider.Id) == before + 1);
+            await busy.Controller.PrepareExitAsync();
+        }
+
+        async Task CheckSignInAsync(string id, ProviderDraft draft)
+        {
+            login.State = id == webId ? "signIn" : "signedIn";
+            hermes.RequireGrant = id == HermesProvider.Id;
+            claw.Mode = id == OpenClawProvider.Id ? "needs-pair" : "";
+            using var auth = Launch();
+            int before = Handshakes(id);
+            var starting = auth.Window.StartAsync();
+            await Until(() => auth.Controller.SigningIn);
+            Toggle(auth.View.Startup);
+            check($"{id} sign-in keeps the actual launcher editable for startup only",
+                auth.Window.Enabled && auth.View.Startup.IsEnabled && !store.Load().ConnectOnStartup &&
+                Equals(auth.View.Primary.Content, "Sign in") && !auth.View.Provider.IsEnabled && auth.Notifications == 0 && Handshakes(id) == before);
+            if (id == webId)
+            {
+                login.State = "signedIn";
+                bool sidebarReady = false;
+                login.PageAt = path => new("signedIn", sidebarReady ? login.Chats : [], path);
+                var polling = auth.Controller.MonitorAsync();
+                await Until(() => auth.Controller.PickerReady && auth.Controller.PickerBusy);
+                check("Delayed ChatGPT sidebar after login sends nothing before the saved row is verified",
+                    auth.View.Conversation.SelectedItem == null && Handshakes(id) == before && auth.Notifications == 0);
+                sidebarReady = true;
+                await polling;
+                login.PageAt = null;
+            }
+            else if (id == HermesProvider.Id)
+            {
+                var dialog = Application.OpenForms.Cast<Form>().Single(f => f.Text.StartsWith("Sign in to Hermes"));
+                var fields = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
+                fields.OfType<TextBox>().Single().Text = new Uri(hermes.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri;
+                fields.OfType<Button>().Single(b => b.Text == "Use launch link").PerformClick();
+            }
+            else
+            {
+                var dialog = Application.OpenForms.OfType<OpenClawSignInForm>().Single();
+                var fields = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
+                var retry = fields.OfType<Button>().Single(b => b.Text == "Retry");
+                retry.PerformClick();
+                await Until(() => retry.Enabled);
+                check("Pending device pairing remains actionable without an error dialog or notification",
+                    dialog.Visible && auth.Errors.Count == 0 && auth.Notifications == 0 && Handshakes(id) == before);
+                claw.Mode = "";
+                retry.PerformClick();
+            }
+            await starting;
+            check($"{id} authorization resumes the original startup intent despite a preference change",
+                auth.Controller.LauncherConnected && auth.Notifications == 1 && auth.Errors.Count == 0 &&
+                auth.Controller.Settings.Scope == draft.Scope && auth.Controller.Settings.ConversationId == draft.ChatId && Handshakes(id) == before + 1);
+            await auth.Controller.PrepareExitAsync();
+            using var next = Launch();
+            await next.Window.StartAsync();
+            check($"{id} next launch honors the saved off value", !next.Controller.LauncherConnected && next.Notifications == 0 && next.Window.Visible &&
+                Handshakes(id) == before + 1 && next.View.Startup.IsChecked == false);
+            await next.Controller.PrepareExitAsync();
+        }
+    }
+
+    static async Task CheckWebStartupRacesAsync(Func<StartupRun> launch, SettingsStore store, GameFoxSettings baseline,
+        LoginBrowser login, LifecycleSelfTest.FakeBrowser web, LifecycleSelfTest.FakeBrowser gameplay, Action<string, bool> check)
+    {
+        var settings = store.Load();
+        bool hydrated = false;
+        login.PageAt = path => new("signedIn", hydrated ? login.Chats : [], path);
+        int before = web.Requests.Count;
+        using (var superseded = launch())
+        {
+            var starting = superseded.Window.StartAsync();
+            await Until(() => superseded.Controller.PickerBusy && superseded.View.NewChat.IsEnabled);
+            Toggle(superseded.View.NewChat);
+            hydrated = true;
+            await starting;
+            check("A player choice supersedes delayed startup without connecting, creating, notifying or hiding",
+                superseded.View.NewChat.IsChecked == true && superseded.Window.Visible && superseded.Errors.Count == 0 &&
+                superseded.Notifications == 0 && web.Requests.Count == before);
+            await superseded.Controller.PrepareExitAsync();
+        }
+        login.PageAt = path => path == "/c/" + Created ? new("signedIn", [], path) : new("signedIn", [new(Saved, "A")], "/");
+        store.Save(baseline with { ConnectOnStartup = true, HandshakeTimeoutSeconds = 1 });
+        using (var timeout = launch())
+        {
+            web.HandshakeGate = new();
+            try
+            {
+                var starting = timeout.Window.StartAsync();
+                await Until(() => timeout.Controller.BackgroundHandshake && web.Requests.Count == before + 1);
+                timeout.Window.Hide();
+                await starting;
+            }
+            finally { web.HandshakeGate = null; login.PageAt = null; }
+            check("Off-sidebar B receives the handshake; its timeout shows the actual deadline and keeps GameFox open",
+                web.Requests.Count == before + 1 && web.Requests.Last().ConversationId == Created &&
+                timeout.Errors.Count == 1 && timeout.Errors[0].Contains("within 1 second") && timeout.Window.Visible &&
+                timeout.ErrorOwnedByVisibleLauncher && timeout.Notifications == 0);
+            await timeout.Controller.PrepareExitAsync();
+        }
+        store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = true });
+        login.State = "signIn";
+        using (var denied = launch())
+        {
+            var starting = denied.Window.StartAsync();
+            await Until(() => denied.Controller.SigningIn);
+            login.Error = "The fixture authorization service is unavailable.";
+            try { await denied.Controller.MonitorAsync(); await starting; }
+            finally { login.Error = null; login.State = "signedIn"; }
+            check("A terminal sign-in error closes login, explains its cause once and leaves Sign in available",
+                !login.SignInVisible && denied.Errors.Count == 1 && denied.Errors[0].Contains("fixture authorization service") &&
+                denied.Window.Visible && denied.Notifications == 0 && Equals(denied.View.Primary.Content, "Sign in") && denied.View.Primary.IsEnabled);
+            await denied.Controller.PrepareExitAsync();
+        }
+        using (var pending = launch())
+        {
+            web.HandshakeGate = new();
+            gameplay.User.UploadReady = new();
+            try
+            {
+                var starting = pending.Window.StartAsync();
+                await Until(() => pending.Controller.CanAttach);
+                var attach = pending.Controller.AttachAsync(pending.Processes.Process);
+                await Until(() => pending.Controller.CanSend);
+                await pending.Controller.SendTextAsync("An explicitly queued fixture turn");
+                check("An early Attach and an explicit waiting turn leave the launcher open during handshake",
+                    pending.Controller.HasQueuedMessage && pending.Notifications == 0 && pending.Window.Visible);
+                web.HandshakeGate.SetResult(true);
+                await Until(() => gameplay.User.LastRequest != null);
+                check("Verified startup reports ready once while the ordinary reply is pending", pending.Notifications == 1 && !pending.Window.Visible);
+                pending.Window.OpenLauncher();
+                check("The tray reopens with Disconnect while an ordinary reply is pending",
+                    Equals(pending.View.Primary.Content, "Disconnect") && !pending.View.Conversation.IsEnabled);
+                gameplay.User.UploadReady.SetResult(true);
+                await Task.WhenAll(attach, starting);
+                check("Completion of the queued turn keeps the reopened launcher visible and silent",
+                    pending.Notifications == 1 && pending.Errors.Count == 0 && pending.Window.Visible);
+            }
+            finally { web.HandshakeGate = null; gameplay.User.UploadReady?.TrySetResult(true); gameplay.User.UploadReady = null; }
+            await pending.Controller.PrepareExitAsync();
+        }
+        store.Save(settings);
+    }
+}

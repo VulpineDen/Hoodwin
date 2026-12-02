@@ -38,7 +38,7 @@ public partial class LauncherView
 
     void InitializeCodexCard(Func<string?> chooseFolder, Func<Task> browseCli)
     {
-        BrowseCli.Click += async (_, _) => await RunAsync(browseCli);
+        BrowseCli.Click += async (_, _) => { EndAutomaticStartup(); await RunAsync(browseCli); };
         AnotherFolder.Click += (_, _) =>
         {
             if (!Authorized || !controller.CanEditDestination || chooseFolder() is not { } folder) return;
@@ -62,6 +62,7 @@ public partial class LauncherView
 
     void EditCodexChoice(CodexModelChoice choice)
     {
+        EndAutomaticStartup();
         if (EditingNewCodexChoice) { newChoice = choice; newChoiceEdited = true; }
         else { threadChoice = choice; threadChoiceEdited = true; }
         notice = null;

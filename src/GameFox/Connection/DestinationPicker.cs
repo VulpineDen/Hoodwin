@@ -18,6 +18,7 @@ internal sealed partial class SetupController
     public bool PickerReady { get; private set; }
     internal bool PickerFailed { get; private set; }
     public bool PickerSignInRequired { get; private set; }
+    internal bool PickerSignInCancelled { get; private set; }
     public bool PickerBusy => _pickerOperation != null;
     public IReadOnlyList<ProviderAgent> PickerAgents { get; private set; } = [];
     public IReadOnlyList<ChatChoice> PickerChats { get; private set; } = [];
@@ -33,6 +34,7 @@ internal sealed partial class SetupController
         if (SigningIn || _pickerChannel is not { } channel ||
             !(PickerSignInRequired || PickerFailed && _pickerProvider is ChatGptProvider)) return;
         PickerFailed = false;
+        PickerSignInCancelled = false;
         PickerSignInRequired = true;
         SigningIn = true;
         Changed?.Invoke();
@@ -46,11 +48,15 @@ internal sealed partial class SetupController
             }
             if (channel is OpenClawChannel claw)
             {
-                if (await claw.SignInAsync() && PickerOpen && channel == _pickerChannel)
+                bool approved = await claw.SignInAsync();
+                if (!approved && channel == _pickerChannel) PickerSignInCancelled = true;
+                if (approved && PickerOpen && channel == _pickerChannel)
                     await (_pickerLoad = LoadPickerAsync(_pickerProvider!, channel, PickerScope));
                 return;
             }
-            bool completed = channel.ShowSignIn();
+            bool completed = channel is HermesChannel hermes ? await hermes.SignInAsync() : channel.ShowSignIn();
+            if (channel != _pickerChannel) return;
+            if (!completed && channel is HermesChannel) PickerSignInCancelled = true;
             if (_pickerProvider is not ChatGptProvider) SigningIn = false;
             if (completed && PickerOpen && channel == _pickerChannel)
             {
@@ -207,7 +213,12 @@ internal sealed partial class SetupController
         if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
         {
             SigningIn = false;
-            if (view?.State != "signedIn") { PickerSignInFailed(channel, "Sign-in window closed. Choose Sign in to try again."); return; }
+            if (view?.State != "signedIn")
+            {
+                PickerSignInCancelled = true;
+                PickerSignInFailed(channel, "Sign-in window closed. Choose Sign in to try again.");
+                return;
+            }
         }
         // A manual sign-in can pass through a loading page between timer ticks.
         if (poll && view?.State == "loading") return;
@@ -343,7 +354,7 @@ internal sealed partial class SetupController
     {
         if (_pickerChannel is not { } channel) return _pickerClose;
         CancelCodexLogin();
-        if (channel is OpenClawChannel) channel.HideSignIn();
+        if (channel is OpenClawChannel or HermesChannel) channel.HideSignIn();
         _pickerChannel = null;
         _pickerProvider = null;
         _pickerScope = null;

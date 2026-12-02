@@ -1,11 +1,9 @@
-using System.Runtime.InteropServices;
 using System.Windows.Forms.Integration;
 using GameFox.Desktop;
 
 internal sealed class LauncherForm : GameFoxForm
 {
     static readonly Size MinimumClientSizeDip = new(554, 600);
-    const int DesignDpi = 96;
     readonly LauncherView view;
     readonly SetupController controller;
     GameFoxForm? codexLogin;
@@ -20,7 +18,7 @@ internal sealed class LauncherForm : GameFoxForm
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = MinimumClientSizeDip;
-        BackColor = Color.FromArgb(33, 35, 41);
+        BackColor = LauncherBackground;
         view = new LauncherView(controller, () =>
         {
             if (preferences == null || preferences.IsDisposed) preferences = new MainSettingsForm(controller, preferencesOnly: true);
@@ -31,6 +29,30 @@ internal sealed class LauncherForm : GameFoxForm
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
         controller.Changed += ShowCodexLogin;
+    }
+
+    internal async Task StartAsync()
+    {
+        OpenLauncher();
+        var failure = await view.StartAsync();
+        if (failure == null || IsDisposed || controller.EndingApplication) return;
+        OpenLauncher();
+        using var dialog = new StartupErrorForm(failure);
+        dialog.ShowDialog(this);
+    }
+
+    internal void OpenLauncher() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+    internal bool RestoringConnection => view.RestoringConnection;
+
+    internal void ConnectTray(Action notifyReady)
+    {
+        controller.ConnectionVerified += OnReady;
+        Disposed += (_, _) => controller.ConnectionVerified -= OnReady;
+        void OnReady()
+        {
+            notifyReady();
+            if (controller.Settings.MinimizeToTrayWhenReady) Hide();
+        }
     }
 
     void QueueMinimumSizeUpdate()
@@ -103,14 +125,9 @@ internal sealed class LauncherForm : GameFoxForm
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        const int ImmersiveDarkMode = 20;
-        int enabled = 1;
-        DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref enabled, sizeof(int));
+        UseDarkTitleBar();
         QueueMinimumSizeUpdate();
     }
-
-    [DllImport("dwmapi.dll")]
-    static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     protected override void Dispose(bool disposing)
     {

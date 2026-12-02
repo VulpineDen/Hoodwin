@@ -1,14 +1,15 @@
 internal sealed partial class SetupController
 {
-    sealed class ManualAttempt(bool create)
+    sealed class LauncherAttempt(bool create)
     {
         public readonly bool Create = create;
         public bool Cancelled;
+        public bool Verified;
         public bool InCreation;
         public string? CreatedId;
     }
 
-    ManualAttempt? _attempt;
+    LauncherAttempt? _attempt;
     bool AttemptCancelled => _attempt?.Cancelled == true;
     internal bool ConnectingFromLauncher => _attempt != null;
     internal bool CancellingConnection => AttemptCancelled;
@@ -17,6 +18,8 @@ internal sealed partial class SetupController
     internal bool SigningIn { get; private set; }
     internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !signingOutHermes && !_connectionActive;
     internal void SetConnectOnStartup(bool enabled) => ApplySettings(Settings with { ConnectOnStartup = enabled });
+    internal void SetMinimizeToTrayWhenReady(bool enabled) => ApplySettings(Settings with { MinimizeToTrayWhenReady = enabled });
+    internal bool EndingApplication => _preparingExit || _lifetime.IsCancellationRequested;
 
     internal ITransportProvider LauncherStartProvider => Providers.FirstOrDefault(p => p.DefaultScope.ProviderId == Settings.LastLauncherProvider)
         ?? provider;
@@ -86,6 +89,7 @@ internal sealed partial class SetupController
         {
             // A replacement clears the provisional ID. Recovery must reopen that ID first.
             await RestartConnectionAsync(recover ? null : selection);
+            if (attempt.Verified) return (attempt.CreatedId, null);
             if (attempt.Cancelled && !_preparingExit && !_lifetime.IsCancellationRequested)
                 return (attempt.CreatedId, await FinishCancellationAsync(attempt, previous));
             if (create && attempt.CreatedId == null && ConnectionNeedsAttention && previous is { Id: not null } &&
@@ -95,12 +99,15 @@ internal sealed partial class SetupController
         }
         finally
         {
-            _attempt = null;
-            Changed?.Invoke();
+            if (_attempt == attempt)
+            {
+                _attempt = null;
+                Changed?.Invoke();
+            }
         }
     }
 
-    async Task<string?> FinishCancellationAsync(ManualAttempt attempt, ChatSelection? previous)
+    async Task<string?> FinishCancellationAsync(LauncherAttempt attempt, ChatSelection? previous)
     {
         string? error = ConnectionNeedsAttention && !_cancelledByUser ? Message : null;
         if (attempt.Create && attempt.CreatedId == null && Settings.ProvisionalCodexThread == null &&

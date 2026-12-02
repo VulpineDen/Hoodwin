@@ -268,10 +268,20 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         }
         return View();
     }
-    public bool ShowSignIn() => endpoint != null && access.SignIn(endpoint);
-    public void HideSignIn() { }
+    CancellationTokenSource? login;
+    internal async Task<bool> SignInAsync()
+    {
+        if (endpoint == null || login != null) return false;
+        using var lifetime = new CancellationTokenSource();
+        login = lifetime;
+        try { return await access.SignInAsync(endpoint, token: lifetime.Token); }
+        finally { login = null; }
+    }
+    public bool ShowSignIn() => endpoint != null && access.SignInAsync(endpoint, modal: true).GetAwaiter().GetResult();
+    public void HideSignIn() => login?.Cancel();
     public Task ReleaseAsync(CancellationToken token)
     {
+        HideSignIn();
         releasing = true;
         if (rpc != null) { rpc.Ended -= Lost; rpc.Event -= ObserveTitle; rpc.Dispose(); rpc = null; }
         Scope = null;

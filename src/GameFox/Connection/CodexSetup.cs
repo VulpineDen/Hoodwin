@@ -40,7 +40,11 @@ internal sealed partial class SetupController
         }
         catch (OperationCanceledException) when (login.IsCancellationRequested)
         {
-            if (channel == _pickerChannel) PickerSignInFailed(channel, "Codex sign-in cancelled. Choose Sign in to try again.");
+            if (channel == _pickerChannel)
+            {
+                PickerSignInCancelled = true;
+                PickerSignInFailed(channel, "Codex sign-in cancelled. Choose Sign in to try again.");
+            }
         }
         finally { _codexLogin = null; SigningIn = false; }
     }

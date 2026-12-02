@@ -45,17 +45,18 @@ internal sealed class GameFoxApplication : ApplicationContext
             else if (!exiting) ExitThread();
         };
         controller.Changed += StateChanged;
+        const int ReadyNotificationDurationMs = 6_000;
+        settings.ConnectTray(() => tray.ShowBalloonTip(ReadyNotificationDurationMs, "GameFox", "GameFox is ready.", ToolTipIcon.Info));
         monitor.Tick += async (_, _) => await controller.MonitorAsync();
         // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
         settings.BeginInvoke(async () => {
             monitor.Start();
-            ShowSettings();
-            await controller.StartAsync(browseOnly: true);
+            await settings.StartAsync();
         });
     }
 
-    void ShowSettings() { settings.Show(); settings.WindowState = FormWindowState.Normal; settings.Activate(); }
+    void ShowSettings() => settings.OpenLauncher();
     void StateChanged()
     {
         if (exiting) return;
@@ -65,7 +66,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         tray.Text = controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
             ? "GameFox — " + controller.State : "GameFox";
         const int connectionWarningDurationMs = 7_000;
-        if (controller.State != lastState && controller.ConnectionNeedsAttention && !controller.CancellingConnection)
+        if (controller.State != lastState && controller.ConnectionNeedsAttention && !controller.CancellingConnection && !settings.RestoringConnection)
             tray.ShowBalloonTip(connectionWarningDurationMs, "GameFox — connection needs attention", controller.Message, ToolTipIcon.Warning);
         lastState = controller.State;
     }

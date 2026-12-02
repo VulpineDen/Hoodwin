@@ -27,6 +27,7 @@ internal sealed record GameFoxSettings
     public string? ConversationTitle { get; init; }
     public bool NewChatPending { get; init; }
     public bool ConnectOnStartup { get; init; }
+    public bool MinimizeToTrayWhenReady { get; init; } = true;
     public string? OpenClawSessionId { get; init; }
     public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }

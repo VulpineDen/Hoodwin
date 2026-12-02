@@ -17,6 +17,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     readonly SetupController controller;
     readonly MenuItem signOut = new() { Header = "Sign Out" };
     bool rendering, restored, editingId, returningToPicker;
+    long primaryRevision;
     string? selectedId, notice, lastFailure;
     IReadOnlyList<ChatChoice>? listed;
     string? listedSavedId, listedSavedTitle;
@@ -34,6 +35,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         Provider.SelectionChanged += async (_, _) =>
         {
             if (rendering || !controller.CanEditDestination || Current == null) return;
+            EndAutomaticStartup();
             ResetChoice();
             try { controller.RememberLauncherProvider(Current.DefaultScope.ProviderId); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = ex.Message; }
@@ -44,6 +46,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             if (rendering || !controller.CanEditDestination) return;
             if (Conversation.SelectedItem is ChatChoice choice)
             {
+                EndAutomaticStartup();
                 pendingDraft = null;
                 editingId = choice == ManualEntry;
                 if (!editingId) selectedId = choice.Id;
@@ -53,7 +56,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 if (editingId) Manual.Focus();
             }
         };
-        Manual.TextChanged += (_, _) => { if (!rendering) { notice = null; Render(); } };
+        Manual.TextChanged += (_, _) => { if (!rendering) { EndAutomaticStartup(); notice = null; Render(); } };
         Manual.PreviewKeyDown += (_, e) =>
         {
             if (e.Key == System.Windows.Input.Key.F4 || e.SystemKey == System.Windows.Input.Key.Down)
@@ -65,7 +68,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         };
         NewChat.Checked += StageChanged;
         NewChat.Unchecked += StageChanged;
-        Primary.Click += async (_, _) => await RunAsync(PrimaryAsync);
+        Primary.Click += async (_, _) => { EndAutomaticStartup(); await RunAsync(PrimaryAsync); };
         void SaveStartup(object sender, RoutedEventArgs args)
         {
             if (rendering) return;
@@ -88,6 +91,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         signOut.Click += async (_, _) => await RunAsync(async () =>
         {
             if (Current is not HermesProvider || gatewayScope == null || !controller.CanSignOutHermes) return;
+            EndAutomaticStartup();
             notice = null;
             try
             {
@@ -103,20 +107,24 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         Gear.ContextMenu = menu;
         Gear.Click += (_, _) => { menu.PlacementTarget = Gear; menu.IsOpen = true; };
         controller.Changed += Render;
+        controller.ConnectionVerified += EndAutomaticStartup;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
         Render();
     }
 
     internal void Release()
     {
+        EndAutomaticStartup();
         CancelHermesReading();
         controller.Changed -= Render;
+        controller.ConnectionVerified -= EndAutomaticStartup;
         if (controller.Conversation != null) controller.Conversation.Changed -= Render;
     }
 
     void StageChanged(object sender, RoutedEventArgs args)
     {
         if (rendering) return;
+        EndAutomaticStartup();
         pendingDraft = null;
         if (!Creating) stagedFolder = null;
         notice = null;
@@ -188,6 +196,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         }
         bool disconnect = controller.LauncherConnected;
         if (!disconnect && !controller.CanEditDestination) return;
+        var revision = ++primaryRevision;
         notice = null;
         if (!disconnect && !Authorized)
         {
@@ -216,6 +225,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 var (created, completionNotice) = await controller.ConnectFromLauncherAsync(Creating, Input,
                     Current is CodexProvider ? DisplayedCodexChoice : null, stagedFolder, SelectedGatewayEffort);
+                // Disconnect can complete while the verified attempt is retiring a queued turn.
+                if (revision != primaryRevision) return;
                 if (created != null || controller.LauncherConnected ||
                     (Current is CodexProvider || IsGateway) && Creating && completionNotice != null)
                 {
@@ -238,7 +249,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 }
             }
         }
-        finally { returningToPicker = false; }
+        finally { if (revision == primaryRevision) returningToPicker = false; }
     }
 
     void Render()
@@ -255,6 +266,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 restored = true;
                 Provider.SelectedItem = Provider.Items.Cast<ProviderRow>().First(p => p.Transport == controller.LauncherStartProvider);
                 ResetChoice();
+                automaticStartup &= controller.Settings.ConnectOnStartup;
+                if (automaticStartup) startupChoice = pendingDraft;
             }
             string name = Current?.DisplayName ?? "ChatGPT";
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;
@@ -324,7 +337,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Recovery.Visibility = Stop.Visibility == Visibility.Visible || Discard.Visibility == Visibility.Visible || Inspect.Visibility == Visibility.Visible
                 ? Visibility.Visible : Visibility.Collapsed;
         }
-        finally { rendering = false; }
+        finally { rendering = false; startupUpdate?.TrySetResult(); }
     }
 
     string StatusMessage(string name, bool ready)

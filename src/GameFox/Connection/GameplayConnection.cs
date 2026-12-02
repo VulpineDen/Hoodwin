@@ -12,6 +12,7 @@ internal sealed partial class SetupController
     string? _accessibleChat;
     public string HandshakeStatus { get; private set; } = "Not checked";
     public bool ChatPickerOpen => PickerOpen;
+    internal event Action? ConnectionVerified;
 
     public Task ConnectAsync() => CanConnect ? RestartConnectionAsync() : Task.CompletedTask;
 
@@ -42,11 +43,18 @@ internal sealed partial class SetupController
             };
             await ReleaseConnectionIfIdleAsync();
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
-            if (verified && _connectionActive)
+            if (verified && _connectionActive && !AttemptCancelled && ready == _connectionReady)
             {
                 _accessibleChat = Settings.ConversationId;
+                if (_attempt != null)
+                {
+                    _attempt.Verified = true;
+                    _attempt = null;
+                }
                 ready.TrySetResult(true);
                 Set(games?.Current == null ? ConnectionState.Idle : _gamePageReady ? ConnectionState.Ready : ConnectionState.Connected);
+                if (!EndingApplication && !AttemptCancelled && ready == _connectionReady && HandshakeReady)
+                    ConnectionVerified?.Invoke();
             }
             else if (State == ConnectionState.Error) HandshakeStatus = "Failed · " + Message;
         }

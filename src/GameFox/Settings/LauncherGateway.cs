@@ -26,6 +26,7 @@ public partial class LauncherView
         GatewayUrl.TextChanged += async (_, _) =>
         {
             if (rendering || !IsGateway || !controller.CanEditDestination) return;
+            EndAutomaticStartup();
             pendingDraft = null;
             gatewayScope = null;
             ClearGatewaySelection();
@@ -34,6 +35,7 @@ public partial class LauncherView
         TestGateway.Click += async (_, _) =>
         {
             if (!controller.CanEditDestination || Current == null) return;
+            EndAutomaticStartup();
             bool claw = Current is OpenClawProvider;
             var endpoint = claw ? OpenClawAccess.Endpoint(GatewayUrl.Text) : HermesAccess.Endpoint(GatewayUrl.Text);
             if (endpoint == null)
@@ -57,6 +59,7 @@ public partial class LauncherView
             if (rendering || !(Authorized || CanChooseClawAgent) || !controller.CanEditDestination || GatewayAgents.SelectedItem is not ProviderAgent agent) return;
             var scope = controller.PickerScope with { AgentId = agent.Id };
             if (scope == controller.PickerScope) return;
+            EndAutomaticStartup();
             pendingDraft = null;
             ClearGatewaySelection();
             gatewayScope = scope;
@@ -66,6 +69,7 @@ public partial class LauncherView
         GatewayLevels.SelectionChanged += (_, _) =>
         {
             if (rendering || !GatewayLevels.IsEnabled || GatewayLevels.SelectedItem is not string label) return;
+            EndAutomaticStartup();
             var explicitLevel = Current is OpenClawProvider
                 ? (ClawReasoning()?.Levels.Contains(label) == true ? label : null)
                 : (HermesProvider.Efforts.Contains(label) ? label : null);

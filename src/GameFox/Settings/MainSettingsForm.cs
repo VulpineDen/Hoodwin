@@ -31,6 +31,7 @@ internal class MainSettingsForm : GameFoxForm
     readonly NumericUpDown handshakeTimeout = new() { Minimum = HandshakeLimits.MinSeconds, Maximum = HandshakeLimits.MaxSeconds, Value = HandshakeLimits.DefaultSeconds, Width = TimeoutFieldWidth, AccessibleName = "Handshake timeout in seconds" };
     readonly CheckBox overlay = new() { Text = "Enable overlay and hotkeys", AutoSize = true, Margin = SectionMargin };
     bool rendering;
+    readonly CheckBox minimizeWhenReady = new() { Text = "Automatically minimize to tray", AutoSize = true };
     int displayedTimeout;
     readonly CheckBox experimentalText = new() { Text = "Experimental Text Render", AutoSize = true };
     public event Action? TrayRequested;
@@ -106,7 +107,18 @@ internal class MainSettingsForm : GameFoxForm
             FormClosing += async (_, _) => await SaveTimeoutAsync();
             var general = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = SettingsLayout.PagePadding,
                 FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-            general.Controls.AddRange([timeoutRow, overlay, experimentalText]);
+            minimizeWhenReady.CheckedChanged += (_, _) =>
+            {
+                if (rendering) return;
+                try { controller.SetMinimizeToTrayWhenReady(minimizeWhenReady.Checked); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Render();
+                    MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            };
+            general.Controls.AddRange([new Label { Text = "Application", AutoSize = true }, minimizeWhenReady, overlay, experimentalText,
+                new Label { Text = "Connection", AutoSize = true, Margin = SectionMargin }, timeoutRow]);
             panel.Visible = false;
             connection.Controls.Add(general);
         }
@@ -119,6 +131,7 @@ internal class MainSettingsForm : GameFoxForm
     {
         if (IsDisposed) return;
         rendering = true;
+        minimizeWhenReady.Checked = controller.Settings.MinimizeToTrayWhenReady;
         modelFields.ShowChoice(controller.ChatModelChannel, controller.ChatModelChoice, controller.CanChooseChatModel);
         var reasoning = controller.ActiveClaw is { CanEdit: true } claw ? claw.CurrentReasoning : null;
         clawReasoning.ShowReasoning(reasoning, null, controller.CanSetClawEffort, reasoning?.Effective is { } effectiveLevel

@@ -248,7 +248,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         if (File.Exists(path + ".tmp")) File.Delete(path + ".tmp");
     }
 
-    internal bool SignIn(Uri endpoint)
+    internal async Task<bool> SignInAsync(Uri endpoint, bool modal = false, CancellationToken token = default)
     {
         using var window = new GameFoxForm { Text = "Sign in to Hermes · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent };
         const int SignInWidth = 860, SignInHeight = 620;
@@ -274,7 +274,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             if (lifetime.IsCancellationRequested || finishing) return;
             finishing = true;
             failure = error;
-            window.BeginInvoke(() => window.DialogResult = error == null ? DialogResult.OK : DialogResult.Abort);
+            window.BeginInvoke(() => { if (!window.IsDisposed) window.Close(); });
         }
         void Navigating(object? sender, CoreWebView2NavigationStartingEventArgs args)
         {
@@ -336,9 +336,17 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             lifetime.Cancel();
             if (view?.CoreWebView2 != null) view.CoreWebView2.NavigationStarting -= Navigating;
         };
-        var result = window.ShowDialog();
+        if (modal) window.ShowDialog();
+        else
+        {
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            window.FormClosed += (_, _) => closed.TrySetResult();
+            window.Show(Form.ActiveForm);
+            using var registration = token.Register(window.Close);
+            await closed.Task;
+        }
         if (failure != null) throw new IOException(failure);
-        return result == DialogResult.OK;
+        return finishing;
     }
 
     public void Dispose() => http.Dispose();
