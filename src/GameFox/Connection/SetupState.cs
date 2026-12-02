@@ -535,6 +535,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         ServicePhase phase = ServicePhase.Preparing;
         try
         {
+            token.ThrowIfCancellationRequested();
+            if (game == null) AnnounceHandshakeStart();
             return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(targetChat ?? Settings.ConversationId, game, deadline.Token,
                 progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline, requireName: manageLifecycle,
                 introductionMessageId: introductionMessageId), token,
@@ -555,7 +557,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         if (_reconnecting || _preparingExit) return;
         if (_connecting && progress is { Kind: "connection", Phase: ServicePhase.Sending } && !AttemptCancelled)
+        {
             _accessibleChat = Settings.ConversationId;
+            // Some web chats finish loading only as the transport checks the composer before Send.
+            AnnounceHandshakeStart();
+        }
         SetCheckProgress(ConnectionState.CheckingExchange, provider.DescribeProgress(progress));
     }
 

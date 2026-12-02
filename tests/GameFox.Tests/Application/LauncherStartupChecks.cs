@@ -1,4 +1,5 @@
 using GameFox.Desktop;
+using System.Runtime.InteropServices;
 using ElementHost = System.Windows.Forms.Integration.ElementHost;
 
 internal static partial class LauncherChecks
@@ -11,6 +12,9 @@ internal static partial class LauncherChecks
         public readonly Stage3SelfTest.FakeProcesses Processes = new();
         public readonly List<string> Errors = [];
         public int Notifications;
+        public int BackgroundNotices;
+        public readonly List<string> Attention = [];
+        public bool ReadyDuringHandshake, VisibleAtReady;
         public bool ErrorOwnedByVisibleLauncher;
         readonly System.Windows.Forms.Timer dialogs = new() { Interval = 20 };
 
@@ -21,7 +25,12 @@ internal static partial class LauncherChecks
                 new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
             Window = new(Controller, () => { });
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
-            Window.ConnectTray(() => Notifications++);
+            Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
+            Controller.ReadyForAttachment += () =>
+            {
+                ReadyDuringHandshake = Controller.BackgroundHandshake && !Controller.LauncherConnected && Controller.CanAttach;
+                VisibleAtReady = Window.Visible;
+            };
             dialogs.Tick += (_, _) =>
             {
                 if (Window.OwnedForms.OfType<StartupErrorForm>().FirstOrDefault(f => f.Visible) is not { } error) return;
@@ -48,6 +57,49 @@ internal static partial class LauncherChecks
         }
 
         public void Dispose() { dialogs.Dispose(); Window.Dispose(); Controller.Dispose(); }
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern nint SendMessageW(nint window, int message, nint wParam, nint lParam);
+
+    static nint CaptionClosePoint(Form window)
+    {
+        var bounds = window.Bounds;
+        var button = SystemInformation.CaptionButtonSize;
+        for (int y = bounds.Top; y < bounds.Top + button.Height * 2; y++)
+        for (int x = bounds.Right - 1; x >= bounds.Right - button.Width * 2; x--)
+        {
+            nint point = (y << 16) | (ushort)x;
+            if (SendMessageW(window.Handle, 0x84, 0, point) == 20) return point;
+        }
+        throw new InvalidOperationException("The launcher's close button was unavailable.");
+    }
+
+    static void CheckTrayClose(StartupRun run, Action<string, bool> check)
+    {
+        SendMessageW(run.Window.Handle, 0x112, 0xF060, CaptionClosePoint(run.Window));
+        check("The caption close button hides the launcher and sends one still-running reminder",
+            !run.Window.Visible && !run.Window.IsDisposed && run.BackgroundNotices == 1);
+        run.Window.OpenLauncher();
+        run.Window.Close();
+        check("A programmatic close hides without the caption reminder", !run.Window.Visible && run.BackgroundNotices == 1);
+        run.Window.OpenLauncher();
+        run.Window.Hide();
+        check("An ordinary hide is silent", run.BackgroundNotices == 1 && run.Attention.Count == 0 && run.Notifications == 0);
+        run.Window.OpenLauncher();
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Fixture menu item");
+        int opens = 0;
+        using var tray = new GameFoxTray(menu, () => opens++);
+        check("Windows Shell accepts a balloon with the GameFox custom icon", tray.Notify("GameFox tray check", "Checking the GameFox notification icon."));
+        SendMessageW(tray.Handle, 0x8001, 0, (1 << 16) | 0x405);
+        SendMessageW(tray.Handle, 0x8001, 0, (1 << 16) | 0x203);
+        SendMessageW(tray.Handle, 0x8001, 0, (1 << 16) | 0x401);
+        check("Balloon click, tray double-click and keyboard activation open the launcher", opens == 3);
+        SendMessageW(tray.Handle, 0x8001, (80 << 16) | 80, (1 << 16) | 0x7B);
+        check("The shell context-menu callback opens the tray menu", menu.Visible);
+        menu.Close();
     }
 
     internal static async Task CheckStartupAsync(string directory, Action<string, bool> check)
@@ -81,6 +133,7 @@ internal static partial class LauncherChecks
             using (var first = Launch())
             {
                 await first.Window.StartAsync();
+                CheckTrayClose(first, check);
                 check("First launch opens with automatic connection off, minimize on and no handshake",
                     first.Window.Visible && !first.Controller.Settings.ConnectOnStartup && first.Controller.Settings.MinimizeToTrayWhenReady &&
                     !first.Controller.LauncherConnected && first.Errors.Count == 0 && web.Requests.Count == 0);
@@ -163,6 +216,8 @@ internal static partial class LauncherChecks
                 store.Save(baseline with { ConnectOnStartup = automatic, MinimizeToTrayWhenReady = minimize });
                 int before = Handshakes(id);
                 using var run = Launch();
+                int handshakesAtReady = -1;
+                run.Controller.ReadyForAttachment += () => handshakesAtReady = Handshakes(id);
                 await run.Window.StartAsync();
                 if (!automatic)
                 {
@@ -174,7 +229,9 @@ internal static partial class LauncherChecks
                 var saved = store.Load();
                 check($"{id} automatic={automatic} minimize={minimize} confirms the prepared destination exactly once",
                     saved.ConversationId == draft.ChatId && saved.Scope == draft.Scope && run.Notifications == 1 && run.Errors.Count == 0 &&
-                    run.Window.Visible == !minimize && Handshakes(id) == before + 1 &&
+                    run.ReadyDuringHandshake && handshakesAtReady == before &&
+                    run.VisibleAtReady == !minimize && run.Window.Visible == !minimize &&
+                    run.BackgroundNotices == 0 && run.Attention.Count == 0 && Handshakes(id) == before + 1 &&
                     (id != CodexProvider.Id || run.Controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "high")) &&
                     (id != HermesProvider.Id || hermes.Level("beta", draft.ChatId!) == "high") &&
                     (id != OpenClawProvider.Id || saved.OpenClawSessionId == "physical-b"));
@@ -210,21 +267,20 @@ internal static partial class LauncherChecks
                     await Until(() => Handshakes(id) > before && cancel.Controller.CanAttach &&
                         (id != CodexProvider.Id || File.Exists(gate + ".entered")) &&
                         (id != webId || cancel.Controller.HandshakeStatus.StartsWith("Verified")));
-                    check($"{id} pending completion allows early Attach, locks the destination and keeps the window visible",
-                        cancel.Notifications == 0 && cancel.Window.Visible && !cancel.View.Provider.IsEnabled && Equals(cancel.View.Primary.Content, "Cancel"));
-                    cancel.Window.Hide();
+                    check($"{id} automatic connection announces and hides at handshake start while Attach is available",
+                        cancel.Notifications == 1 && !cancel.Window.Visible && cancel.BackgroundNotices == 0 && !cancel.View.Provider.IsEnabled && Equals(cancel.View.Primary.Content, "Cancel"));
                     cancel.Window.OpenLauncher();
                     check($"{id} reopening during automatic connection retains Cancel and the same locked destination",
                         Equals(cancel.View.Primary.Content, "Cancel") && !cancel.View.Conversation.IsEnabled &&
-                        cancel.View.Startup.IsEnabled && cancel.Notifications == 0 && Handshakes(id) == before + 1);
+                        cancel.View.Startup.IsEnabled && cancel.Notifications == 1 && Handshakes(id) == before + 1);
                     Toggle(cancel.View.Startup);
                     check($"{id} toggling startup during the attempt preserves Cancel", !store.Load().ConnectOnStartup && cancel.Controller.ConnectingFromLauncher);
                     Toggle(cancel.View.Startup);
                     if (id == webId)
                     {
                         attaching = cancel.Controller.AttachAsync(cancel.Processes.Process);
-                        check("A synthetic game can attach during automatic connection before the ready notification",
-                            cancel.Controller.GameReady && cancel.Notifications == 0 && cancel.Window.Visible);
+                        check("A synthetic game can attach after the ready notification with the handshake pending",
+                            cancel.Controller.GameReady && cancel.Notifications == 1 && cancel.Window.Visible);
                     }
                     Invoke(cancel.View.Primary);
                     await Until(() => cancel.Controller.CancellingConnection || !cancel.Controller.ConnectingFromLauncher);
@@ -238,7 +294,7 @@ internal static partial class LauncherChecks
                 if (attaching != null) await attaching;
                 await Until(() => cancel.View.Primary.IsEnabled && cancel.Controller.PickerReady);
                 check($"{id} late completion after explicit Cancel stays disconnected, visible and silent",
-                    cancel.Notifications == 0 && cancel.Errors.Count == 0 && cancel.Window.Visible && !cancel.Controller.LauncherConnected &&
+                    cancel.Notifications == 1 && cancel.Attention.Count == 0 && cancel.Errors.Count == 0 && cancel.Window.Visible && !cancel.Controller.LauncherConnected &&
                     cancel.View.Status.Text == "Ready to connect" && store.Load().ConnectOnStartup && Handshakes(id) == before + 1);
                 await cancel.Controller.PrepareExitAsync();
             }
@@ -256,13 +312,13 @@ internal static partial class LauncherChecks
                 await failed.Window.StartAsync();
                 string reason = id switch { HermesProvider.Id => "agent or profile", OpenClawProvider.Id => "session changed", _ => "saved conversation is unavailable" };
                 check($"{id} unavailable saved choice opens one owned error with its actual reason",
-                    failed.Errors.Count == 1 && failed.Errors[0].Contains(reason) && failed.ErrorOwnedByVisibleLauncher && failed.Window.Visible &&
+                    failed.Errors.Count == 1 && failed.Attention.SequenceEqual(failed.Errors) && failed.Errors[0].Contains(reason) && failed.ErrorOwnedByVisibleLauncher && failed.Window.Visible &&
                     failed.Notifications == 0 && failed.View.Conversation.SelectedItem == null && Handshakes(id) == before &&
                     (id != HermesProvider.Id || failed.Controller.PickerScope.AgentId == "alpha"));
                 failed.Window.OpenLauncher();
                 await failed.Controller.MonitorAsync();
                 check($"{id} manual recovery stays available after dismissal without repeating the startup error", failed.View.Conversation.IsEnabled &&
-                    failed.Errors.Count == 1 && Handshakes(id) == before);
+                    failed.Errors.Count == 1 && failed.Attention.Count == 1 && Handshakes(id) == before);
                 await failed.Controller.PrepareExitAsync();
             }
         }
@@ -285,7 +341,7 @@ internal static partial class LauncherChecks
                     signedOut.Window.OwnedForms.Single(f => f.Text.Contains("Sign in")).Close();
                     await starting;
                     check("Explicitly closing Codex login keeps GameFox open without reporting a startup failure",
-                        signedOut.Errors.Count == 0 && signedOut.Notifications == 0 && signedOut.Window.Visible &&
+                            signedOut.Errors.Count == 0 && signedOut.Attention.Count == 0 && signedOut.Notifications == 0 && signedOut.Window.Visible &&
                         Equals(signedOut.View.Primary.Content, "Sign in") && signedOut.View.Primary.IsEnabled);
                 }
                 finally { File.Delete(loginGate); }
@@ -297,7 +353,7 @@ internal static partial class LauncherChecks
             int before = Handshakes(CodexProvider.Id);
             using (File.Open(Path.Combine(root, thread + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 await busy.Window.StartAsync();
-            check("A busy Codex writer reports the recovery action in the startup dialog", busy.Errors.Count == 1 &&
+            check("A busy Codex writer reports the recovery action in the startup dialog and tray", busy.Errors.Count == 1 && busy.Attention.SequenceEqual(busy.Errors) &&
                 busy.Errors[0].Contains("quit the Codex desktop app") && busy.Window.Visible && busy.Notifications == 0 && Handshakes(CodexProvider.Id) == before);
             Invoke(busy.View.Primary);
             await Until(() => Equals(busy.View.Primary.Content, "Disconnect"));
@@ -314,6 +370,13 @@ internal static partial class LauncherChecks
             int before = Handshakes(id);
             var starting = auth.Window.StartAsync();
             await Until(() => auth.Controller.SigningIn);
+            if (id == webId)
+            {
+                SendMessageW(auth.Window.Handle, 0x112, 0xF060, CaptionClosePoint(auth.Window));
+                check("Closing the main window during automatic sign-in suppresses the still-running reminder",
+                    !auth.Window.Visible && auth.BackgroundNotices == 0 && auth.Notifications == 0);
+                auth.Window.OpenLauncher();
+            }
             Toggle(auth.View.Startup);
             check($"{id} sign-in keeps the actual launcher editable for startup only",
                 auth.Window.Enabled && auth.View.Startup.IsEnabled && !store.Load().ConnectOnStartup &&
@@ -391,14 +454,21 @@ internal static partial class LauncherChecks
             {
                 var starting = timeout.Window.StartAsync();
                 await Until(() => timeout.Controller.BackgroundHandshake && web.Requests.Count == before + 1);
-                timeout.Window.Hide();
+                check("Automatic timeout fixture hides at the start without a background reminder",
+                    !timeout.Window.Visible && timeout.BackgroundNotices == 0 && timeout.Notifications == 1);
                 await starting;
             }
             finally { web.HandshakeGate = null; login.PageAt = null; }
             check("Off-sidebar B receives the handshake; its timeout shows the actual deadline and keeps GameFox open",
                 web.Requests.Count == before + 1 && web.Requests.Last().ConversationId == Created &&
                 timeout.Errors.Count == 1 && timeout.Errors[0].Contains("within 1 second") && timeout.Window.Visible &&
-                timeout.ErrorOwnedByVisibleLauncher && timeout.Notifications == 0);
+                timeout.ErrorOwnedByVisibleLauncher && timeout.Notifications == 1 && timeout.Attention.SequenceEqual(timeout.Errors));
+            web.FailHandshake = true;
+            Invoke(timeout.View.Primary);
+            await Until(() => timeout.Attention.Count == 2 && timeout.Controller.PickerReady && timeout.View.Primary.IsEnabled);
+            check("Manual handshake failure reopens the launcher and sends one attention notification with the actual cause",
+                timeout.Window.Visible && timeout.Errors.Count == 1 && timeout.Attention.Last().Contains("Local handshake failure") &&
+                timeout.BackgroundNotices == 0 && timeout.Notifications == 2);
             await timeout.Controller.PrepareExitAsync();
         }
         store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = true });
@@ -412,7 +482,7 @@ internal static partial class LauncherChecks
             finally { login.Error = null; login.State = "signedIn"; }
             check("A terminal sign-in error closes login, explains its cause once and leaves Sign in available",
                 !login.SignInVisible && denied.Errors.Count == 1 && denied.Errors[0].Contains("fixture authorization service") &&
-                denied.Window.Visible && denied.Notifications == 0 && Equals(denied.View.Primary.Content, "Sign in") && denied.View.Primary.IsEnabled);
+                denied.Window.Visible && denied.Notifications == 0 && denied.Attention.SequenceEqual(denied.Errors) && Equals(denied.View.Primary.Content, "Sign in") && denied.View.Primary.IsEnabled);
             await denied.Controller.PrepareExitAsync();
         }
         using (var pending = launch())
@@ -426,12 +496,13 @@ internal static partial class LauncherChecks
                 var attach = pending.Controller.AttachAsync(pending.Processes.Process);
                 await Until(() => pending.Controller.CanSend);
                 await pending.Controller.SendTextAsync("An explicitly queued fixture turn");
-                check("An early Attach and an explicit waiting turn leave the launcher open during handshake",
-                    pending.Controller.HasQueuedMessage && pending.Notifications == 0 && pending.Window.Visible);
+                check("An early Attach and a waiting turn use the connection announced at handshake start",
+                    pending.Controller.HasQueuedMessage && pending.Notifications == 1 && !pending.Window.Visible);
+                pending.Window.OpenLauncher();
                 web.HandshakeGate.SetResult(true);
                 await Until(() => gameplay.User.LastRequest != null);
-                check("Verified startup reports ready once while the ordinary reply is pending", pending.Notifications == 1 && !pending.Window.Visible);
-                pending.Window.OpenLauncher();
+                check("Handshake completion leaves a manually reopened launcher visible without another notification",
+                    pending.Notifications == 1 && pending.Window.Visible && pending.BackgroundNotices == 0);
                 check("The tray reopens with Disconnect while an ordinary reply is pending",
                     Equals(pending.View.Primary.Content, "Disconnect") && !pending.View.Conversation.IsEnabled);
                 gameplay.User.UploadReady.SetResult(true);

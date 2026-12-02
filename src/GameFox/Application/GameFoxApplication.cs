@@ -2,15 +2,13 @@ internal sealed class GameFoxApplication : ApplicationContext
 {
     readonly SetupController controller;
     readonly LauncherForm settings;
-    readonly NotifyIcon tray;
-    readonly Icon trayIcon = new(GameFoxForm.ApplicationIcon, SystemInformation.SmallIconSize);
+    readonly GameFoxTray tray;
     readonly ToolStripMenuItem overlayItem;
     readonly OverlayController overlay;
     const int MonitorIntervalMs = 5_000;
     readonly System.Windows.Forms.Timer monitor = new() { Interval = MonitorIntervalMs };
     bool exiting;
     bool exitRequested;
-    ConnectionState lastState;
 
     internal static string PrivateDirectory => Path.Combine(AppContext.BaseDirectory, "private");
 
@@ -35,18 +33,15 @@ internal sealed class GameFoxApplication : ApplicationContext
         overlayItem.Click += (_, _) => controller.SetOverlay(!controller.Settings.OverlayEnabled);
         menu.Items.Add(overlayItem);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
-        tray = new NotifyIcon { Icon = trayIcon, Text = "GameFox — starting", ContextMenuStrip = menu, Visible = true };
-        tray.DoubleClick += (_, _) => ShowSettings();
-        tray.BalloonTipClicked += (_, _) => ShowSettings();
-        const int overlayWarningDurationMs = 6_000;
-        overlay = new OverlayController(controller, processes, message => tray.ShowBalloonTip(overlayWarningDurationMs, "GameFox", message, ToolTipIcon.Warning));
+        tray = new GameFoxTray(menu, ShowSettings);
+        overlay = new OverlayController(controller, processes, message => tray.Notify("GameFox", message, warning: true));
         settings.FormClosing += (_, e) => {
-            if (!exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; settings.Hide(); }
-            else if (!exiting) ExitThread();
+            if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
         };
         controller.Changed += StateChanged;
-        const int ReadyNotificationDurationMs = 6_000;
-        settings.ConnectTray(() => tray.ShowBalloonTip(ReadyNotificationDurationMs, "GameFox", "GameFox is ready.", ToolTipIcon.Info));
+        settings.ConnectTray(() => tray.Notify("GameFox", "GameFox is ready."),
+            reason => tray.Notify("GameFox needs your attention", reason, warning: true),
+            () => tray.Notify("GameFox", "GameFox is still running in the system tray."));
         monitor.Tick += async (_, _) => await controller.MonitorAsync();
         // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
@@ -63,12 +58,8 @@ internal sealed class GameFoxApplication : ApplicationContext
         overlayItem.Checked = controller.Settings.OverlayEnabled;
         overlayItem.Text = controller.Settings.OverlayEnabled ? "Overlay On" : "Overlay Off";
         overlayItem.Enabled = true;
-        tray.Text = controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
-            ? "GameFox — " + controller.State : "GameFox";
-        const int connectionWarningDurationMs = 7_000;
-        if (controller.State != lastState && controller.ConnectionNeedsAttention && !controller.CancellingConnection && !settings.RestoringConnection)
-            tray.ShowBalloonTip(connectionWarningDurationMs, "GameFox — connection needs attention", controller.Message, ToolTipIcon.Warning);
-        lastState = controller.State;
+        tray.UpdateTip(controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
+            ? "GameFox — " + controller.State : "GameFox");
     }
 
     protected override void ExitThreadCore()
@@ -89,8 +80,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         exiting = true; monitor.Stop(); monitor.Dispose();
         controller.Changed -= StateChanged;
         overlay.Dispose();
-        tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose();
-        trayIcon.Dispose();
+        tray.Dispose();
         controller.Dispose(); settings.Dispose();
         base.ExitThreadCore();
     }

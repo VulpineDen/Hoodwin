@@ -1,4 +1,5 @@
 using System.Windows.Forms.Integration;
+using System.Runtime.InteropServices;
 using GameFox.Desktop;
 
 internal sealed class LauncherForm : GameFoxForm
@@ -9,6 +10,9 @@ internal sealed class LauncherForm : GameFoxForm
     GameFoxForm? codexLogin;
     MainSettingsForm? preferences;
     bool minimumUpdateQueued;
+    event Action<string>? StartupFailed;
+    bool captionClose;
+    bool hiddenForHandshake;
 
     internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null)
     {
@@ -37,23 +41,77 @@ internal sealed class LauncherForm : GameFoxForm
         var failure = await view.StartAsync();
         if (failure == null || IsDisposed || controller.EndingApplication) return;
         OpenLauncher();
+        StartupFailed?.Invoke(failure);
         using var dialog = new StartupErrorForm(failure);
         dialog.ShowDialog(this);
     }
 
-    internal void OpenLauncher() { Show(); WindowState = FormWindowState.Normal; Activate(); }
-    internal bool RestoringConnection => view.RestoringConnection;
-
-    internal void ConnectTray(Action notifyReady)
+    internal void OpenLauncher() { hiddenForHandshake = false; Show(); WindowState = FormWindowState.Normal; Activate(); }
+    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning)
     {
-        controller.ConnectionVerified += OnReady;
-        Disposed += (_, _) => controller.ConnectionVerified -= OnReady;
+        ConnectionState lastState = controller.State;
+        controller.ReadyForAttachment += OnReady;
+        controller.ConnectionVerified += FinishHandshake;
+        controller.Changed += OnStateChanged;
+        StartupFailed += notifyAttention;
+        FormClosing += OnClose;
+        Disposed += (_, _) =>
+        {
+            controller.ReadyForAttachment -= OnReady;
+            controller.ConnectionVerified -= FinishHandshake;
+            controller.Changed -= OnStateChanged;
+            StartupFailed -= notifyAttention;
+            FormClosing -= OnClose;
+        };
         void OnReady()
         {
             notifyReady();
-            if (controller.Settings.MinimizeToTrayWhenReady) Hide();
+            if (controller.Settings.MinimizeToTrayWhenReady && Visible)
+            {
+                hiddenForHandshake = true;
+                Hide();
+            }
+        }
+        void FinishHandshake() => hiddenForHandshake = false;
+        void OnStateChanged()
+        {
+            var previous = lastState;
+            lastState = controller.State;
+            if (previous != lastState && controller.ConnectionNeedsAttention && !controller.EndingApplication &&
+                !controller.CancellingConnection && !view.RestoringConnection)
+            {
+                if (hiddenForHandshake) OpenLauncher();
+                notifyAttention(controller.Message);
+            }
+        }
+        void OnClose(object? sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            Hide();
+            if (captionClose && !view.RestoringConnection && !controller.EndingApplication) notifyStillRunning();
         }
     }
+
+    protected override void WndProc(ref Message message)
+    {
+        const int WmNonClientLeftButtonDown = 0x00A1, WmNonClientHitTest = 0x0084, HitCloseButton = 20;
+        const int WmSystemCommand = 0x0112, SystemClose = 0xF060, SystemCommandMask = 0xFFF0;
+        bool captionCommand = message.Msg == WmSystemCommand && ((long)message.WParam & SystemCommandMask) == SystemClose &&
+            message.LParam != 0 && message.LParam != -1 && SendMessageW(Handle, WmNonClientHitTest, 0, message.LParam) == HitCloseButton;
+        if (captionCommand || message.Msg == WmNonClientLeftButtonDown && message.WParam == HitCloseButton)
+        {
+            // Windows tracks the caption press and sends Close only if it is released on the button.
+            bool previous = captionClose;
+            captionClose = true;
+            try { base.WndProc(ref message); }
+            finally { captionClose = previous; }
+        }
+        else base.WndProc(ref message);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern nint SendMessageW(nint window, int message, nint wParam, nint lParam);
 
     void QueueMinimumSizeUpdate()
     {

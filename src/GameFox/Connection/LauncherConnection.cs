@@ -4,6 +4,7 @@ internal sealed partial class SetupController
     {
         public readonly bool Create = create;
         public bool Cancelled;
+        public bool AnnouncedReadiness;
         public bool Verified;
         public bool InCreation;
         public string? CreatedId;
@@ -20,6 +21,16 @@ internal sealed partial class SetupController
     internal void SetConnectOnStartup(bool enabled) => ApplySettings(Settings with { ConnectOnStartup = enabled });
     internal void SetMinimizeToTrayWhenReady(bool enabled) => ApplySettings(Settings with { MinimizeToTrayWhenReady = enabled });
     internal bool EndingApplication => _preparingExit || _lifetime.IsCancellationRequested;
+    internal event Action? ReadyForAttachment;
+
+    void AnnounceHandshakeStart()
+    {
+        if (_attempt is not { Cancelled: false, AnnouncedReadiness: false } attempt ||
+            !_connecting || !_connectionActive || _reconnecting || EndingApplication ||
+            _accessibleChat == null || _accessibleChat != Settings.ConversationId) return;
+        attempt.AnnouncedReadiness = true;
+        ReadyForAttachment?.Invoke();
+    }
 
     internal ITransportProvider LauncherStartProvider => Providers.FirstOrDefault(p => p.DefaultScope.ProviderId == Settings.LastLauncherProvider)
         ?? provider;
