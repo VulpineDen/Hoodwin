@@ -16,7 +16,8 @@ internal static partial class LauncherChecks
         using var claw = new OpenClawFixture();
         var web = new LoginBrowser { State = "signedIn", Chats = [new(Saved, "Same title"), new(Created, "Same title")] };
         var connection = new LifecycleSelfTest.FakeBrowser();
-        var providers = new ProviderCatalog(new ChatGptProvider(connection, connection, () => web),
+        var providers = new ProviderCatalog(new ChatGptProvider(connection, connection, () => new LoginBrowser
+            { PageAt = path => web.PageAt?.Invoke(path) ?? new(web.State, web.Chats, "/") }),
             new CodexProvider(new CodexCli(() => [], _ => Task.FromResult<string?>(null)), root),
             new HermesProvider(new HermesAccess(root, hermes.Handler())), new OpenClawProvider(new(root)));
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
@@ -84,6 +85,34 @@ internal static partial class LauncherChecks
                 from = to;
             }
 
+            bool showSidebar = false;
+            int threadReads = 0;
+            web.PageAt = path =>
+            {
+                if (path == "/") return new("signedIn", showSidebar ? web.Chats : [], "/");
+                threadReads++;
+                return new("unavailable", [], path);
+            };
+            var returning = Switch(webId);
+            await Until(() => controller.PickerReady && view.NewChat.IsEnabled && controller.PickerScope.ProviderId == webId);
+            check("Web authorization is usable before sidebar hydration and the previous chat is still unselected",
+                !returning.IsCompleted && Chat() == null && !view.Primary.IsEnabled);
+            showSidebar = true;
+            await returning;
+            check("A delayed sidebar restores the exact listed conversation without opening its thread",
+                Chat() == Created && view.Primary.IsEnabled && threadReads == 0);
+            await Switch(OpenClawProvider.Id);
+            showSidebar = false;
+            returning = Switch(webId);
+            await Until(() => controller.PickerReady && controller.PickerScope.ProviderId == webId && view.NewChat.IsEnabled);
+            Toggle(view.NewChat);
+            showSidebar = true;
+            await returning;
+            check("A new-chat choice made while the sidebar loads takes precedence over delayed restoration",
+                view.NewChat.IsChecked == true && view.Primary.IsEnabled && Chat() == null);
+            Toggle(view.NewChat);
+            web.PageAt = null;
+            await Switch(OpenClawProvider.Id);
             view.GatewayLevels.SelectedItem = "high";
             await Switch(CodexProvider.Id);
             Invoke(view.AnotherFolder);

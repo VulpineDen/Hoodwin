@@ -43,8 +43,11 @@
   const state = verification ? 'verification' : login ? 'signIn' : unavailable ? 'unavailable' : account && composer ? 'signedIn' : 'loading';
   const snapshot = { state, chats, path: location.pathname, pageTitle: document.title.trim().slice(0, maxChatTitleChars) };
   // A deleted thread can briefly show an authenticated composer at its old URL.
+  const threadMarker = metadataOnly
+    ? 'main [data-message-author-role], main [data-chatgpt-search-unit-key$=":user"], main [data-chatgpt-search-unit-key$=":assistant"]'
+    : 'main [data-message-author-role]';
   snapshot.waitingForThread = state === 'signedIn' && location.pathname.startsWith('/c/') &&
-    !document.querySelector('main [data-message-author-role]');
+    !document.querySelector(threadMarker);
   if (metadataOnly) return snapshot;
   const text = editor?.innerText || editor?.value || '';
   const attachment = [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||

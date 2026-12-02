@@ -88,6 +88,12 @@ internal sealed class WebViewHarness : Form
         using var threadPage = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
         results.Check("picker recognizes a loaded conversation at that URL without reading the message text",
             !threadPage.RootElement.GetProperty("waitingForThread").GetBoolean());
+        await Eval("const message = document.querySelector('main article'); message.removeAttribute('data-message-author-role');" +
+            "message.setAttribute('data-chatgpt-search-unit-key','fixture:assistant');" +
+            "for (const key of ['innerText','textContent']) Object.defineProperty(message,key,{get(){throw Error('message_read')}})");
+        using var searchUnit = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
+        results.Check("picker recognizes the current ChatGPT message marker without reading the transcript",
+            searchUnit.RootElement.GetProperty("state").GetString() == "signedIn" && !searchUnit.RootElement.GetProperty("waitingForThread").GetBoolean());
         await CheckLauncherSignInAsync();
     }
 

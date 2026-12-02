@@ -156,55 +156,31 @@ internal sealed partial class SetupController
                     ? new("unavailable", [], null, true, null) : await channel.OpenAsync(scope, null, token);
             }
             token.ThrowIfCancellationRequested();
-            if (selected is ChatGptProvider && view?.State == "signedIn" && _webChatToVerify is { } previousId)
+            bool firstWebSnapshot = _launcherOwnsSelection && !PickerReady && selected is ChatGptProvider;
+            ApplyPickerView(selected, channel, scope, view, poll, activeTitleRevision);
+            if (selected is not ChatGptProvider web || view?.State != "signedIn" || !PickerReady) return;
+
+            // ChatGPT can render a signed-in composer before it populates the sidebar.
+            if (firstWebSnapshot && view.Chats.Length == 0)
             {
-                if (!view.Chats.Any(chat => chat.Id == previousId))
-                    view = await VerifyUnlistedWebChatAsync(channel, scope, previousId, token);
+                Changed?.Invoke();
+                view = await WaitForSidebarAsync(channel, view, token);
                 token.ThrowIfCancellationRequested();
-                if (view?.State == "signedIn") _webChatToVerify = null;
+                ApplyPickerView(selected, channel, scope, view, poll, activeTitleRevision);
+                if (!PickerReady || view.State != "signedIn") return;
             }
-            if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
+            if (_webChatToVerify is not { } previousId) return;
+            if (!view.Chats.Any(chat => chat.Id == previousId))
             {
-                SigningIn = false;
-                if (view?.State != "signedIn") { PickerSignInFailed(channel, "Sign-in window closed. Choose Sign in to try again."); return; }
+                Changed?.Invoke();
+                var verified = await VerifyUnlistedWebChatAsync(web, previousId, token);
+                token.ThrowIfCancellationRequested();
+                view = await channel.ReadAsync(token);
+                token.ThrowIfCancellationRequested();
+                if (view.State == "signedIn") _verifiedUnlistedWebChat = verified;
+                ApplyPickerView(selected, channel, scope, view, poll, activeTitleRevision);
             }
-            // A manual sign-in can pass through a loading page between timer ticks.
-            if (poll && view?.State == "loading") return;
-            PickerReady = view?.State == "signedIn";
-            if (PickerReady && PickerSignInRequired) { SigningIn = false; channel.HideSignIn(); }
-            if (SigningIn && view?.State is not ("signedIn" or "signIn" or "verification"))
-            {
-                PickerSignInFailed(channel, view?.ErrorMessage ?? "The sign-in page reported an error. Choose Sign in to try again.");
-                return;
-            }
-            PickerSignInRequired = view?.State is "signIn" or "verification";
-            PickerFailed = !PickerReady && !PickerSignInRequired;
-            var chats = PickerReady ? view!.Chats : [];
-            if (selected is ChatGptProvider && _verifiedUnlistedWebChat is { } verified)
-            {
-                if (!PickerReady)
-                {
-                    _webChatToVerify = verified.Id;
-                    _verifiedUnlistedWebChat = null;
-                }
-                else if (!chats.Any(chat => chat.Id == verified.Id)) chats = [.. chats, verified];
-            }
-            if (!PickerChats.SequenceEqual(chats)) PickerChats = chats;
-            if (selected is HermesProvider && scope == Settings.Scope && Settings.ConversationId is { } id &&
-                chats.FirstOrDefault(c => c.Id == id) is { } activeRow && !string.IsNullOrWhiteSpace(activeRow.Title) &&
-                activeRow.Title != id && ActiveHermes?.TitleRevision == activeTitleRevision)
-            {
-                ActiveHermes?.RememberTitle(activeRow.Title);
-                SaveHermesTitle(activeRow.Title);
-            }
-            PickerMessage = PickerReady ? "Select an existing chat or start a new chat." :
-                PickerSignInRequired && channel is OpenClawChannel claw ? claw.AccessMessage :
-                PickerSignInRequired && selected is CodexProvider ? "Sign in using the local Codex client, then refresh." :
-                PickerSignInRequired && selected is HermesProvider ? "Sign in to load Hermes profiles and chats." :
-                PickerSignInRequired ? "Complete sign-in, then refresh the list." :
-                selected is HermesProvider && PickerAgents.Count == 0 ? "Signed in, but this Webapp has no accessible profiles." :
-                "Conversations are unavailable. Refresh to try again.";
-            if (PickerReady) RememberPickerUrl(scope);
+            if (view.State == "signedIn") _webChatToVerify = null;
         }
         catch (Exception) when (channel != _pickerChannel || _lifetime.IsCancellationRequested) { }
         catch (Exception ex)
@@ -225,18 +201,81 @@ internal sealed partial class SetupController
         }
     }
 
-    async Task<DestinationView?> VerifyUnlistedWebChatAsync(IDestinationChannel picker, ProviderScope scope, string id, CancellationToken token)
+    void ApplyPickerView(ITransportProvider selected, IDestinationChannel channel, ProviderScope scope,
+        DestinationView? view, bool poll, long? activeTitleRevision)
     {
-        DestinationView? target;
-        try { target = await picker.OpenAsync(scope, id, token); }
-        catch (IOException) { target = null; } // A single inaccessible link should leave the rest of the picker usable.
-        token.ThrowIfCancellationRequested();
-        if (target?.State is "signIn" or "verification" or "authError") return target;
-        var home = await picker.OpenAsync(scope, null, token);
-        token.ThrowIfCancellationRequested();
-        if (home?.State == "signedIn" && target is { State: "signedIn", WaitingForThread: false } && target.Matches(id))
-            _verifiedUnlistedWebChat = new(id, target.Title ?? id);
-        return home;
+        if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
+        {
+            SigningIn = false;
+            if (view?.State != "signedIn") { PickerSignInFailed(channel, "Sign-in window closed. Choose Sign in to try again."); return; }
+        }
+        // A manual sign-in can pass through a loading page between timer ticks.
+        if (poll && view?.State == "loading") return;
+        PickerReady = view?.State == "signedIn";
+        if (PickerReady && PickerSignInRequired) { SigningIn = false; channel.HideSignIn(); }
+        if (SigningIn && view?.State is not ("signedIn" or "signIn" or "verification"))
+        {
+            PickerSignInFailed(channel, view?.ErrorMessage ?? "The sign-in page reported an error. Choose Sign in to try again.");
+            return;
+        }
+        PickerSignInRequired = view?.State is "signIn" or "verification";
+        PickerFailed = !PickerReady && !PickerSignInRequired;
+        var chats = PickerReady ? view!.Chats : [];
+        if (selected is ChatGptProvider && _verifiedUnlistedWebChat is { } verified)
+        {
+            if (!PickerReady)
+            {
+                _webChatToVerify = verified.Id;
+                _verifiedUnlistedWebChat = null;
+            }
+            else if (!chats.Any(chat => chat.Id == verified.Id)) chats = [.. chats, verified];
+        }
+        if (!PickerChats.SequenceEqual(chats)) PickerChats = chats;
+        if (selected is HermesProvider && scope == Settings.Scope && Settings.ConversationId is { } id &&
+            chats.FirstOrDefault(c => c.Id == id) is { } activeRow && !string.IsNullOrWhiteSpace(activeRow.Title) &&
+            activeRow.Title != id && ActiveHermes?.TitleRevision == activeTitleRevision)
+        {
+            ActiveHermes?.RememberTitle(activeRow.Title);
+            SaveHermesTitle(activeRow.Title);
+        }
+        PickerMessage = PickerReady ? "Select an existing chat or start a new chat." :
+            PickerSignInRequired && channel is OpenClawChannel claw ? claw.AccessMessage :
+            PickerSignInRequired && selected is CodexProvider ? "Sign in using the local Codex client, then refresh." :
+            PickerSignInRequired && selected is HermesProvider ? "Sign in to load Hermes profiles and chats." :
+            PickerSignInRequired ? "Complete sign-in, then refresh the list." :
+            selected is HermesProvider && PickerAgents.Count == 0 ? "Signed in, but this Webapp has no accessible profiles." :
+            "Conversations are unavailable. Refresh to try again.";
+        if (PickerReady) RememberPickerUrl(scope);
+    }
+
+    static async Task<DestinationView> WaitForSidebarAsync(IDestinationChannel home, DestinationView view, CancellationToken token)
+    {
+        const int SidebarPollMilliseconds = 200;
+        const int InitialSidebarPolls = 10;
+        for (int attempt = 0; attempt < InitialSidebarPolls && view.State == "signedIn" && view.Chats.Length == 0; attempt++)
+        {
+            await Task.Delay(SidebarPollMilliseconds, token);
+            view = await home.ReadAsync(token);
+        }
+        return view;
+    }
+
+    // Keep the authorized home page available while an off-sidebar link is checked.
+    static async Task<ChatChoice?> VerifyUnlistedWebChatAsync(ChatGptProvider web, string id, CancellationToken token)
+    {
+        const int DirectLinkTimeoutSeconds = 12;
+        using var picker = web.OpenPicker();
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(token);
+        lookup.CancelAfter(TimeSpan.FromSeconds(DirectLinkTimeoutSeconds));
+        try
+        {
+            await picker.InitializeAsync(lookup.Token);
+            var target = await picker.OpenAsync(web.DefaultScope, id, lookup.Token);
+            return target is { State: "signedIn", WaitingForThread: false } && target.Matches(id)
+                ? new(id, target.Title ?? id) : null;
+        }
+        catch (IOException) { return null; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return null; }
     }
 
     Task SelectForConnectionAsync(string input, CodexModelChoice? choice, string? reasoningEffort)

@@ -42,6 +42,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             if (rendering || !controller.CanEditDestination) return;
             if (Conversation.SelectedItem is ChatChoice choice)
             {
+                pendingDraft = null;
                 editingId = choice == ManualEntry;
                 if (!editingId) selectedId = choice.Id;
                 if (Current is OpenClawProvider) selectedClawSessionId = choice.BackingSessionId;
@@ -115,6 +116,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     void StageChanged(object sender, RoutedEventArgs args)
     {
         if (rendering) return;
+        pendingDraft = null;
         if (!Creating) stagedFolder = null;
         notice = null;
         Render();
@@ -147,6 +149,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         var remembered = providerDrafts.GetValueOrDefault(Current!.DefaultScope.ProviderId);
         selectedId = Current.DefaultScope.ProviderId == saved.Scope.ProviderId ? RememberedId : null;
         pendingDraft = remembered ?? (selectedId != null ? new(saved.Scope, selectedId, saved.OpenClawSessionId) : null);
+        if (Current is ChatGptProvider) selectedId = null;
         ClearCodexDraft();
         ResetGatewayAddress(remembered?.Scope);
         Manual.Clear();
@@ -304,7 +307,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
             RenderCodexCard(ready, signedIn, edit, draft);
             RenderGatewayCard(ready, signedIn, edit, draft);
-            if (ready) RememberProviderChoice();
+            if (ready && pendingDraft == null) RememberProviderChoice();
             bool canCancel = attempting && !controller.CancellingConnection;
             bool canDisconnect = connected && !returningToPicker;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";

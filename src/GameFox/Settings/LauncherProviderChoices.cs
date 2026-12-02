@@ -26,8 +26,11 @@ public partial class LauncherView
     ProviderDraft? RestoreProviderChoice()
     {
         var draft = pendingDraft;
-        pendingDraft = null;
         if (draft == null) return null;
+        // The authorized WebView can publish an empty or partial sidebar before the remembered row arrives.
+        if (Current is ChatGptProvider && !draft.NewChat && draft.ChatId != null && draft.Scope == controller.PickerScope &&
+            !controller.PickerChats.Any(row => row.Id == draft.ChatId)) return null;
+        pendingDraft = null;
         selectedId = selectedClawSessionId = null;
         if (draft.Scope != controller.PickerScope) return null;
 
