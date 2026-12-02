@@ -118,6 +118,7 @@ internal sealed partial class SetupController
     async Task PersistCodexCreationAsync(string id, CancellationToken token)
     {
         var next = Settings with { ProvisionalCodexThread = id };
+        if (_launcherOwnsSelection) next = next.RememberAssignedChat(id, null);
         if (next.CodexModelDefaults.TryGetValue(next.Scope.AccountOrEndpoint, out var choice))
             next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, id, choice);
         ApplySettings(next);

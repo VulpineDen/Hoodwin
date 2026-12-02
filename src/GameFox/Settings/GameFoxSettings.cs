@@ -10,11 +10,17 @@ internal sealed record ChatPosition(double X, double Y)
 internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
     CodexModelChoice? ModelChoice = null, string? ReasoningEffort = null, string? BackingSessionId = null);
 
+internal sealed record ProviderDraft(ProviderScope Scope, string? ChatId, string? BackingSessionId,
+    string? ManualInput = null, [property: JsonIgnore] bool NewChat = false, [property: JsonIgnore] string? Folder = null,
+    CodexModelChoice? ThreadModel = null, CodexModelChoice? NewModel = null, string? ChatEffort = null, string? NewEffort = null);
+
 internal sealed record GameFoxSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
+    public string? LastLauncherProvider { get; init; }
+    public Dictionary<string, ProviderDraft> LauncherChoices { get; init; } = [];
     public string? LastOpenClawUrl { get; init; }
     public string? LastHermesUrl { get; init; }
     public string? ConversationId { get; init; }
@@ -54,6 +60,28 @@ internal sealed record GameFoxSettings
     [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, ReasoningEffort: HermesCreationEffort, BackingSessionId: OpenClawSessionId) : null;
 
     public static string? ParseConversation(string value) => ChatGptProvider.ParseId(value);
+
+    internal ProviderDraft? LauncherChoice(string providerId)
+    {
+        if (LauncherChoices.TryGetValue(providerId, out var draft))
+            return draft?.Scope?.ProviderId == providerId && draft.Scope.AcceptsConversationId(null) ? draft : null;
+        // Settings written before per-provider choices contain only the last connected destination.
+        return Scope.ProviderId == providerId && PickerStartScope(Scope) == Scope && (ProvisionalCodexThread ?? ConversationId) is { } id
+            ? new(Scope, id, OpenClawSessionId) : null;
+    }
+
+    internal GameFoxSettings WithLauncherChoice(ProviderDraft choice) => this with
+        { LauncherChoices = new(LauncherChoices) { [choice.Scope.ProviderId] = choice } };
+
+    internal GameFoxSettings RememberAssignedChat(string id, string? backingSessionId)
+    {
+        var draft = LauncherChoices.GetValueOrDefault(Scope.ProviderId);
+        if (draft?.Scope != Scope) draft = new(Scope, null, null);
+        if (draft.ChatId != id || draft.BackingSessionId != backingSessionId)
+            draft = draft with { ManualInput = null, ThreadModel = draft.NewChat ? draft.NewModel : null,
+                ChatEffort = draft.NewChat ? draft.NewEffort : null };
+        return WithLauncherChoice(draft with { ChatId = id, BackingSessionId = backingSessionId, NewChat = false, Folder = null });
+    }
 
     internal ProviderScope PickerStartScope(ProviderScope fallback)
     {
@@ -115,6 +143,7 @@ internal sealed class SettingsStore(string path)
         var json = File.ReadAllText(path);
         var value = JsonSerializer.Deserialize<GameFoxSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
         using var document = JsonDocument.Parse(json);
+        if (value.LauncherChoices == null) value = value with { LauncherChoices = [] };
         if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.SaveHistoryEnabled), out _))
             value = value with { SaveHistoryEnabled = false };
         if (!document.RootElement.TryGetProperty(nameof(GameFoxSettings.ScreenshotHotkey), out _))

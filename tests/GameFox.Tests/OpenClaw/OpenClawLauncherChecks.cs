@@ -225,6 +225,10 @@ internal static partial class LauncherChecks
             view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && store.Load().ConversationId != created.ConversationId &&
             gateway.Calls.Where(c => c.Method == "chat.send").TakeLast(2).Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
             intro.StartsWith("This chat is dedicated") && verify.StartsWith("[GameFox service"));
+        var connectedSettings = store.Load();
+        check("The new physical session replaces the previous launcher choice on disk before disconnect",
+            connectedSettings.LauncherChoices[OpenClawProvider.Id] is { NewChat: false } savedChoice &&
+            savedChoice.ChatId == connectedSettings.ConversationId && savedChoice.BackingSessionId == connectedSettings.OpenClawSessionId);
         await Disconnect();
         foreach (var mode in new[] { "lost-create", "partial-create" })
         {

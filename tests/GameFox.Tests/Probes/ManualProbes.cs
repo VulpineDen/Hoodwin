@@ -51,6 +51,8 @@ internal static class ManualProbes
 
         Func<string, Action<string, bool>, Task> run = mode switch {
             "--chatgpt-picker" when args.Length == 3 => ChatGptPickerLiveCheck.RunAsync,
+            "--chatgpt-picker-restart" when args.Length == 4 => (directory, check) =>
+                ChatGptPickerLiveCheck.CheckRestartAsync(directory, args[3], check),
             "--chatgpt-reply-images" when args.Length == 4 => (directory, check) =>
                 ChatGptReplyImageLiveCheck.RunAsync(directory, args[3], check),
             "--provider-reply-images" when args.Length is 4 or 5 => (directory, check) =>

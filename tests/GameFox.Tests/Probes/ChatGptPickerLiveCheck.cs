@@ -7,6 +7,36 @@ namespace GameFox.Tests;
 // Uses only the installed WebView's picker. All launcher settings and other providers are isolated.
 internal static class ChatGptPickerLiveCheck
 {
+    // Called in a second process with the isolated settings from a completed picker probe.
+    internal static async Task CheckRestartAsync(string directory, string previousRun, Action<string, bool> check)
+    {
+        var path = Path.Combine(directory, "settings.json");
+        File.Copy(Path.Combine(previousRun, "settings.json"), path);
+        var store = new SettingsStore(path);
+        var saved = store.Load();
+        var scope = ChatGptProvider.SignedInAccount;
+        var id = saved.LauncherChoice(scope.ProviderId)?.ChatId;
+        check("First process saved an unconnected ChatGPT choice", id != null && saved.ConversationId == null && saved.LastLauncherProvider == scope.ProviderId);
+        var profile = Path.Combine(ManualProbes.ArtifactsRoot, "app", "private", "browser-profile");
+        if (!Directory.Exists(profile)) throw new DirectoryNotFoundException("The installed GameFox profile is missing.");
+        using var host = new SetupBrowser(profile);
+        var inert = new LifecycleSelfTest.FakeBrowser();
+        var providers = new ProviderCatalog(new ChatGptProvider(inert, inert, host.CreateSibling));
+        using var controller = new SetupController(providers, store, manageLifecycle: true);
+        using var form = new LauncherForm(controller, () => { }) { Opacity = 0, ShowInTaskbar = false };
+        form.Show();
+        try
+        {
+            await controller.StartAsync(browseOnly: true);
+            var view = (LauncherView)form.Controls.OfType<ElementHost>().Single().Child;
+            check("Fresh process verifies sign-in and restores the exact saved chat in the launcher",
+                controller.PickerReady && controller.PickerScope == scope && view.Conversation.SelectedItem is ChatChoice row && row.Id == id && view.Primary.IsEnabled);
+            check("Restoring does not create a chat or start an exchange",
+                view.NewChat.IsChecked == false && !controller.LauncherConnected && inert.Requests.Count == 0);
+        }
+        finally { await controller.PrepareExitAsync(); }
+    }
+
     internal static async Task RunAsync(string directory, Action<string, bool> check)
     {
         var profile = new BrowserProfile(Path.Combine(ManualProbes.ArtifactsRoot, "app", "private", "browser-profile"));

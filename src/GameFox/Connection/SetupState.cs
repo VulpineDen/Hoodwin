@@ -209,7 +209,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (browseOnly)
         {
             Set(ConnectionState.Disconnected, "Disconnected.");
-            await OpenChatPickerAsync();
+            var start = LauncherStartProvider;
+            var choice = Settings.LauncherChoice(start.DefaultScope.ProviderId);
+            await BrowseAsync(choice?.Scope ?? Settings.PickerStartScope(start.DefaultScope), start is ChatGptProvider ? choice?.ChatId : null);
         }
         else if (manageLifecycle) await StartConnectionAsync();
         else await CheckAsync(Settings.SelectedChat);
@@ -325,6 +327,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         };
         if (next.Scope.ProviderId == CodexProvider.Id && selection.ModelChoice is { } choice)
             next = next.WithCodexChoice(next.Scope.AccountOrEndpoint, selection.Id, choice);
+        if (_launcherOwnsSelection && selection.Id != null && (Settings.Scope != scope || Settings.ConversationId != selection.Id ||
+            Settings.OpenClawSessionId != next.OpenClawSessionId))
+            next = next.RememberAssignedChat(selection.Id, next.OpenClawSessionId);
         Settings = store.Save(next);
     }
 

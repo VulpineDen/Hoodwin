@@ -2,13 +2,6 @@ namespace GameFox.Desktop;
 
 public partial class LauncherView
 {
-    // Prepared choices belong to this launcher. Only FOX IT! commits a destination.
-    sealed record ProviderDraft(ProviderScope Scope, string? ChatId, string? BackingSessionId,
-        string? ManualInput = null, bool NewChat = false, string? Folder = null,
-        CodexModelChoice? ThreadModel = null, CodexModelChoice? NewModel = null,
-        string? ChatEffort = null, string? NewEffort = null);
-
-    readonly Dictionary<string, ProviderDraft> providerDrafts = [];
     ProviderDraft? pendingDraft;
 
     void RememberProviderChoice()
@@ -17,10 +10,12 @@ public partial class LauncherView
         var id = editingId ? controller.ParsePickerInput(Manual.Text) : selectedId;
         if (editingId && id == null && !Creating) return;
         bool codex = Current is CodexProvider;
-        providerDrafts[scope.ProviderId] = new(scope, id, Current is OpenClawProvider ? selectedClawSessionId : null,
+        var draft = new ProviderDraft(scope, id, Current is OpenClawProvider ? selectedClawSessionId : null,
             editingId && id != null ? Manual.Text : null, Creating, codex ? stagedFolder : null,
             codex && threadChoiceEdited ? threadChoice : null, codex && newChoiceEdited ? newChoice : null,
             IsGateway ? rowEffort : null, IsGateway ? newEffort : null);
+        try { controller.RememberLauncherChoice(draft); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = "Could not save the launcher choice. " + ex.Message; }
     }
 
     ProviderDraft? RestoreProviderChoice()
@@ -41,7 +36,7 @@ public partial class LauncherView
         {
             selectedId = draft.ChatId;
             selectedClawSessionId = draft.BackingSessionId;
-            if (draft.ManualInput != null)
+            if (Current is ChatGptProvider && draft.ManualInput != null && controller.ParsePickerInput(draft.ManualInput) == selectedId)
             {
                 Manual.Text = draft.ManualInput;
                 editingId = true;

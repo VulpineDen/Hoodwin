@@ -35,6 +35,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         {
             if (rendering || !controller.CanEditDestination || Current == null) return;
             ResetChoice();
+            try { controller.RememberLauncherProvider(Current.DefaultScope.ProviderId); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = ex.Message; }
             await RunAsync(ResumeBrowsingAsync);
         };
         Conversation.SelectionChanged += (_, _) =>
@@ -91,7 +93,6 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 await controller.SignOutHermesAsync();
                 ClearGatewaySelection();
-                providerDrafts.Remove(HermesProvider.Id);
                 pendingDraft = null;
             }
             finally { await ResumeBrowsingAsync(); }
@@ -141,21 +142,19 @@ public partial class LauncherView : System.Windows.Controls.UserControl
 
     void ResetChoice()
     {
+        bool wasRendering = rendering;
         rendering = true;
         returningToPicker = false;
         NewChat.IsChecked = false;
         editingId = false;
-        var saved = controller.Settings;
-        var remembered = providerDrafts.GetValueOrDefault(Current!.DefaultScope.ProviderId);
-        selectedId = Current.DefaultScope.ProviderId == saved.Scope.ProviderId ? RememberedId : null;
-        pendingDraft = remembered ?? (selectedId != null ? new(saved.Scope, selectedId, saved.OpenClawSessionId) : null);
-        if (Current is ChatGptProvider) selectedId = null;
+        pendingDraft = controller.Settings.LauncherChoice(Current!.DefaultScope.ProviderId);
+        selectedId = null;
         ClearCodexDraft();
-        ResetGatewayAddress(remembered?.Scope);
+        ResetGatewayAddress(pendingDraft?.Scope);
         Manual.Clear();
         listed = null;
         notice = null;
-        rendering = false;
+        rendering = wasRendering;
     }
 
     async Task RunAsync(Func<Task> operation)
@@ -254,9 +253,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             if (!restored && controller.LauncherAvailable)
             {
                 restored = true;
-                Provider.SelectedItem = Provider.Items.Cast<ProviderRow>().FirstOrDefault(p => p.Transport.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId);
-                selectedId = RememberedId;
-                ResetGatewayAddress();
+                Provider.SelectedItem = Provider.Items.Cast<ProviderRow>().First(p => p.Transport == controller.LauncherStartProvider);
+                ResetChoice();
             }
             string name = Current?.DisplayName ?? "ChatGPT";
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;

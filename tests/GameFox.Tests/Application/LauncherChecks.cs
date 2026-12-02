@@ -81,6 +81,7 @@ internal static partial class LauncherChecks
         Invoke(view.Primary);
         await Until(() => controller.SigningIn);
         login.State = "signedIn";
+        login.PageAt = path => path == "/c/" + Saved ? new("signedIn", [], path) : null;
         await controller.MonitorAsync();
         check("launcher: successful sign-in with empty sidebar enables remembered chat, URL and new chat", !login.SignInVisible &&
             view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Saved } && view.NewChat.IsEnabled && view.Primary.IsEnabled);
@@ -99,14 +100,15 @@ internal static partial class LauncherChecks
         Toggle(view.NewChat);
         check("launcher: unstaging restores manual input", view.Manual.IsEnabled && view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled);
         Toggle(view.NewChat);
-        using (var restarted = ControllerFixture.Create(new LifecycleSelfTest.FakeBrowser(), store, manageLifecycle: true, picker: () => new LoginBrowser { State = "signedIn" }))
+        using (var restarted = ControllerFixture.Create(new LifecycleSelfTest.FakeBrowser(), store, manageLifecycle: true,
+            picker: () => new LoginBrowser { State = "signedIn", PageAt = login.PageAt }))
         using (var restored = new LauncherForm(restarted, () => { }))
         {
             restored.Show();
             await restarted.StartAsync(browseOnly: true);
             var restoredView = (LauncherView)restored.Controls.OfType<ElementHost>().Single().Child;
             check("launcher: reopening from saved selection starts with new-chat off", restoredView.NewChat.IsChecked == false &&
-                restoredView.Conversation.SelectedItem is ChatChoice { Id: Saved });
+                restoredView.Manual.IsEnabled && restoredView.Manual.Text == "https://chatgpt.com/c/" + Saved);
         }
 
         connection.PageGate = new();

@@ -27,6 +27,8 @@ internal sealed partial class SetupController
             }
             else await CloseChatPickerAsync();
             await hermes.ForgetSignInAsync(endpoint);
+            if (Settings.LauncherChoice(HermesProvider.Id) is { } draft && draft.Scope.AccountOrEndpoint == endpoint.AbsoluteUri)
+                RememberLauncherChoice(new(draft.Scope, null, null));
         }
         finally { signingOutHermes = false; Changed?.Invoke(); }
     }

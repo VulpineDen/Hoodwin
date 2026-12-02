@@ -217,7 +217,7 @@ internal sealed class HermesFixture : IDisposable
                     if (Mode == "no-profiles") { await Result(new { profiles = Array.Empty<object>() }); break; }
                     await Result(new { profiles = new[] { new { name = "unserved", display_name = "Room" }, new { name = "alpha", display_name = "Alpha" }, new { name = "beta", display_name = "Beta" } } }); break;
                 case "session.list":
-                    if (profile == "unserved") { await Error("profile_mismatch"); break; }
+                    if (profile == "unserved" || Mode == "alpha-only" && profile == "beta") { await Error("profile_mismatch"); break; }
                     var inProfile = sessions.Keys.Where(k => k.Profile == profile).Select(k => k.Session).ToArray();
                     if (p.Field("title") == "Bot Chat") { await Result(new { sessions = inProfile.Where(s => s == "bot").Select(Row) }); break; }
                     var cli = inProfile.Where(s => s == "cli");

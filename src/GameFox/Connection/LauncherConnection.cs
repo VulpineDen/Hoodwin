@@ -18,6 +18,24 @@ internal sealed partial class SetupController
     internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !signingOutHermes && !_connectionActive;
     internal void SetConnectOnStartup(bool enabled) => ApplySettings(Settings with { ConnectOnStartup = enabled });
 
+    internal ITransportProvider LauncherStartProvider => Providers.FirstOrDefault(p => p.DefaultScope.ProviderId == Settings.LastLauncherProvider)
+        ?? provider;
+
+    internal void RememberLauncherProvider(string providerId)
+    {
+        if (Settings.LastLauncherProvider != providerId) Settings = store.Save(Settings with { LastLauncherProvider = providerId });
+    }
+
+    internal void RememberLauncherChoice(ProviderDraft choice)
+    {
+        var previous = Settings.LauncherChoices.GetValueOrDefault(choice.Scope.ProviderId);
+        if (choice == previous) return;
+        var next = Settings.WithLauncherChoice(choice);
+        // The creation toggle and its one-use folder live only for this process.
+        Settings = previous != null && choice with { NewChat = previous.NewChat, Folder = previous.Folder } == previous
+            ? next : store.Save(next);
+    }
+
     internal void CancelConnectionAttempt()
     {
         if (_attempt is not { Cancelled: false } attempt) return;
