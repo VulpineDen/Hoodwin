@@ -151,7 +151,7 @@ internal sealed class ChatGptProvider : ITransportProvider
             while (true)
             {
                 var page = await ReadAsync(token);
-                if (page.State != "loading") return page;
+                if (page.State != "loading" && !(metadataOnly && id != null && page.WaitingForThread && page.Matches(id))) return page;
                 if (timer.Elapsed >= timeout) return null;
                 await Task.Delay(RecognitionPollIntervalMs, token);
             }

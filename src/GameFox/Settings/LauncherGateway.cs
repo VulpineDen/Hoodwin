@@ -26,6 +26,7 @@ public partial class LauncherView
         GatewayUrl.TextChanged += async (_, _) =>
         {
             if (rendering || !IsGateway || !controller.CanEditDestination) return;
+            pendingDraft = null;
             gatewayScope = null;
             ClearGatewaySelection();
             await RunAsync(controller.InvalidatePickerAddressAsync);
@@ -56,6 +57,7 @@ public partial class LauncherView
             if (rendering || !(Authorized || CanChooseClawAgent) || !controller.CanEditDestination || GatewayAgents.SelectedItem is not ProviderAgent agent) return;
             var scope = controller.PickerScope with { AgentId = agent.Id };
             if (scope == controller.PickerScope) return;
+            pendingDraft = null;
             ClearGatewaySelection();
             gatewayScope = scope;
             RestoreGatewaySelection();
@@ -70,15 +72,16 @@ public partial class LauncherView
             if (Creating || inspectedChat == null) newEffort = explicitLevel;
             else rowEffort = explicitLevel ?? "reset";
             notice = null;
+            Render();
         };
     }
 
-    void ResetGatewayAddress()
+    void ResetGatewayAddress(ProviderScope? remembered = null)
     {
         CancelHermesReading();
         hermesCatalog = null;
         clawCatalog = null;
-        gatewayScope = IsGateway ? controller.Settings.PickerStartScope(Current!.DefaultScope) : null;
+        gatewayScope = IsGateway ? remembered ?? controller.Settings.PickerStartScope(Current!.DefaultScope) : null;
         GatewayUrl.Text = gatewayScope?.AccountOrEndpoint ?? "";
         if (gatewayScope == null) return;
         RestoreGatewaySelection();
@@ -100,7 +103,10 @@ public partial class LauncherView
     void ClearGatewaySelection()
     {
         selectedId = selectedClawSessionId = notice = null;
+        // Clear the whole selection before another render can remember its fields.
+        rendering = true;
         NewChat.IsChecked = false;
+        rendering = false;
         CancelHermesReading();
         hermesCatalog = null;
         clawCatalog = null;
@@ -129,7 +135,7 @@ public partial class LauncherView
         }
     }
 
-    void RenderGatewayCard(bool ready, bool signedIn, bool edit)
+    void RenderGatewayCard(bool ready, bool signedIn, bool edit, ProviderDraft? draft)
     {
         GatewayCard.Visibility = IsGateway ? Visibility.Visible : Visibility.Collapsed;
         if (!IsGateway) return;
@@ -160,18 +166,18 @@ public partial class LauncherView
         }
         if (Current is OpenClawProvider)
         {
-            RenderClawReasoning(controller.PickerClaw!);
+            RenderClawReasoning(controller.PickerClaw!, draft);
             return;
         }
         var channel = controller.HermesPicker!;
         bool changed = channel != hermesCatalog;
-        if (changed) { hermesCatalog = channel; newEffort = null; }
+        if (changed) { hermesCatalog = channel; newEffort = channel.CanChooseEffort ? draft?.NewEffort : null; }
         var id = controller.PickerChats.Any(row => row.Id == selectedId) ? selectedId : null;
         if (changed || inspectedChat != id)
         {
             CancelHermesReading();
             inspectedChat = id;
-            rowEffort = null;
+            rowEffort = id != null ? draft?.ChatEffort : null;
             rowReasoning = null;
             if (id != null)
             {
@@ -181,6 +187,7 @@ public partial class LauncherView
             }
         }
         bool forNew = Creating || id == null;
+        if (hermesReading == null && rowReasoning?.Available != true) rowEffort = null;
         bool available = forNew ? channel.CanChooseEffort : rowReasoning?.Available == true;
         var profileDefault = string.IsNullOrWhiteSpace(channel.ProfileDefaultEffort) ? HermesEfforts.Default :
             $"{HermesEfforts.Default} ({channel.ProfileDefaultEffort})";
@@ -195,15 +202,18 @@ public partial class LauncherView
     OpenClawReasoning? ClawReasoning() => Creating || selectedId == null ? controller.PickerClaw?.AgentReasoning :
         controller.PickerChats.FirstOrDefault(row => row.Id == selectedId && row.BackingSessionId == selectedClawSessionId)?.OpenClawReasoning;
 
-    void RenderClawReasoning(OpenClawChannel channel)
+    void RenderClawReasoning(OpenClawChannel channel, ProviderDraft? draft)
     {
         if (clawCatalog != channel)
         {
             clawCatalog = channel;
-            newEffort = rowEffort = null;
+            newEffort = draft?.NewEffort is { } effort && channel.CanCreate && channel.AgentReasoning?.Allows(effort) == true ? effort : null;
+            rowEffort = null;
         }
         if (inspectedChat != selectedId) rowEffort = null;
         inspectedChat = selectedId;
+        if (draft?.ChatEffort is { } level && selectedId != null && channel.CanEdit &&
+            controller.PickerChats.FirstOrDefault(row => row.Id == selectedId)?.OpenClawReasoning?.Allows(level) == true) rowEffort = level;
         bool forNew = Creating || selectedId == null;
         ShowClawLevels(ClawReasoning(), forNew ? newEffort : rowEffort, forNew ? channel.CanCreate : channel.CanEdit);
     }

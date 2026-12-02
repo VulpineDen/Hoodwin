@@ -68,6 +68,7 @@ internal sealed class HermesFixture : IDisposable
         }
     };
     public int Count(string method) => Requests.Count(r => r.Method == method);
+    public void RemoveSession(string profile, string id) => sessions.Remove((profile, id));
     public void SetLevel(string profile, string id, string level) => efforts[(profile, id)] = level;
     public string Level(string profile, string id) => efforts.GetValueOrDefault((profile, id), "medium");
 

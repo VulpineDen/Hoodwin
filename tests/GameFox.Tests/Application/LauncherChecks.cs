@@ -333,17 +333,23 @@ internal static partial class LauncherChecks
         public string State = "signIn";
         public string? Error;
         public ChatChoice[] Chats = [];
+        public Func<string, PageSnapshot?>? PageAt;
+        string path = "/";
         public bool SignInVisible { get; private set; }
         public int OpenCount;
         public bool Reading;
         public TaskCompletionSource? Delay;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
-        public Task NavigateAsync(string url, CancellationToken token) => Task.CompletedTask;
+        public Task NavigateAsync(string url, CancellationToken token)
+        {
+            path = new Uri(url).AbsolutePath;
+            return Task.CompletedTask;
+        }
         public async Task<PageSnapshot> ReadAsync(CancellationToken token)
         {
             if (Delay != null) { Reading = true; await Delay.Task; }
             if (Error != null) throw new IOException(Error);
-            return new(State, Chats, "/");
+            return PageAt?.Invoke(path) ?? new(State, Chats, "/");
         }
         public void ShowSignIn() { OpenCount++; SignInVisible = true; }
         public void HideSignIn() => SignInVisible = false;

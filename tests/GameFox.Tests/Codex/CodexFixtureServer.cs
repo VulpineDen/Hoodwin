@@ -118,7 +118,7 @@ internal static class CodexFixtureServer
                         File.WriteAllText(Path.Combine(root, thread + ".title"), p.Field("name")); Reply(new { }); break;
                     case "model/list":
                         bool more = p.Field("cursor") != null;
-                        var levels = more ? new[] { "low", "high" } : ["medium", "high"];
+                        string[] levels = more ? ["low", "high"] : mode == "medium-only" ? ["medium"] : ["medium", "high"];
                         Reply(new { data = new[] { new { id = more ? "text-id" : "fixture-vision", model = more ? "text-model" : "fixture-vision",
                             inputModalities = more ? ["text"] : new[] { "text", "image" }, defaultReasoningEffort = levels[0],
                             supportedReasoningEfforts = levels.Select(reasoningEffort => new { reasoningEffort }) } }, nextCursor = more ? null : "next" });

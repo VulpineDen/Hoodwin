@@ -80,6 +80,14 @@ internal sealed class WebViewHarness : Form
         var list = metadata.RootElement.GetProperty("chats");
         results.Check("picker reads only sidebar metadata, skipping the composer and conversation links inside earlier replies",
             list.GetArrayLength() == 1 && list[0].GetProperty("id").GetString() == id && !metadata.RootElement.TryGetProperty("serviceDraft", out _));
+        await Eval($"history.replaceState({{}}, '', '/c/{id}')");
+        using var shell = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
+        results.Check("picker waits for a thread at an authenticated but empty conversation URL",
+            shell.RootElement.GetProperty("waitingForThread").GetBoolean());
+        await Eval("const main = document.createElement('main'); document.body.append(main); main.append(document.querySelector('article'))");
+        using var threadPage = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)"));
+        results.Check("picker recognizes a loaded conversation at that URL without reading the message text",
+            !threadPage.RootElement.GetProperty("waitingForThread").GetBoolean());
         await CheckLauncherSignInAsync();
     }
 

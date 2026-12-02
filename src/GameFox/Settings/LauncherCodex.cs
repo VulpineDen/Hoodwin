@@ -8,6 +8,7 @@ public partial class LauncherView
     CodexChannel? draftCatalog;
     string? draftThread, stagedFolder;
     CodexModelChoice? threadChoice, newChoice;
+    bool threadChoiceEdited, newChoiceEdited;
     string? RememberedId => controller.Settings.ProvisionalCodexThread ?? controller.Settings.ConversationId;
     bool EditingNewCodexChoice => Creating || selectedId == null;
     bool CheckingProvisional => !Creating && selectedId != null && selectedId == controller.PickerProvisionalId;
@@ -61,13 +62,13 @@ public partial class LauncherView
 
     void EditCodexChoice(CodexModelChoice choice)
     {
-        if (EditingNewCodexChoice) newChoice = choice;
-        else threadChoice = choice;
+        if (EditingNewCodexChoice) { newChoice = choice; newChoiceEdited = true; }
+        else { threadChoice = choice; threadChoiceEdited = true; }
         notice = null;
         Render();
     }
 
-    void RenderCodexCard(bool ready, bool signedIn, bool edit)
+    void RenderCodexCard(bool ready, bool signedIn, bool edit, ProviderDraft? draft)
     {
         bool codex = Current is CodexProvider;
         AccountCard.Visibility = codex || IsGateway ? Visibility.Collapsed : Visibility.Visible;
@@ -88,12 +89,16 @@ public partial class LauncherView
             if (reload)
             {
                 draftCatalog = channel;
-                newChoice = controller.PickerChoice(null);
+                var remembered = Available(draft?.NewModel);
+                newChoiceEdited = remembered != null;
+                newChoice = remembered ?? controller.PickerChoice(null);
             }
             if (reload || selectedId != draftThread)
             {
                 draftThread = selectedId;
-                threadChoice = controller.PickerChoice(selectedId);
+                var remembered = selectedId != null ? Available(draft?.ThreadModel) : null;
+                threadChoiceEdited = remembered != null;
+                threadChoice = remembered ?? controller.PickerChoice(selectedId);
             }
             var choice = DisplayedCodexChoice;
             var selected = channel.FindModel(choice?.Model);
@@ -106,6 +111,9 @@ public partial class LauncherView
             if (currentEffort != null && !efforts.Contains(currentEffort)) efforts = [.. efforts, currentEffort];
             if (!CodexEfforts.Items.Cast<string>().SequenceEqual(efforts)) CodexEfforts.ItemsSource = efforts;
             CodexEfforts.SelectedItem = currentEffort;
+
+            CodexModelChoice? Available(CodexModelChoice? remembered) =>
+                remembered == null ? null : channel.FindModel(remembered.Model)?.ChoiceFor(remembered.Effort);
         }
         else if (!signedIn)
         {

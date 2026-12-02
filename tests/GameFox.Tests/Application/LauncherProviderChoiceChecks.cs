@@ -1,0 +1,172 @@
+using GameFox.Desktop;
+using ElementHost = System.Windows.Forms.Integration.ElementHost;
+
+internal static partial class LauncherChecks
+{
+    internal static async Task CheckProviderChoicesAsync(string directory, Action<string, bool> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(directory, "provider-choices")).FullName;
+        var wire = Directory.CreateDirectory(Path.Combine(root, "wire")).FullName;
+        var folder = Directory.CreateDirectory(Path.Combine(root, "custom")).FullName;
+        const string thread = CodexFixtureServer.Other;
+        File.WriteAllText(Path.Combine(root, "mode"), "normal");
+        File.WriteAllText(CodexFixtureServer.Store(root, thread), root);
+        File.WriteAllText(CodexFixtureServer.Store(root, CodexFixtureServer.Existing), root);
+        using var hermes = new HermesFixture(false);
+        using var claw = new OpenClawFixture();
+        var web = new LoginBrowser { State = "signedIn", Chats = [new(Saved, "Same title"), new(Created, "Same title")] };
+        var connection = new LifecycleSelfTest.FakeBrowser();
+        var providers = new ProviderCatalog(new ChatGptProvider(connection, connection, () => web),
+            new CodexProvider(new CodexCli(() => [], _ => Task.FromResult<string?>(null)), root),
+            new HermesProvider(new HermesAccess(root, hermes.Handler())), new OpenClawProvider(new(root)));
+        var store = new SettingsStore(Path.Combine(root, "settings.json"));
+        store.Save(new() { ConversationId = Saved, CodexExecutable = Path.Combine(AppContext.BaseDirectory, "GameFox.Tests.exe"),
+            LastOpenClawUrl = claw.Url.AbsoluteUri, LastHermesUrl = hermes.Url.AbsoluteUri });
+        var previousRoot = Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable);
+        Environment.SetEnvironmentVariable(CodexFixtureServer.RootVariable, root);
+        try
+        {
+            using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
+                manageLifecycle: true);
+            using var window = new LauncherForm(controller, () => { }, _ => folder);
+            window.Show();
+            var view = (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
+            string webId = ChatGptProvider.SignedInAccount.ProviderId;
+            async Task Switch(string id)
+            {
+                view.Provider.SelectedItem = view.Provider.Items.Cast<ProviderRow>().Single(r => r.Transport.DefaultScope.ProviderId == id);
+                await Until(() => controller.PickerScope.ProviderId == id && controller.PickerReady && !controller.PickerBusy);
+            }
+            void Choose(string id) => view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == id);
+            async Task Beta()
+            {
+                view.GatewayAgents.SelectedItem = controller.PickerAgents.Single(a => a.Id == "beta");
+                await Until(() => controller.PickerReady && controller.PickerScope.AgentId == "beta");
+            }
+            string? Model() => (view.CodexModels.SelectedItem as CodexModel)?.Name;
+            string? Chat() => (view.Conversation.SelectedItem as ChatChoice)?.Id;
+
+            await controller.StartAsync(browseOnly: true);
+            Choose(Created);
+            await Switch(CodexProvider.Id);
+            check("First visit to local Codex leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            Choose(thread);
+            view.CodexModels.SelectedItem = view.CodexModels.Items.OfType<CodexModel>().Single(m => m.Name == "fixture-vision");
+            view.CodexEfforts.SelectedItem = "high";
+            await Switch(HermesProvider.Id);
+            check("First visit to Hermes leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            await Beta();
+            Choose("gui");
+            await Until(() => view.GatewayLevels.IsEnabled);
+            view.GatewayLevels.SelectedItem = "high";
+            await Switch(OpenClawProvider.Id);
+            check("First visit to OpenClaw leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            await Beta();
+            Choose("global");
+            view.GatewayLevels.SelectedItem = "session-only";
+
+            // Visit every directed provider pair after staging all four configurations.
+            string from = OpenClawProvider.Id;
+            foreach (var to in new[] { webId, CodexProvider.Id, HermesProvider.Id, OpenClawProvider.Id, CodexProvider.Id, webId,
+                HermesProvider.Id, CodexProvider.Id, OpenClawProvider.Id, HermesProvider.Id, webId, OpenClawProvider.Id })
+            {
+                await Switch(to);
+                if (to == HermesProvider.Id) await Until(() => view.GatewayLevels.IsEnabled);
+                bool matches = to switch
+                {
+                    CodexProvider.Id => Chat() == thread && Model() == "fixture-vision" && Equals(view.CodexEfforts.SelectedItem, "high"),
+                    HermesProvider.Id => Chat() == "gui" && controller.PickerScope.AgentId == "beta" && Equals(view.GatewayLevels.SelectedItem, "high"),
+                    OpenClawProvider.Id => Chat() == "global" && view.Conversation.SelectedItem is ChatChoice { BackingSessionId: "physical-b" } &&
+                        controller.PickerScope.AgentId == "beta" && Equals(view.GatewayLevels.SelectedItem, "session-only"),
+                    _ => Chat() == Created
+                };
+                check($"Switching {from} to {to} restores its independently staged destination", matches && view.Primary.IsEnabled);
+                from = to;
+            }
+
+            view.GatewayLevels.SelectedItem = "high";
+            await Switch(CodexProvider.Id);
+            Invoke(view.AnotherFolder);
+            await Until(() => view.NewChat.IsChecked == true);
+            view.CodexModels.SelectedItem = view.CodexModels.Items.OfType<CodexModel>().Single(m => m.Name == "text-model");
+            view.CodexEfforts.SelectedItem = "low";
+            await Switch(OpenClawProvider.Id);
+            check("A later OpenClaw effort replaces the previous draft", Equals(view.GatewayLevels.SelectedItem, "high"));
+            await Switch(CodexProvider.Id);
+            check("Staged new Codex chat restores its chosen folder, model and reasoning", view.NewChat.IsChecked == true &&
+                !view.Conversation.IsEnabled && view.CodexWorkspace.Text.Contains(folder) && Model() == "text-model" && Equals(view.CodexEfforts.SelectedItem, "low"));
+            Toggle(view.NewChat);
+            check("Unstaging after a provider switch restores the separate existing Codex thread choices",
+                Chat() == thread && Model() == "fixture-vision" && Equals(view.CodexEfforts.SelectedItem, "high"));
+
+            await Switch(webId);
+            view.Conversation.SelectedIndex = view.Conversation.Items.Count - 1;
+            view.Manual.Text = "https://chatgpt.com/c/" + Saved;
+            await Switch(HermesProvider.Id);
+            hermes.Mode = "no-effort";
+            await Switch(webId);
+            check("A manual Web URL returns when its conversation is still listed",
+                view.Manual.IsEnabled && view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled);
+            File.WriteAllText(Path.Combine(root, "mode"), "medium-only");
+            await Switch(CodexProvider.Id);
+            check("A supported staged model survives the removal of one reasoning level",
+                Chat() == thread && Model() == "fixture-vision" && Equals(view.CodexEfforts.SelectedItem, "medium") && view.Primary.IsEnabled);
+            await Switch(HermesProvider.Id);
+            await Until(() => Equals(view.GatewayLevels.SelectedItem, "Unavailable"));
+            check("Removed Hermes reasoning support drops the override and keeps the available chat", Chat() == "gui" && view.Primary.IsEnabled);
+            web.Chats = [new(Created, "Same title")];
+            int linkReads = 0;
+            web.PageAt = path => path == "/c/" + Saved
+                ? new("signedIn", web.Chats, path, PageTitle: "Unlisted chat", WaitingForThread: ++linkReads == 1) : null;
+            await Switch(webId);
+            await controller.MonitorAsync();
+            check("An unlisted manual Web chat returns after its exact thread loads and survives a sidebar poll",
+                linkReads >= 2 && controller.PickerChats.Any(c => c.Id == Saved && c.Title == "Unlisted chat") &&
+                view.Manual.IsEnabled && view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled);
+            await Switch(HermesProvider.Id);
+            web.PageAt = path => path == "/c/" + Saved ? throw new IOException("Fixture conversation unavailable") : null;
+            File.Delete(CodexFixtureServer.Store(root, thread));
+            hermes.RemoveSession("beta", "gui");
+            claw.Sessions[("beta", "global")] = "new-physical-id";
+            foreach (var id in new[] { webId, CodexProvider.Id, OpenClawProvider.Id, HermesProvider.Id })
+            {
+                await Switch(id);
+                check($"An unavailable or replaced {id} chat leaves the field empty despite alternatives",
+                    view.Conversation.SelectedItem == null && view.NewChat.IsChecked == false && !view.Primary.IsEnabled &&
+                    !view.Manual.IsVisible && controller.PickerChats.Count > 0);
+            }
+            var calls = Directory.GetFiles(wire).Select(File.ReadAllText).ToArray();
+            check("Switches only browse metadata and preserve the last confirmed settings",
+                store.Load().ConversationId == Saved && store.Load().Scope == ChatGptProvider.SignedInAccount && connection.Requests.Count == 0 &&
+                !calls.Any(c => c is "thread/resume" or "thread/start" or "turn/start" or "thread/settings/update") &&
+                hermes.Count("session.create") + hermes.Count("config.set") + hermes.Count("prompt.submit") == 0 &&
+                claw.Count("sessions.create") + claw.Count("sessions.patch") + claw.Count("chat.send") == 0);
+
+            await Switch(OpenClawProvider.Id);
+            Choose("global");
+            view.GatewayLevels.SelectedItem = "high";
+            await Switch(HermesProvider.Id);
+            Choose("cli");
+            await Until(() => view.Primary.IsEnabled);
+            Invoke(view.Primary);
+            await Until(() => Equals(view.Primary.Content, "Disconnect"));
+            Invoke(view.Primary);
+            await Until(() => controller.PickerReady && view.Conversation.IsEnabled);
+            await Switch(OpenClawProvider.Id);
+            check("Confirming and disconnecting Hermes preserves the prepared OpenClaw configuration",
+                store.Load().Scope.ProviderId == HermesProvider.Id && store.Load().ConversationId == "cli" &&
+                controller.PickerScope.AgentId == "beta" && view.Conversation.SelectedItem is ChatChoice { Id: "global", BackingSessionId: "new-physical-id" } &&
+                Equals(view.GatewayLevels.SelectedItem, "high") && claw.Count("chat.send") == 0 && claw.Count("sessions.patch") == 0);
+
+            await Switch(CodexProvider.Id);
+            Choose(CodexFixtureServer.Existing);
+            await Switch(webId);
+            File.WriteAllText(Path.Combine(root, "mode"), "other-account");
+            await Switch(CodexProvider.Id);
+            check("A changed Codex account cannot inherit an identically keyed thread from the previous account",
+                controller.PickerChats.Any(c => c.Id == CodexFixtureServer.Existing) && Chat() == null && !view.Primary.IsEnabled);
+            await controller.PrepareExitAsync();
+        }
+        finally { Environment.SetEnvironmentVariable(CodexFixtureServer.RootVariable, previousRoot); }
+    }
+}

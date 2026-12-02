@@ -42,10 +42,10 @@
     [...document.querySelectorAll('[role="alert"]')].some(e => outsideMessages(e) && visible(e) && /unable to load conversation|conversation not found|не удалось загрузить беседу/i.test(e.innerText));
   const state = verification ? 'verification' : login ? 'signIn' : unavailable ? 'unavailable' : account && composer ? 'signedIn' : 'loading';
   const snapshot = { state, chats, path: location.pathname, pageTitle: document.title.trim().slice(0, maxChatTitleChars) };
-  if (metadataOnly) return snapshot;
   // A deleted thread can briefly show an authenticated composer at its old URL.
   snapshot.waitingForThread = state === 'signedIn' && location.pathname.startsWith('/c/') &&
     !document.querySelector('main [data-message-author-role]');
+  if (metadataOnly) return snapshot;
   const text = editor?.innerText || editor?.value || '';
   const attachment = [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||
     !!editor?.closest('form')?.querySelector('img');

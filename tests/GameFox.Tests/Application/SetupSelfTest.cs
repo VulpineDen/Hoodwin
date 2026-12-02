@@ -129,6 +129,7 @@ internal static class SetupSelfTest
         await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
         await LauncherChecks.CheckHermesLauncherAsync(directory, check);
         await LauncherChecks.CheckClawLauncherAsync(directory, check);
+        await LauncherChecks.CheckProviderChoicesAsync(directory, check);
         await CheckGatewayPickerUrlsAsync(Path.Combine(directory, "picker-urls"), check);
         await LauncherChecks.RunAsync(directory, check);
     }

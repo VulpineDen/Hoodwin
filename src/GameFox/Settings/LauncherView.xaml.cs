@@ -86,7 +86,13 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         {
             if (Current is not HermesProvider || gatewayScope == null || !controller.CanSignOutHermes) return;
             notice = null;
-            try { await controller.SignOutHermesAsync(); }
+            try
+            {
+                await controller.SignOutHermesAsync();
+                ClearGatewaySelection();
+                providerDrafts.Remove(HermesProvider.Id);
+                pendingDraft = null;
+            }
             finally { await ResumeBrowsingAsync(); }
         });
         var quit = new MenuItem { Header = "Exit" };
@@ -137,9 +143,12 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         returningToPicker = false;
         NewChat.IsChecked = false;
         editingId = false;
-        selectedId = Current?.DefaultScope.ProviderId == controller.Settings.Scope.ProviderId ? RememberedId : null;
+        var saved = controller.Settings;
+        var remembered = providerDrafts.GetValueOrDefault(Current!.DefaultScope.ProviderId);
+        selectedId = Current.DefaultScope.ProviderId == saved.Scope.ProviderId ? RememberedId : null;
+        pendingDraft = remembered ?? (selectedId != null ? new(saved.Scope, selectedId, saved.OpenClawSessionId) : null);
         ClearCodexDraft();
-        ResetGatewayAddress();
+        ResetGatewayAddress(remembered?.Scope);
         Manual.Clear();
         listed = null;
         notice = null;
@@ -157,7 +166,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     {
         if (!controller.CanEditDestination || !controller.CanOpenChatPicker || Current == null) return;
         var scope = IsGateway ? gatewayScope : controller.Settings.PickerStartScope(Current.DefaultScope);
-        if (scope != null) await controller.BrowseAsync(scope);
+        if (scope != null) await controller.BrowseAsync(scope, Current is ChatGptProvider ? pendingDraft?.ChatId : null);
     }
 
     async Task RecoverAsync(Task action)
@@ -221,7 +230,10 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 await ResumeBrowsingAsync();
                 if (notice != null && !returningToPicker && retryChoice != null && retryId == selectedId &&
                     Authorized && retryScope == controller.PickerScope)
+                {
                     threadChoice = retryChoice;
+                    threadChoiceEdited = true;
+                }
             }
         }
         finally { returningToPicker = false; }
@@ -247,6 +259,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             bool attempting = controller.ConnectingFromLauncher, connected = controller.LauncherConnected;
             bool edit = controller.CanEditDestination && !EndingConnection;
             bool ready = Authorized && edit;
+            var draft = ready ? RestoreProviderChoice() : null;
             bool readOnly = Current is OpenClawProvider && controller.PickerClaw is { Authenticated: true, CanSend: false };
             // Cancel and Disconnect retire the transport and keep the provider session during picker refresh.
             bool retainedSignIn = returningToPicker && !controller.PickerSignInRequired && !controller.PickerFailed;
@@ -289,8 +302,9 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             CardState.Text = connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
                 controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
-            RenderCodexCard(ready, signedIn, edit);
-            RenderGatewayCard(ready, signedIn, edit);
+            RenderCodexCard(ready, signedIn, edit, draft);
+            RenderGatewayCard(ready, signedIn, edit, draft);
+            if (ready) RememberProviderChoice();
             bool canCancel = attempting && !controller.CancellingConnection;
             bool canDisconnect = connected && !returningToPicker;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";

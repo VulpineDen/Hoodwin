@@ -7,6 +7,8 @@ internal sealed partial class SetupController
     Task _pickerLoad = Task.CompletedTask;
     Task _pickerClose = Task.CompletedTask;
     long _pickerRevision;
+    string? _webChatToVerify;
+    ChatChoice? _verifiedUnlistedWebChat;
     bool PickerOpen { get; set; }
     public bool CanOpenChatPicker => _launcherOwnsSelection ? CanEditDestination && !_recoveryStopPending :
         _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
@@ -96,7 +98,7 @@ internal sealed partial class SetupController
         { PickerMessage += " The Gateway URL could not be saved. " + ex.Message; }
     }
 
-    public async Task BrowseAsync(ProviderScope scope)
+    public async Task BrowseAsync(ProviderScope scope, string? previousWebChat = null)
     {
         if (!CanOpenChatPicker || SigningIn || _attempt != null) return;
         var revision = ++_pickerRevision;
@@ -107,6 +109,8 @@ internal sealed partial class SetupController
         if (revision != _pickerRevision || !CanOpenChatPicker || PickerBusy) return;
         _pickerProvider = selected;
         _pickerScope = scope;
+        _webChatToVerify = selected is ChatGptProvider && previousWebChat != null ? ChatGptProvider.ParseId(previousWebChat) : null;
+        _verifiedUnlistedWebChat = null;
         _pickerChannel ??= selected.OpenPicker();
         _pickerLoad = LoadPickerAsync(selected, _pickerChannel, scope);
         await _pickerLoad;
@@ -152,6 +156,13 @@ internal sealed partial class SetupController
                     ? new("unavailable", [], null, true, null) : await channel.OpenAsync(scope, null, token);
             }
             token.ThrowIfCancellationRequested();
+            if (selected is ChatGptProvider && view?.State == "signedIn" && _webChatToVerify is { } previousId)
+            {
+                if (!view.Chats.Any(chat => chat.Id == previousId))
+                    view = await VerifyUnlistedWebChatAsync(channel, scope, previousId, token);
+                token.ThrowIfCancellationRequested();
+                if (view?.State == "signedIn") _webChatToVerify = null;
+            }
             if (SigningIn && selected is ChatGptProvider && !channel.SignInVisible)
             {
                 SigningIn = false;
@@ -169,6 +180,15 @@ internal sealed partial class SetupController
             PickerSignInRequired = view?.State is "signIn" or "verification";
             PickerFailed = !PickerReady && !PickerSignInRequired;
             var chats = PickerReady ? view!.Chats : [];
+            if (selected is ChatGptProvider && _verifiedUnlistedWebChat is { } verified)
+            {
+                if (!PickerReady)
+                {
+                    _webChatToVerify = verified.Id;
+                    _verifiedUnlistedWebChat = null;
+                }
+                else if (!chats.Any(chat => chat.Id == verified.Id)) chats = [.. chats, verified];
+            }
             if (!PickerChats.SequenceEqual(chats)) PickerChats = chats;
             if (selected is HermesProvider && scope == Settings.Scope && Settings.ConversationId is { } id &&
                 chats.FirstOrDefault(c => c.Id == id) is { } activeRow && !string.IsNullOrWhiteSpace(activeRow.Title) &&
@@ -203,6 +223,20 @@ internal sealed partial class SetupController
             if (_pickerOperation == operation) _pickerOperation = null;
             Changed?.Invoke();
         }
+    }
+
+    async Task<DestinationView?> VerifyUnlistedWebChatAsync(IDestinationChannel picker, ProviderScope scope, string id, CancellationToken token)
+    {
+        DestinationView? target;
+        try { target = await picker.OpenAsync(scope, id, token); }
+        catch (IOException) { target = null; } // A single inaccessible link should leave the rest of the picker usable.
+        token.ThrowIfCancellationRequested();
+        if (target?.State is "signIn" or "verification" or "authError") return target;
+        var home = await picker.OpenAsync(scope, null, token);
+        token.ThrowIfCancellationRequested();
+        if (home?.State == "signedIn" && target is { State: "signedIn", WaitingForThread: false } && target.Matches(id))
+            _verifiedUnlistedWebChat = new(id, target.Title ?? id);
+        return home;
     }
 
     Task SelectForConnectionAsync(string input, CodexModelChoice? choice, string? reasoningEffort)
