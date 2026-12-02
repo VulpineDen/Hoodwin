@@ -227,23 +227,25 @@ internal static partial class LauncherChecks
                 }
                 await Until(() => Equals(run.View.Primary.Content, "Disconnect"));
                 var saved = store.Load();
+                int expectedNotifications = minimize ? 1 : 0;
                 check($"{id} automatic={automatic} minimize={minimize} confirms the prepared destination exactly once",
-                    saved.ConversationId == draft.ChatId && saved.Scope == draft.Scope && run.Notifications == 1 && run.Errors.Count == 0 &&
+                    saved.ConversationId == draft.ChatId && saved.Scope == draft.Scope && run.Errors.Count == 0 &&
                     run.ReadyDuringHandshake && handshakesAtReady == before &&
-                    run.VisibleAtReady == !minimize && run.Window.Visible == !minimize &&
                     run.BackgroundNotices == 0 && run.Attention.Count == 0 && Handshakes(id) == before + 1 &&
                     (id != CodexProvider.Id || run.Controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "high")) &&
                     (id != HermesProvider.Id || hermes.Level("beta", draft.ChatId!) == "high") &&
                     (id != OpenClawProvider.Id || saved.OpenClawSessionId == "physical-b"));
+                check($"{id} automatic={automatic} minimize={minimize} applies the preference to the ready notification and window",
+                    run.Notifications == expectedNotifications && run.VisibleAtReady == !minimize && run.Window.Visible == !minimize);
                 run.Window.OpenLauncher();
                 check($"{id} tray reopens the connected session", run.Window.Visible && !run.View.Conversation.IsEnabled &&
-                    Equals(run.View.Primary.Content, "Disconnect") && run.Notifications == 1);
+                    Equals(run.View.Primary.Content, "Disconnect") && run.Notifications == expectedNotifications);
                 Toggle(run.View.Startup);
                 check($"{id} editing startup while connected affects only its saved preference", store.Load().ConnectOnStartup != automatic &&
                     store.Load().MinimizeToTrayWhenReady == minimize && run.Controller.LauncherConnected);
                 await run.DisconnectAsync();
                 check($"{id} Disconnect returns to green Ready to connect, visible and silent (status '{run.View.Status.Text}', visible {run.Window.Visible}, notifications {run.Notifications})",
-                    run.View.Status.Text == "Ready to connect" && run.Window.Visible && run.Notifications == 1);
+                    run.View.Status.Text == "Ready to connect" && run.Window.Visible && run.Notifications == expectedNotifications);
                 await run.Controller.PrepareExitAsync();
             }
         }
@@ -357,7 +359,8 @@ internal static partial class LauncherChecks
                 busy.Errors[0].Contains("quit the Codex desktop app") && busy.Window.Visible && busy.Notifications == 0 && Handshakes(CodexProvider.Id) == before);
             Invoke(busy.View.Primary);
             await Until(() => Equals(busy.View.Primary.Content, "Disconnect"));
-            check("Manual retry after writer release delivers one ready notification", busy.Notifications == 1 && busy.Errors.Count == 1 && Handshakes(CodexProvider.Id) == before + 1);
+            check("Manual retry after writer release connects silently with automatic minimize off", busy.Notifications == 0 &&
+                busy.Window.Visible && busy.Errors.Count == 1 && busy.Attention.Count == 1 && Handshakes(CodexProvider.Id) == before + 1);
             await busy.Controller.PrepareExitAsync();
         }
 
@@ -415,7 +418,7 @@ internal static partial class LauncherChecks
             }
             await starting;
             check($"{id} authorization resumes the original startup intent despite a preference change",
-                auth.Controller.LauncherConnected && auth.Notifications == 1 && auth.Errors.Count == 0 &&
+                auth.Controller.LauncherConnected && auth.Notifications == 0 && auth.Window.Visible && auth.Errors.Count == 0 &&
                 auth.Controller.Settings.Scope == draft.Scope && auth.Controller.Settings.ConversationId == draft.ChatId && Handshakes(id) == before + 1);
             await auth.Controller.PrepareExitAsync();
             using var next = Launch();

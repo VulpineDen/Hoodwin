@@ -65,8 +65,9 @@ internal sealed class LauncherForm : GameFoxForm
         };
         void OnReady()
         {
+            if (!controller.Settings.MinimizeToTrayWhenReady) return;
             notifyReady();
-            if (controller.Settings.MinimizeToTrayWhenReady && Visible)
+            if (Visible)
             {
                 hiddenForHandshake = true;
                 Hide();
