@@ -77,7 +77,7 @@ internal static partial class LauncherChecks
             check("Reopened About is centered " + (connected ? "while connected" : "before sign-in"),
                 AboutIsCentered(form, run.Window));
             check("About contains the exact copy, fox and Close", about.Fox.Source != null &&
-                Visuals<TextBlock>(about).Any(t => t.Text == "Game Fox your in game companion") && Equals(about.CloseButton.Content, "Close"));
+                Visuals<TextBlock>(about).Any(t => t.Text == "GameFox your in game companion") && Equals(about.CloseButton.Content, "Close"));
             if (!connected) Capture(about, root, "about");
             Invoke(about.CloseButton);
             await Until(() => form.IsDisposed);
