@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Media.Imaging;
-using MenuItem = System.Windows.Controls.MenuItem;
 using WpfBrush = System.Windows.Media.Brush;
 using WpfBrushes = System.Windows.Media.Brushes;
 
@@ -15,7 +14,6 @@ public partial class LauncherView : System.Windows.Controls.UserControl
 {
     static readonly ChatChoice ManualEntry = new("", "Enter conversation URL or ID…");
     readonly SetupController controller;
-    readonly MenuItem signOut = new() { Header = "Sign Out" };
     bool rendering, restored, editingId, returningToPicker;
     long primaryRevision;
     string? selectedId, notice, lastFailure;
@@ -23,7 +21,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     string? listedSavedId, listedSavedTitle;
     bool listedManual;
 
-    internal LauncherView(SetupController controller, Action preferences, Action exit, Func<string?> chooseFolder, Func<Task> browseCli)
+    internal LauncherView(SetupController controller, Action preferences, Action about, Action exit, Func<string?> chooseFolder, Func<Task> browseCli)
     {
         this.controller = controller;
         InitializeComponent();
@@ -35,6 +33,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         Provider.SelectionChanged += async (_, _) =>
         {
             if (rendering || !controller.CanEditDestination || Current == null) return;
+            ++primaryRevision;
             EndAutomaticStartup();
             ResetChoice();
             try { controller.RememberLauncherProvider(Current.DefaultScope.ProviderId); }
@@ -85,27 +84,11 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 await RunAsync(() => RecoverAsync(controller.StopWaitingAsync()));
         };
         Discard.Click += async (_, _) => await RunAsync(() => RecoverAsync(controller.DiscardIdleImageAsync()));
-        var menu = new System.Windows.Controls.ContextMenu();
-        var options = new MenuItem { Header = "Preferences" };
-        options.Click += (_, _) => preferences();
-        signOut.Click += async (_, _) => await RunAsync(async () =>
-        {
-            if (Current is not HermesProvider || gatewayScope == null || !controller.CanSignOutHermes) return;
-            EndAutomaticStartup();
-            notice = null;
-            try
-            {
-                await controller.SignOutHermesAsync();
-                ClearGatewaySelection();
-                pendingDraft = null;
-            }
-            finally { await ResumeBrowsingAsync(); }
-        });
-        var quit = new MenuItem { Header = "Exit" };
-        quit.Click += (_, _) => exit();
-        menu.Items.Add(options); menu.Items.Add(signOut); menu.Items.Add(quit);
-        Gear.ContextMenu = menu;
-        Gear.Click += (_, _) => { menu.PlacementTarget = Gear; menu.IsOpen = true; };
+        PreferencesItem.Click += (_, _) => preferences();
+        AboutItem.Click += (_, _) => about();
+        ExitItem.Click += (_, _) => exit();
+        SignOutItem.Click += async (_, _) => await RunAsync(SignOutAsync);
+        Gear.Click += (_, _) => { GearMenu.PlacementTarget = Gear; GearMenu.IsOpen = true; };
         controller.Changed += Render;
         controller.ConnectionVerified += EndAutomaticStartup;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
@@ -142,6 +125,32 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     }
 
     ITransportProvider? Current => (Provider.SelectedItem as ProviderRow)?.Transport;
+    ProviderScope? SignOutScope => IsGateway ? gatewayScope : Current?.DefaultScope;
+
+    async Task SignOutAsync()
+    {
+        if (Current is not { } selected || SignOutScope is not { } scope || !controller.CanSignOut(selected, scope)) return;
+        EndAutomaticStartup();
+        var revision = ++primaryRevision;
+        returningToPicker = false;
+        notice = null;
+        CancelHermesReading();
+        try { await controller.SignOutAsync(selected, scope); }
+        catch
+        {
+            if (revision != primaryRevision) return;
+            if (!controller.PickerSignInRequired) await ResumeBrowsingAsync();
+            if (revision != primaryRevision) return;
+            throw;
+        }
+        if (revision != primaryRevision || SignOutScope?.AccountOrEndpoint != scope.AccountOrEndpoint) return;
+        ClearGatewaySelection();
+        if (IsGateway) gatewayScope = controller.PickerScope;
+        pendingDraft = null;
+        editingId = false;
+        Manual.Clear();
+        listed = null;
+    }
     string Input => editingId ? Manual.Text : selectedId ?? "";
     bool Authorized => Current?.DefaultScope.ProviderId == controller.PickerScope.ProviderId && controller.PickerReady &&
         (!IsGateway || GatewayAddressMatches);
@@ -206,6 +215,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 return;
             }
             if (controller.PickerFailed || !controller.ChatPickerOpen) await ResumeBrowsingAsync();
+            if (revision != primaryRevision || controller.SigningOut) return;
             if (controller.PickerSignInRequired || controller.PickerFailed && Current is ChatGptProvider)
                 await controller.SignInToPickerAsync();
             return;
@@ -307,7 +317,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Manual.Visibility = editingId && !Creating ? Visibility.Visible : Visibility.Collapsed;
             Manual.IsEnabled = Conversation.IsEnabled;
             NewChat.IsEnabled = ready && (Current is not OpenClawProvider || controller.PickerClaw is { CanCreate: true });
-            signOut.IsEnabled = Current is HermesProvider && (GatewayAddressMatches || connected) && controller.CanSignOutHermes;
+            SignOutItem.IsEnabled = !returningToPicker && controller.CanSignOut(Current, SignOutScope);
             Placeholder.Text = Conversation.SelectedItem != null ? "" : Creating ? "New chat" :
                 signedIn ? "Choose a conversation" : "Sign in to choose a conversation";
             CardTitle.Text = signedIn ? name + " account" : "Connect your " + name + " account";
@@ -320,9 +330,9 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             RenderGatewayCard(ready, signedIn, edit, draft);
             if (ready && pendingDraft == null) RememberProviderChoice();
             bool canCancel = attempting && !controller.CancellingConnection;
-            bool canDisconnect = connected && !returningToPicker;
+            bool canDisconnect = connected && !returningToPicker && !controller.SigningOut;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
-            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && !readOnly && CodexChoiceAvailable &&
+            Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && controller.CanConfirmLauncherChoice && !readOnly && CodexChoiceAvailable &&
                     (Creating ? NewChat.IsEnabled : hermesReading == null && controller.ParsePickerInput(Input) != null) :
                     IsGateway ? GatewayAddressMatches && controller.PickerSignInRequired :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
@@ -334,7 +344,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Discard.Visibility = !attempting && !EndingConnection && controller.CanDiscardIdleImage ? Visibility.Visible : Visibility.Collapsed;
             Inspect.Visibility = !attempting && !EndingConnection && Current is ChatGptProvider && controller.Settings.Scope == ChatGptProvider.SignedInAccount &&
                 controller.CanOpenRecoveryBrowser ? Visibility.Visible : Visibility.Collapsed;
-            Recovery.Visibility = Stop.Visibility == Visibility.Visible || Discard.Visibility == Visibility.Visible || Inspect.Visibility == Visibility.Visible
+            Recovery.Visibility = !controller.SigningOut && (Stop.Visibility == Visibility.Visible || Discard.Visibility == Visibility.Visible || Inspect.Visibility == Visibility.Visible)
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { rendering = false; startupUpdate?.TrySetResult(); }
@@ -342,6 +352,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
 
     string StatusMessage(string name, bool ready)
     {
+        if (controller.SigningOut) return controller.Message;
         if (controller.CancellingConnection) return "Cancelling connection…";
         if (controller.ConnectingFromLauncher || (EndingConnection && controller.State != ConnectionState.Disconnected))
             return controller.SettingsStatus;

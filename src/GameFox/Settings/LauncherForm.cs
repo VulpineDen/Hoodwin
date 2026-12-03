@@ -9,6 +9,7 @@ internal sealed class LauncherForm : GameFoxForm
     readonly SetupController controller;
     GameFoxForm? codexLogin;
     PreferencesForm? preferences;
+    AboutForm? about;
     bool minimumUpdateQueued;
     event Action<string>? StartupFailed;
     bool captionClose;
@@ -29,6 +30,11 @@ internal sealed class LauncherForm : GameFoxForm
             if (!preferences.Visible) preferences.Show(this);
             if (preferences.WindowState == FormWindowState.Minimized) preferences.WindowState = FormWindowState.Normal;
             preferences.Activate();
+        }, () =>
+        {
+            if (about == null || about.IsDisposed) about = new AboutForm();
+            if (!about.Visible) about.Show(this);
+            about.Activate();
         }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
             () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
@@ -191,7 +197,7 @@ internal sealed class LauncherForm : GameFoxForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); }
+        if (disposing) { controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
         base.Dispose(disposing);
     }
 }

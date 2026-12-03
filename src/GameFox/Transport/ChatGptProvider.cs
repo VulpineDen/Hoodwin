@@ -6,6 +6,7 @@ internal interface ISetupBrowser : IDisposable
     Task NavigateAsync(string url, CancellationToken token);
     Task<PageSnapshot> ReadAsync(CancellationToken token);
     Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadAsync(token);
+    Task ClearSiteDataAsync(CancellationToken token) => throw new NotSupportedException("This browser cannot clear its site data.");
     void ShowSignIn();
     bool SignInVisible => true;
     void HideSignIn();
@@ -36,6 +37,11 @@ internal sealed class ChatGptProvider : ITransportProvider
     }
 
     public IDestinationChannel OpenPicker() => new Channel(createPicker(), recognitionTimeout, metadataOnly: true);
+    internal async Task ForgetSignInAsync(CancellationToken token)
+    {
+        using var browser = createPicker();
+        await browser.ClearSiteDataAsync(token);
+    }
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<ProviderAgent>>([]);
     public string? ParseConversationId(string input) => ParseId(input);

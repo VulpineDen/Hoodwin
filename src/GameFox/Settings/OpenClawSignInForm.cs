@@ -21,7 +21,7 @@ internal sealed class OpenClawSignInForm : GameFoxForm
         kind.SelectedIndex = 0;
         var value = new TextBox { UseSystemPasswordChar = true, Width = CredentialFieldWidthPixels, AccessibleName = "Gateway credential" };
         var submit = new Button { Text = "Use credential", AutoSize = true, Enabled = false };
-        var retry = new Button { Text = "Retry", AutoSize = true, Visible = channel.PairingPending };
+        var retry = new Button { Text = "Retry", AutoSize = true, Visible = channel.PairingPending || access.RequiresSignIn(endpoint) };
         var cancel = new Button { Text = "Cancel", AutoSize = true };
         value.TextChanged += (_, _) => submit.Enabled = checking == null && !string.IsNullOrWhiteSpace(value.Text);
         submit.Click += async (_, _) => await CheckAsync(useCredential: true);

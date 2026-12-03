@@ -93,7 +93,47 @@
             <TextBlock Text="Your in-game companion" TextWrapping="Wrap" FontSize="15"/>
           </Border>
           <Button Grid.Column="3" x:Name="Gear" Content="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Width="38" Height="36"
-                  Padding="0" VerticalAlignment="Center" AutomationProperties.Name="GameFox menu" ToolTip="GameFox menu"/>
+                  Padding="0" VerticalAlignment="Center" AutomationProperties.Name="GameFox menu" ToolTip="GameFox menu">
+            <Button.ContextMenu>
+              <ContextMenu x:Name="GearMenu" Placement="Bottom" Background="{StaticResource Surface}"
+                           Foreground="#F3F4F6" BorderBrush="{StaticResource Edge}" MinWidth="158" FontSize="15">
+                <ContextMenu.Template>
+                  <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1" CornerRadius="7" Padding="4">
+                      <ItemsPresenter/>
+                    </Border>
+                  </ControlTemplate>
+                </ContextMenu.Template>
+                <ContextMenu.ItemContainerStyle>
+                  <Style TargetType="MenuItem">
+                    <Setter Property="Template"><Setter.Value>
+                      <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Row" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                                CornerRadius="4" Padding="12,6">
+                          <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#444A55"/></Trigger>
+                          <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                              <Condition Property="IsKeyboardFocused" Value="True"/><Condition Property="IsMouseOver" Value="False"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Orange}"/>
+                          </MultiTrigger>
+                          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#9296A0"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Setter.Value></Setter>
+                  </Style>
+                </ContextMenu.ItemContainerStyle>
+                <MenuItem x:Name="PreferencesItem" Header="Preferences"/>
+                <MenuItem x:Name="SignOutItem" Header="Sign Out"/>
+                <MenuItem x:Name="AboutItem" Header="About"/>
+                <MenuItem x:Name="ExitItem" Header="Exit"/>
+              </ContextMenu>
+            </Button.ContextMenu>
+          </Button>
         </Grid>
       </Border>
       <StackPanel Grid.Row="1" Margin="0,8,0,12">

@@ -1,0 +1,226 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Forms.Integration;
+using System.Windows.Interop;
+using GameFox.Desktop;
+using MenuItem = System.Windows.Controls.MenuItem;
+
+internal static partial class LauncherChecks
+{
+    static void Choose(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+    internal static async Task CheckGearAsync(string directory, Action<string, bool> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(directory, "gear")).FullName;
+        var store = new SettingsStore(Path.Combine(root, "settings.json"));
+        var web = new LoginBrowser { Chats = [new(Saved, "Fixture chat")] };
+        var connection = new LifecycleSelfTest.FakeBrowser();
+        var gameplay = new LifecycleSelfTest.FakeBrowser();
+        using var gateway = new OpenClawFixture();
+        var other = new ProviderDraft(OpenClawProvider.Local with { AccountOrEndpoint = gateway.Url.AbsoluteUri, AgentId = "alpha" },
+            "global", "physical-a");
+        store.Save(new GameFoxSettings { ConversationId = Saved, LastOpenClawUrl = gateway.Url.AbsoluteUri,
+            SaveHistoryEnabled = true }.WithLauncherChoice(other));
+        using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, () => web), new OpenClawProvider(new(root))), store, root);
+        var view = run.View;
+        var controller = run.Controller;
+        await run.Window.StartAsync();
+        var feed = controller.Conversation!;
+        feed.Buffer.Add(new("fixture-history", Saved, "synthetic history") { Complete = true, Response = "fixture answer" });
+        await feed.SaveHistoryAsync();
+
+        void MenuKey(string keys)
+        {
+            if (Native.GetForegroundWindow() != run.Window.Handle &&
+                (PresentationSource.FromVisual(view.GearMenu) as HwndSource)?.Handle != Native.GetForegroundWindow())
+                throw new InvalidOperationException("The gear fixture must own keyboard input.");
+            SendKeys.SendWait(keys);
+        }
+        async Task CloseAboutAsync(bool connected)
+        {
+            var before = view.Conversation.SelectedItem;
+            var form = run.Window.OwnedForms.OfType<AboutForm>().Single();
+            var about = (AboutView)form.Controls.OfType<ElementHost>().Single().Child;
+            check("About contains the exact copy, fox and Close", about.Fox.Source != null &&
+                Visuals<TextBlock>(about).Any(t => t.Text == "Game Fox your in game companion") && Equals(about.CloseButton.Content, "Close"));
+            if (!connected) Capture(about, root, "about");
+            Invoke(about.CloseButton);
+            await Until(() => form.IsDisposed);
+            check("About returns to the launcher with the same selection and connection", run.Window.Visible &&
+                Native.GetForegroundWindow() == run.Window.Handle && Equals(view.Conversation.SelectedItem, before) && controller.LauncherConnected == connected);
+        }
+        await ClickPreferenceAsync(run.Window, view.Gear);
+        await Until(() => view.GearMenu.IsOpen);
+        check("Gear shows the four ordered actions and disables signed-out Sign Out", !view.SignOutItem.IsEnabled &&
+            view.GearMenu.Items.Cast<MenuItem>().Select(item => item.Header).SequenceEqual(["Preferences", "Sign Out", "About", "Exit"]));
+        var oldPointer = System.Windows.Forms.Cursor.Position;
+        try
+        {
+            var target = view.AboutItem.PointToScreen(new System.Windows.Point(12, 8));
+            System.Windows.Forms.Cursor.Position = new((int)target.X, (int)target.Y);
+            await Until(() => view.AboutItem.IsMouseOver && view.AboutItem.IsHighlighted);
+            var row = (Border)view.AboutItem.Template.FindName("Row", view.AboutItem);
+            check("Mouse hover uses a graphite highlight and disabled Sign Out has muted text",
+                row.Background.ToString() == "#FF444A55" && row.BorderBrush.ToString() == "#00FFFFFF" &&
+                view.SignOutItem.Foreground.ToString() == "#FF9296A0");
+            Capture(view.GearMenu, root, "menu-hover");
+        }
+        finally { System.Windows.Forms.Cursor.Position = oldPointer; }
+        view.PreferencesItem.Focus();
+        MenuKey("{DOWN}");
+        await Until(() => view.AboutItem.IsKeyboardFocused);
+        Capture(view.GearMenu, root, "menu-keyboard");
+        MenuKey("{ENTER}");
+        await Until(() => run.Window.OwnedForms.OfType<AboutForm>().Any());
+        await CloseAboutAsync(false);
+
+        async Task LoginAsync()
+        {
+            Invoke(view.Primary);
+            await Until(() => web.SignInVisible);
+            web.State = "signedIn";
+            await controller.MonitorAsync();
+            await Until(() => view.SignOutItem.IsEnabled);
+        }
+        await LoginAsync();
+        view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Toggle(view.NewChat);
+        await ClickPreferenceAsync(run.Window, view.Gear);
+        await Until(() => view.GearMenu.IsOpen);
+        MenuKey("{ESC}");
+        await Until(() => !view.GearMenu.IsOpen);
+        await ClickPreferenceAsync(run.Window, view.Gear);
+        await Until(() => view.GearMenu.IsOpen);
+        await ClickPreferenceAsync(run.Window, view.Fox);
+        check("Escape and an outside click dismiss the gear and retain the staged chat", !view.GearMenu.IsOpen && view.NewChat.IsChecked == true);
+
+        bool Locked() => !view.Provider.IsEnabled && !view.Conversation.IsEnabled && !view.Manual.IsEnabled &&
+            !view.NewChat.IsEnabled && !view.Primary.IsEnabled && !view.SignOutItem.IsEnabled && !controller.CanAttach;
+        Task SignedOut() => Until(() => controller.PickerSignInRequired && !controller.SigningOut && view.Primary.IsEnabled);
+        var pendingLogout = new TaskCompletionSource();
+        web.BeforeSignOut = () => pendingLogout.Task;
+        web.Delay = new();
+        web.Reading = false;
+        var oldPoll = controller.MonitorAsync();
+        await Until(() => web.Reading);
+        Choose(view.SignOutItem);
+        check("Sign Out before FOX IT! immediately locks settings, chat and duplicate actions", Locked() && controller.SigningOut &&
+            !view.Provider.Focus() && !view.Conversation.Focus() && connection.Requests.Count == 0);
+        Choose(view.SignOutItem);
+        web.Delay.SetResult();
+        await oldPoll;
+        web.Delay = null;
+        await Until(() => web.SignOutCalls == 1);
+        check("A late signed-in poll cannot restore chat editing during logout", Locked() && !controller.PickerReady);
+        pendingLogout.SetResult();
+        await SignedOut();
+        check("Direct sign-out discards the draft and preserves the other provider and saved chat", web.SignOutCalls == 1 &&
+            view.NewChat.IsChecked == false && view.Provider.IsEnabled && view.Conversation.SelectedItem == null &&
+            store.Load().LauncherChoice(OpenClawProvider.Id) == other && store.Load().ConversationId == Saved);
+        view.Provider.SelectedIndex = 1;
+        await Until(() => controller.PickerReady && view.SignOutItem.IsEnabled);
+        view.Provider.SelectedIndex = 0;
+        await SignedOut();
+        await LoginAsync();
+        view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Invoke(view.Primary);
+        await Until(() => Equals(view.Primary.Content, "Disconnect"));
+        run.Window.OpenLauncher();
+        Choose(view.AboutItem);
+        await CloseAboutAsync(true);
+        await controller.AttachAsync(run.Processes.Process);
+        var release = new TaskCompletionSource();
+        var entered = new TaskCompletionSource();
+        gameplay.OnRelease = async () =>
+        {
+            gameplay.OnRelease = null;
+            entered.SetResult();
+            await release.Task;
+            throw new IOException("Synthetic Disconnect failure");
+        };
+        var errors = new List<string>();
+        controller.Changed += Watch;
+        void Watch() { if (view.Status.Text.Contains("Synthetic Disconnect failure")) errors.Add(view.Status.Text); }
+        pendingLogout = new();
+        gameplay.DelayedUser = new();
+        var sending = controller.SendTextAsync("Synthetic in-flight request");
+        await Until(() => gameplay.UserCalls == 1);
+        check("An in-flight ordinary request preserves the enabled Disconnect and Sign Out actions",
+            Equals(view.Primary.Content, "Disconnect") && view.Primary.IsEnabled && view.SignOutItem.IsEnabled);
+        Choose(view.SignOutItem);
+        gameplay.DelayedUser.SetResult(true);
+        await sending;
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        check("Connected sign-out waits for Disconnect with provider and chat locked", Locked() && web.SignOutCalls == 1);
+        release.SetResult();
+        await Until(() => web.SignOutCalls == 2);
+        check("Failed Disconnect continues into account logout with the controls still locked", Locked());
+        pendingLogout.SetResult();
+        await SignedOut();
+        controller.Changed -= Watch;
+        check("Silent Disconnect failure ends at Sign in with retained history and no tray error", errors.Count == 0 &&
+            run.Attention.Count == 0 && !controller.CanAttach && !controller.LauncherConnected && !view.SignOutItem.IsEnabled &&
+            !view.Conversation.IsEnabled && view.Provider.IsEnabled && (await feed.Archive.RestoreAsync(5)).Any(t => t.Id == "fixture-history") &&
+            gameplay.UserCalls == 1);
+
+        await LoginAsync();
+        view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Invoke(view.Primary);
+        await Until(() => Equals(view.Primary.Content, "Disconnect"));
+        run.Window.OpenLauncher();
+        bool threw = false;
+        void FailDisconnectCompletion()
+        {
+            if (!controller.SigningOut || !controller.CanReconnect || controller.State != ConnectionState.Disconnected || threw) return;
+            threw = true;
+            throw new IOException("Synthetic Disconnect completion exception");
+        }
+        controller.Changed += FailDisconnectCompletion;
+        Choose(view.SignOutItem);
+        await SignedOut();
+        controller.Changed -= FailDisconnectCompletion;
+        check("An exception from Disconnect completion still logs out once", threw && web.SignOutCalls == 3 && run.Attention.Count == 0);
+        await LoginAsync();
+        view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Invoke(view.Primary);
+        await Until(() => Equals(view.Primary.Content, "Disconnect"));
+        await run.DisconnectAsync();
+        check("ChatGPT Sign Out is available after ordinary Disconnect", view.SignOutItem.IsEnabled);
+        web.BeforeSignOut = () => Task.FromException(new IOException("Synthetic account sign-out failure"));
+        Choose(view.SignOutItem);
+        await Until(() => view.Provider.IsEnabled && view.SignOutItem.IsEnabled && view.Status.Text.Contains("Synthetic account sign-out failure"));
+        web.BeforeSignOut = null;
+        Choose(view.SignOutItem);
+        await SignedOut();
+        check("A failed provider logout permits retry", web.SignOutCalls == 5 && web.State == "signIn");
+        await LoginAsync();
+        view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Invoke(view.Primary);
+        await Until(() => Equals(view.Primary.Content, "Disconnect"));
+        run.Window.OpenLauncher();
+        await controller.AttachAsync(run.Processes.Process);
+        gameplay.DelayedUser = new();
+        var interrupted = controller.SendTextAsync("Synthetic interrupted receipt");
+        await Until(() => gameplay.UserCalls == 2 && feed.Pending != null);
+        using (var held = File.Open(Path.Combine(root, "user.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Choose(view.SignOutItem);
+            gameplay.DelayedUser.SetException(new IOException("Interrupted test transport"));
+            await interrupted;
+            await SignedOut();
+            view.Provider.SelectedIndex = 1;
+            await Until(() => controller.PickerReady && view.Provider.IsEnabled);
+            view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == "global");
+            check("A partial recovery write preserves the receipt, permits switching accounts and blocks new sends",
+                feed.Pending != null && controller.LastRecoveryRecord != null && view.SignOutItem.IsEnabled &&
+                view.Conversation.IsEnabled && !view.Primary.IsEnabled && gateway.Count("chat.send") == 0);
+        }
+        await controller.StopWaitingAsync();
+        run.Window.Close();
+        check("Closing the main window hides it without invoking Exit", !run.Window.Visible && run.ExitRequests == 0);
+        run.Window.OpenLauncher();
+        Choose(view.ExitItem);
+        check("Gear Exit invokes the application's orderly shutdown action once", run.ExitRequests == 1);
+        await controller.PrepareExitAsync();
+    }
+}

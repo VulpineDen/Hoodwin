@@ -65,7 +65,21 @@ internal sealed record GameFoxSettings
     internal ProviderDraft? LauncherChoice(string providerId)
     {
         if (LauncherChoices.TryGetValue(providerId, out var draft))
-            return draft?.Scope?.ProviderId == providerId && draft.Scope.AcceptsConversationId(null) ? draft : null;
+        {
+            if (draft?.Scope?.ProviderId != providerId || string.IsNullOrWhiteSpace(draft.Scope.AccountOrEndpoint)) return null;
+            // A signed-out gateway remembers just its address, before an agent is chosen.
+            if (draft.Scope.AgentId == null && draft == new ProviderDraft(draft.Scope, null, null))
+            {
+                var address = providerId switch
+                {
+                    OpenClawProvider.Id => OpenClawAccess.Endpoint(draft.Scope.AccountOrEndpoint),
+                    HermesProvider.Id => HermesAccess.Endpoint(draft.Scope.AccountOrEndpoint),
+                    _ => null
+                };
+                if (address != null && address.AbsoluteUri == draft.Scope.AccountOrEndpoint) return draft;
+            }
+            return draft.Scope.AcceptsConversationId(null) ? draft : null;
+        }
         // Settings written before per-provider choices contain only the last connected destination.
         return Scope.ProviderId == providerId && PickerStartScope(Scope) == Scope && (ProvisionalCodexThread ?? ConversationId) is { } id
             ? new(Scope, id, OpenClawSessionId) : null;

@@ -50,10 +50,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     bool _connectionCommandsReady;
     public GameFoxSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
-    public string Message { get; private set; } = "Starting GameFox…";
+    public string Message { get => SigningOut ? "Signing out…" : field; private set; } = "Starting GameFox…";
     string? _settingsProgress;
-    public bool ConnectionNeedsAttention => State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown
-        or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError;
+    public bool ConnectionNeedsAttention => !SigningOut && State is (ConnectionState.SignInRequired or ConnectionState.SessionUnknown
+        or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.ServiceError);
     public string SettingsStatus
     {
         get
@@ -91,7 +91,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public bool GameReady => manageLifecycle
         ? _connectionActive && games?.Current != null && (_connecting || HandshakeReady) && _gameError == null
         : State == ConnectionState.Ready && games?.Current is { } game && services?.NeedsGame(Settings.ConversationId, game) == false;
-    public bool CanAttach => _connectionCommandsReady && !_releasingGame && !_resettingHistory && !_preparingExit && !_reconnecting && !PickerOpen &&
+    public bool CanAttach => _connectionCommandsReady && !SigningOut && !_releasingGame && !_resettingHistory && !_preparingExit && !_reconnecting && !PickerOpen &&
         conversation?.HistoryBusy != true && conversation?.Pending == null && conversation?.Waiting == null &&
         (!Busy || (manageLifecycle && _connecting && _gameSetup == null && !_drainingQueued)) &&
         (!manageLifecycle || (_connectionActive && _accessibleChat != null && _accessibleChat == Settings.ConversationId &&
@@ -800,6 +800,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
 
     public async Task MonitorAsync()
     {
+        if (SigningOut) return;
         await Task.WhenAll(MonitorPickerAsync(), MonitorConnectionAsync());
         if (_launcherOwnsSelection && !PickerOpen && CanOpenChatPicker && ConnectionNeedsAttention)
             await OpenChatPickerAsync();
@@ -886,7 +887,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         {
             await CloseChatPickerAsync();
             var deadline = Environment.TickCount64 + OperationDrainTimeoutMs;
-            while (HasActiveWork || _drainingQueued || _reconnecting)
+            while (HasActiveWork || _drainingQueued || _reconnecting || SigningOut)
             {
                 if (Environment.TickCount64 >= deadline) throw new IOException("The current operation is still stopping. Please retry Exit.");
                 await Task.Delay(OperationDrainPollIntervalMs);

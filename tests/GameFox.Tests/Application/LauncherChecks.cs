@@ -341,6 +341,14 @@ internal static partial class LauncherChecks
         public int OpenCount;
         public bool Reading;
         public TaskCompletionSource? Delay;
+        public int SignOutCalls;
+        public Func<Task>? BeforeSignOut;
+        public async Task ClearSiteDataAsync(CancellationToken token)
+        {
+            SignOutCalls++;
+            if (BeforeSignOut != null) await BeforeSignOut();
+            State = "signIn";
+        }
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
         public Task NavigateAsync(string url, CancellationToken token)
         {

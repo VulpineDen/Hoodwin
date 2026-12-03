@@ -601,6 +601,26 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
             var page = await host.ReadAsync(timeout.Token);
             Check("cycle " + cycle + " initializes hidden host and recognizes local composer", !host.Visible && page.State == "signedIn");
             var old = host.BrowserControl;
+            if (cycle == 0)
+            {
+                var cookies = old.CoreWebView2.CookieManager;
+                var cookie = cookies.CreateCookie("fixture", "present", "chatgpt.com", "/");
+                cookie.Expires = DateTime.UtcNow.AddHours(1);
+                cookies.AddOrUpdateCookie(cookie);
+                await old.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('login','present')");
+                using var peer = host.CreateSibling();
+                await peer.InitializeAsync(timeout.Token);
+                await peer.NavigateAsync("https://chatgpt.com/index.html", timeout.Token);
+                var peerCore = peer.BrowserControl.CoreWebView2;
+                Check("picker and connection share the synthetic cookie", (await peerCore.CookieManager.GetCookiesAsync("https://chatgpt.com")).Any(c => c.Name == "fixture"));
+                Check("picker and connection share the synthetic local storage", await peerCore.ExecuteScriptAsync("localStorage.getItem('login')==='present'") == "true");
+                await peer.ReleaseAsync(timeout.Token);
+            }
+            else
+            {
+                Check("sign-out clears the synthetic cookie on reopen", !(await old.CoreWebView2.CookieManager.GetCookiesAsync("https://chatgpt.com")).Any(c => c.Name == "fixture"));
+                Check("sign-out clears local storage on reopen", await old.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('login')===null") == "true");
+            }
             var process = System.Diagnostics.Process.GetProcessById((int)old.CoreWebView2.BrowserProcessId);
             _ = process.Handle;
             try {
@@ -608,6 +628,11 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                 Check("cycle " + cycle + " disposes control and browser process", old.IsDisposed && process.HasExited && host.BrowserControl.CoreWebView2 == null);
                 Check("cycle " + cycle + " intentional release does not trigger crash recovery", failures == 0 && !host.NeedsRecovery);
             } finally { process.Dispose(); }
+            if (cycle == 0)
+            {
+                var provider = new ChatGptProvider(host, host, host.CreateSibling);
+                await provider.ForgetSignInAsync(timeout.Token);
+            }
         }
     }
 }

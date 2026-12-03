@@ -25,6 +25,7 @@ internal static class ApplicationGroups
             "notification" => Stage4SelfTest.RunAsync(directory, check),
             "setup" => SetupSelfTest.RunAsync(directory, check),
             "preferences" => LauncherChecks.CheckPreferencesAsync(directory, check),
+            "gear" => LauncherChecks.CheckGearAsync(directory, check),
             "startup" => LauncherChecks.CheckStartupAsync(directory, check),
             _ => throw new ArgumentException("Unknown application group: " + group)
         };

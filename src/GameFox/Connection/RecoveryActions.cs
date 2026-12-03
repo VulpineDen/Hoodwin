@@ -39,12 +39,12 @@ internal sealed partial class SetupController
         _disconnectRequested = disconnect;
         _connectionActive = !disconnect;
         HandshakeStatus = disconnect ? "Not checked" : "Checking…";
-        _connectionReady.TrySetResult(false);
-        services?.Invalidate();
-        Cancel();
-        Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
         try
         {
+            _connectionReady.TrySetResult(false);
+            services?.Invalidate();
+            Cancel();
+            Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
             if (replacement != null) ReleaseGameAttachment();
             await CloseChatPickerAsync();
             var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;

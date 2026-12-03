@@ -32,6 +32,13 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
     internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
     internal WebView2 BrowserControl => _web;
 
+    public async Task ClearSiteDataAsync(CancellationToken token)
+    {
+        await InitializeAsync(token);
+        await _web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllSite);
+        await ReleaseAsync(token);
+    }
+
     public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
         : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
 

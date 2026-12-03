@@ -38,6 +38,22 @@ internal sealed class OpenClawAccess(string directory)
     internal void SaveCredential(Uri endpoint, string kind, string value) =>
         Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [kind] = value }));
 
+    internal bool RequiresSignIn(Uri endpoint) => File.Exists(PathFor(endpoint, "signed-out"));
+    internal void CompleteSignIn(Uri endpoint)
+    {
+        if (RequiresSignIn(endpoint)) File.Delete(PathFor(endpoint, "signed-out"));
+    }
+
+    internal void ForgetSignIn(Uri endpoint)
+    {
+        // Keep this Gateway's device identity. A trusted device can receive a new
+        // grant without a password, so automatic checks must await explicit sign-in.
+        var path = PathFor(endpoint, "authorization");
+        File.Delete(path);
+        File.Delete(path + ".tmp");
+        File.WriteAllText(PathFor(endpoint, "signed-out"), "");
+    }
+
     static string Base64Url(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     Dictionary<string, string>? Credentials(Uri endpoint)
@@ -50,6 +66,7 @@ internal sealed class OpenClawAccess(string directory)
 
     internal string? MediaCredential(Uri endpoint)
     {
+        if (RequiresSignIn(endpoint)) return null;
         var auth = Credentials(endpoint);
         return auth?.GetValueOrDefault("deviceToken") ?? auth?.GetValueOrDefault("token") ?? auth?.GetValueOrDefault("password");
     }

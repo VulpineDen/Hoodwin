@@ -116,8 +116,27 @@ internal static partial class LauncherChecks
         await Ready();
         check("Separate endpoints use separate device identities and credentials", other.Calls.First(c => c.Method == "connect").Args is var initial &&
             initial.Member("auth").ValueKind == System.Text.Json.JsonValueKind.Undefined && initial.Member("device").Field("id") != approved.Member("device").Field("id"));
+        var peerDials = other.Count("connect");
+        check("Authorized OpenClaw permits gear sign-out before any chat is selected", view.SignOutItem.IsEnabled);
+        Choose(view.SignOutItem);
+        await SignedOut();
+        check("The signed-out gateway disables session, agent, reasoning and Sign Out", !view.SignOutItem.IsEnabled &&
+            !view.GatewayAgents.IsEnabled && !view.GatewayLevels.IsEnabled && !view.Conversation.IsEnabled && view.Provider.IsEnabled);
+        view.Provider.SelectedIndex = 0;
+        await Until(() => controller.PickerScope.ProviderId == ChatGptProvider.SignedInAccount.ProviderId && controller.PickerSignInRequired);
+        view.Provider.SelectedIndex = 1;
+        await SignedOut();
+        check("Returning to a trusted but signed-out Gateway does not acquire a fresh grant", other.Count("connect") == peerDials &&
+            !view.SignOutItem.IsEnabled && !view.NewChat.IsEnabled);
+        var reconnectPeer = await Login();
+        Fields(reconnectPeer).OfType<Button>().Single(b => b.Text == "Retry").PerformClick();
+        await Ready();
+        check("Explicit sign-in can reuse the same device without the retired grant", other.Count("connect") == peerDials + 1 &&
+            other.Calls.Last(c => c.Method == "connect").Args.Member("auth").ValueKind == System.Text.Json.JsonValueKind.Undefined);
         SetUrl(gateway.Url.AbsoluteUri);
         await Ready();
+        check("Signing out of the other endpoint preserves the first Gateway grant", view.SignOutItem.IsEnabled &&
+            gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth").Field("deviceToken") == "fixture-grant");
         Select("global");
         Agent("beta");
         await Ready();
@@ -267,6 +286,28 @@ internal static partial class LauncherChecks
             view.LayoutTransform = new ScaleTransform(factor, factor);
             check($"OpenClaw controls and error remain visible at {factor:P0}", LauncherFits(view, scaled));
         }
+        gateway.Mode = "normal";
+        Invoke(view.TestGateway);
+        await Ready();
+        Agent("alpha");
+        await Ready();
+        Select("global");
+        Invoke(view.Primary);
+        await Connected();
+        Choose(view.SignOutItem);
+        await SignedOut();
+        check("Connected OpenClaw sign-out retires Attach and the physical session", !controller.LauncherConnected &&
+            !controller.CanAttach && !view.SignOutItem.IsEnabled && store.Load().ConversationId == "global");
+        login = await Login();
+        Fields(login).OfType<Button>().Single(b => b.Text == "Retry").PerformClick();
+        await Ready();
+        Select("global");
+        Invoke(view.Primary);
+        await Connected();
+        await Disconnect();
+        check("OpenClaw Sign Out remains enabled after Disconnect", view.SignOutItem.IsEnabled);
+        Choose(view.SignOutItem);
+        await SignedOut();
         await controller.PrepareExitAsync();
     }
 }

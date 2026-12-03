@@ -33,7 +33,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     static HashSet<string> Strings(JsonElement value) => Items(value).Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToHashSet();
     public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
 
-    async Task<bool> ConnectAsync(ProviderScope scope, CancellationToken token)
+    async Task<bool> ConnectAsync(ProviderScope scope, CancellationToken token, bool explicitSignIn = false)
     {
         var target = OpenClawAccess.Endpoint(scope.AccountOrEndpoint) ?? throw new IOException("Enter a valid Gateway WebSocket URL.");
         if (endpoint == target && rpc is { Closed: false } && !authRequired) return true;
@@ -43,7 +43,15 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         var socket = rpc = new();
         try
         {
-            var hello = await socket.ConnectAsync(target, access, token);
+            var challenge = await socket.ReadChallengeAsync(target, token);
+            if (!explicitSignIn && access.RequiresSignIn(target))
+            {
+                CloseSocket();
+                authRequired = true;
+                AccessMessage = "Signed out of this Gateway. Choose Sign in to authorize GameFox.";
+                return false;
+            }
+            var hello = await socket.CallAsync("connect", access.Connect(target, challenge), token);
             if (hello.Field("type") != "hello-ok" || hello.Number("protocol") != OpenClawAccess.Protocol)
                 throw new IOException("This endpoint does not support OpenClaw Gateway protocol v4.");
             var auth = hello.Member("auth");
@@ -68,7 +76,9 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
             var attachments = policy.Member("attachments");
             MaxImageBytes = (int)Math.Clamp(Math.Min(attachments.Number("maxBytes") ?? ImageHydrationLimitBytes,
                 attachments.Number("maxImageBytes") ?? ImageHydrationLimitBytes), 0, ImageHydrationLimitBytes);
+            token.ThrowIfCancellationRequested();
             if (auth.Field("deviceToken") is { Length: > 0 } grant) access.SaveCredential(target, "deviceToken", grant);
+            if (explicitSignIn) access.CompleteSignIn(target);
             authRequired = invalidated = false;
             socket.Event += ObserveLifecycle;
             socket.Ended += Ended;
@@ -234,7 +244,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     public bool ShowSignIn()
     {
         if (endpoint == null || Scope is not { } scope) return false;
-        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token));
+        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token, explicitSignIn: true));
         form.ShowDialog();
         return form.Result();
     }
@@ -242,7 +252,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     internal async Task<bool> SignInAsync()
     {
         if (endpoint == null || Scope is not { } scope || login != null) return false;
-        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token));
+        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token, explicitSignIn: true));
         login = form;
         try { return await form.RunAsync(); }
         finally { login = null; }

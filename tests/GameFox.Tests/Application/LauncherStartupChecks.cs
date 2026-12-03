@@ -12,6 +12,7 @@ internal static partial class LauncherChecks
         public readonly Stage3SelfTest.FakeProcesses Processes = new();
         public readonly List<string> Errors = [];
         public int Notifications;
+        public int ExitRequests;
         public int BackgroundNotices;
         public readonly List<string> Attention = [];
         public bool ReadyDuringHandshake, VisibleAtReady;
@@ -23,7 +24,7 @@ internal static partial class LauncherChecks
             Controller = new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
                 new GameSessions(Processes, Path.Combine(directory, "games.json")),
                 new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
-            Window = new(Controller, () => { });
+            Window = new(Controller, () => ExitRequests++);
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
             Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
             Controller.ReadyForAttachment += () =>

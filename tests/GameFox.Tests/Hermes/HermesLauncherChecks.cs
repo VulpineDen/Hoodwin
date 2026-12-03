@@ -32,6 +32,14 @@ internal static partial class LauncherChecks
         Task Connected() => Until(() => Equals(view.Primary.Content, "Disconnect"));
         bool Locked() => !view.Provider.IsEnabled && !view.GatewayUrl.IsEnabled && !view.TestGateway.IsEnabled &&
             !view.GatewayAgents.IsEnabled && !view.GatewayLevels.IsEnabled && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled;
+        int logoutUpdates = 0;
+        bool stayedLocked = true;
+        controller.Changed += () =>
+        {
+            if (!controller.SigningOut) return;
+            logoutUpdates++;
+            stayedLocked &= Locked() && !signOut.IsEnabled && !view.GatewayUrl.Focus() && !view.GatewayAgents.Focus();
+        };
         void SetUrl(Uri url) { view.GatewayUrl.Text = url.AbsoluteUri; Invoke(view.TestGateway); }
         void Logout() => signOut.RaiseEvent(new System.Windows.RoutedEventArgs(MenuItem.ClickEvent));
         void Profile(string id) => view.GatewayAgents.SelectedItem = controller.PickerAgents.Single(a => a.Id == id);
@@ -186,6 +194,8 @@ internal static partial class LauncherChecks
         await SignedOut();
         check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&
             controller.State == ConnectionState.Disconnected && view.GatewayUrl.IsEnabled && store.Load().ConversationId == "gui");
+        check("The provider, endpoint, Test, profile, reasoning and chat stay locked across every logout transition",
+            logoutUpdates > 0 && stayedLocked && view.Provider.IsEnabled);
         SetUrl(other.Url);
         await Ready();
         Select("gui");

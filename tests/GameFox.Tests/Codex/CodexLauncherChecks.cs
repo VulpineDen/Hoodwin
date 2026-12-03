@@ -72,6 +72,7 @@ internal static partial class LauncherChecks
                 view.Primary.Content.Equals("Sign in") && view.Status.Text.Contains("local Codex") &&
                 !view.CodexAgent.IsEnabled && !view.AnotherFolder.IsEnabled);
             var failLogin = Path.Combine(root, "fail-login");
+            check("Sign Out is disabled for signed-out Codex", !view.SignOutItem.IsEnabled);
             Hold("login");
             Invoke(view.Primary);
             await Entered("login");
@@ -94,6 +95,7 @@ internal static partial class LauncherChecks
             await Ready();
             check("Successful external login rechecks the account and opens its metadata only", window.OwnedForms.Length == 0 &&
                 Count("login") == 3 && Count("thread/resume") == 0 && Count("turn/start") == 0);
+            check("Sign Out is disabled for authorized Codex before FOX IT!", !view.SignOutItem.IsEnabled);
             view.Conversation.SelectedItem = controller.PickerChats.Single();
             check("Selected thread supplies its native model, supported reasoning, full folder and title",
                 view.CodexAgent.SelectedItem is ProviderAgent { Title: "Local Codex" } &&
@@ -135,6 +137,7 @@ internal static partial class LauncherChecks
             await Until(() => view.Primary.Content.Equals("Disconnect"));
             Capture(view, root, "connected");
             check("Connected Codex and its startup preference fit together", LauncherFits(view, view));
+            check("Sign Out is disabled while Codex is connected", !view.SignOutItem.IsEnabled);
             await controller.SetChatModelAsync(new("text-model", "low"));
             await controller.SelectExecutableAsync(executable + ".missing", false);
             check("Connected session retains the confirmed pair and guards alternate editing entry points",
@@ -145,6 +148,7 @@ internal static partial class LauncherChecks
             check("Disconnect retains authorization, green ready status and the native selection",
                 view.Primary.IsEnabled && view.Status.Text == "Ready to connect" && view.Signal.Fill == System.Windows.Media.Brushes.LightGreen &&
                 view.Conversation.SelectedItem is ChatChoice { Id: existing } && !controller.CanAttach);
+            check("Sign Out stays disabled after Codex Disconnect", !view.SignOutItem.IsEnabled);
 
             var starts = Count("thread/start");
             var turns = Count("turn/start");

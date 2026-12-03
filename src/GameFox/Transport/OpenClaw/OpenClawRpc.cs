@@ -33,12 +33,11 @@ internal sealed class OpenClawRpc : IDisposable
     public event Action? Ended;
     public int FrameLimit { get; set; } = MaxInboundBytes;
 
-    public async Task<JsonElement> ConnectAsync(Uri endpoint, OpenClawAccess access, CancellationToken token)
+    internal async Task<JsonElement> ReadChallengeAsync(Uri endpoint, CancellationToken token)
     {
         await socket.ConnectAsync(endpoint, Transport, token);
         _ = PumpAsync();
-        var parameters = access.Connect(endpoint, await challenge.Task.WaitAsync(token));
-        return await CallAsync("connect", parameters, token);
+        return await challenge.Task.WaitAsync(token);
     }
 
     internal static byte[] Serialize(string id, string method, object parameters) =>

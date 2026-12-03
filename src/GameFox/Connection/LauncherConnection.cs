@@ -17,7 +17,10 @@ internal sealed partial class SetupController
     internal bool LauncherConnected => HandshakeReady;
     internal bool LauncherAvailable => _settingsLoaded && CanReconnect && !_resettingHistory;
     internal bool SigningIn { get; private set; }
-    internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !signingOutHermes && !_connectionActive;
+    internal bool CanEditDestination => LauncherAvailable && _attempt == null && !SigningIn && !SigningOut && !_connectionActive;
+    // A partial recovery journal write blocks a new exchange. Browsing an
+    // account after sign-out only reads metadata and can proceed independently.
+    internal bool CanConfirmLauncherChoice => CanEditDestination && !_recoveryStopPending;
     internal void SetConnectOnStartup(bool enabled) => ApplySettings(Settings with { ConnectOnStartup = enabled });
     internal void SetMinimizeToTrayWhenReady(bool enabled) => ApplySettings(Settings with { MinimizeToTrayWhenReady = enabled });
     internal bool EndingApplication => _preparingExit || _lifetime.IsCancellationRequested;
@@ -69,7 +72,7 @@ internal sealed partial class SetupController
     internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input,
         CodexModelChoice? modelChoice = null, string? newFolder = null, string? gatewayEffort = null)
     {
-        if (!CanOpenChatPicker || !CanEditDestination || !PickerReady || _pickerProvider == null) return default;
+        if (!CanOpenChatPicker || !CanConfirmLauncherChoice || !PickerReady || _pickerProvider == null) return default;
         var id = create ? null : ParsePickerInput(input);
         if (!create && id == null) return default;
         var row = PickerChats.FirstOrDefault(c => c.Id == id);

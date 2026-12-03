@@ -10,7 +10,7 @@ internal sealed partial class SetupController
     string? _webChatToVerify;
     ChatChoice? _verifiedUnlistedWebChat;
     bool PickerOpen { get; set; }
-    public bool CanOpenChatPicker => _launcherOwnsSelection ? CanEditDestination && !_recoveryStopPending :
+    public bool CanOpenChatPicker => _launcherOwnsSelection ? CanEditDestination :
         _connectionCommandsReady && !_reconnecting && !_preparingExit && !_resettingHistory &&
         !_recoveryStopPending && (_connecting || Settings.ProvisionalCodexThread != null || ActiveClaw is { SessionChanged: true } ||
         services?.Pending == null && services?.HasEndings != true);
@@ -31,6 +31,13 @@ internal sealed partial class SetupController
         ? PickerChats.FirstOrDefault(chat => chat.Id == input)?.Id : _pickerProvider?.ParseConversationId(input);
     public async Task SignInToPickerAsync()
     {
+        if (SigningOut) return;
+        if (PickerSignInRequired && _pickerChannel == null && _pickerScope is { } signedOutScope)
+        {
+            var revision = _pickerRevision + 1;
+            await BrowseAsync(signedOutScope);
+            if (revision != _pickerRevision) return;
+        }
         if (SigningIn || _pickerChannel is not { } channel ||
             !(PickerSignInRequired || PickerFailed && _pickerProvider is ChatGptProvider)) return;
         PickerFailed = false;
@@ -352,7 +359,8 @@ internal sealed partial class SetupController
 
     Task ReleasePickerChannelAsync()
     {
-        if (_pickerChannel is not { } channel) return _pickerClose;
+        var channel = _pickerChannel;
+        if (channel == null && _pickerProvider == null) return _pickerClose;
         CancelCodexLogin();
         if (channel is OpenClawChannel or HermesChannel) channel.HideSignIn();
         _pickerChannel = null;
@@ -363,7 +371,7 @@ internal sealed partial class SetupController
         PickerAgents = [];
         PickerChats = [];
         PickerMessage = "";
-        _pickerClose = ReleasePickerAsync(channel, _pickerLoad);
+        if (channel != null) _pickerClose = ReleasePickerAsync(channel, _pickerLoad);
         Changed?.Invoke();
         return _pickerClose;
     }

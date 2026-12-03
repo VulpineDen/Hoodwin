@@ -37,6 +37,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
     string Folder(Uri endpoint) => Path.Combine(directory, "hermes", Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri))));
     string GrantPath(Uri endpoint) => Path.Combine(Folder(endpoint), "webapp-grant");
+    string SignedOutPath(Uri endpoint) => Path.Combine(Folder(endpoint), "signed-out");
     static HttpRequestMessage Request(Uri endpoint, HttpMethod method, string route)
     {
         var message = new HttpRequestMessage(method, new Uri(endpoint, route));
@@ -194,11 +195,12 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         }
     }
 
-    internal async Task<ClientWebSocket> DialAsync(Uri endpoint, CancellationToken token)
+    internal async Task<ClientWebSocket> DialAsync(Uri endpoint, CancellationToken token, bool explicitSignIn = false)
     {
         var reply = await ReadAsync(endpoint, HttpMethod.Post, "api/webapp/socket-ticket?socket=gateway", token);
         if (reply.Field("ticket") is not { Length: > 0 } ticket || !ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
             throw new IOException("Hermes did not issue a Webapp socket ticket.");
+        if (!explicitSignIn && File.Exists(SignedOutPath(endpoint))) throw new HermesSignInRequired();
         var socket = new ClientWebSocket();
         try
         {
@@ -232,6 +234,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(grant), Encoding.UTF8.GetBytes(endpoint.AbsoluteUri), DataProtectionScope.CurrentUser);
         await File.WriteAllBytesAsync(file + ".tmp", encrypted, token);
         WindowsFileReplacement.Commit(file);
+        File.Delete(SignedOutPath(endpoint));
     }
 
     internal async Task ForgetSignInAsync(Uri endpoint)
@@ -246,10 +249,22 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         var path = GrantPath(endpoint);
         if (File.Exists(path)) File.Delete(path);
         if (File.Exists(path + ".tmp")) File.Delete(path + ".tmp");
+        Directory.CreateDirectory(Folder(endpoint));
+        File.WriteAllText(SignedOutPath(endpoint), "");
     }
 
     internal async Task<bool> SignInAsync(Uri endpoint, bool modal = false, CancellationToken token = default)
     {
+        if (!modal && File.Exists(SignedOutPath(endpoint)))
+        {
+            try
+            {
+                using var socket = await DialAsync(endpoint, token, explicitSignIn: true);
+                File.Delete(SignedOutPath(endpoint));
+                return true;
+            }
+            catch (HermesSignInRequired) { /* Continue with the Webapp login. */ }
+        }
         using var window = new GameFoxForm { Text = "Sign in to Hermes · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent };
         const int SignInWidth = 860, SignInHeight = 620;
         window.ClientSize = new(SignInWidth, SignInHeight);
@@ -346,6 +361,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             await closed.Task;
         }
         if (failure != null) throw new IOException(failure);
+        if (finishing && File.Exists(SignedOutPath(endpoint))) File.Delete(SignedOutPath(endpoint));
         return finishing;
     }
 
