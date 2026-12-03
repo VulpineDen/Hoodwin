@@ -11,7 +11,7 @@ internal static partial class LauncherChecks
 {
     const string Saved = "87654321-1234-1234-1234-123456789abc";
     const string Created = "12345678-1234-1234-1234-123456789abc";
-    const string ReadyWithoutChat = "Ready to connect\nSelect a chat to continue.";
+    const string ReadyWithoutChat = "Ready to connect. Select a chat to continue.";
 
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {

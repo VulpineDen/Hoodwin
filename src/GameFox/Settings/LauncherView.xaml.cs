@@ -374,7 +374,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         if (ready && !CodexChoiceAvailable)
             return CodexModels.Items.Count == 0 ? "Local Codex reported no available models." : "Choose an available Codex model and reasoning level.";
         if (ready && controller.CanConfirmLauncherChoice && !Creating && !HasValidChat)
-            return "Ready to connect\nSelect a chat to continue.";
+            return "Ready to connect. Select a chat to continue.";
         return ready ? "Ready to connect" : "Checking authorization…";
     }
 
