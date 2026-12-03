@@ -11,6 +11,7 @@ internal static partial class LauncherChecks
 {
     const string Saved = "87654321-1234-1234-1234-123456789abc";
     const string Created = "12345678-1234-1234-1234-123456789abc";
+    const string ReadyWithoutChat = "Ready to connect\nSelect a chat to continue.";
 
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
@@ -92,13 +93,15 @@ internal static partial class LauncherChecks
         check("launcher: Sign in and FOX IT! occupy the same position", Math.Abs(view.Primary.TranslatePoint(new System.Windows.Point(), view).Y - primaryTop) < 1);
         view.Conversation.SelectedIndex = view.Conversation.Items.Count - 1;
         view.Manual.Text = "not a chat";
-        check("launcher: invalid manual ID disables confirmation", !view.Primary.IsEnabled);
+        check("launcher: an invalid manual ID disables confirmation and asks for a chat",
+            !view.Primary.IsEnabled && view.Status.Text == ReadyWithoutChat);
         view.Manual.Text = "https://chatgpt.com/c/" + Saved;
         Toggle(view.NewChat);
         check("launcher: staging creation does not change settings or send", !view.Conversation.IsEnabled && !view.Manual.IsEnabled &&
             store.Load().ConversationId == Saved && !store.Load().NewChatPending && !connection.Requests.Any());
         Toggle(view.NewChat);
-        check("launcher: unstaging restores manual input", view.Manual.IsEnabled && view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled);
+        check("launcher: unstaging restores valid manual input and the ready status", view.Manual.IsEnabled &&
+            view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled && view.Status.Text == "Ready to connect");
         Toggle(view.NewChat);
         using (var restarted = ControllerFixture.Create(new LifecycleSelfTest.FakeBrowser(), store, manageLifecycle: true,
             picker: () => new LoginBrowser { State = "signedIn", PageAt = login.PageAt }))

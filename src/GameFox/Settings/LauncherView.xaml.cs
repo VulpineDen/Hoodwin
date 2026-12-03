@@ -152,6 +152,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         listed = null;
     }
     string Input => editingId ? Manual.Text : selectedId ?? "";
+    bool HasValidChat => controller.ParsePickerInput(Input) != null;
     bool Authorized => Current?.DefaultScope.ProviderId == controller.PickerScope.ProviderId && controller.PickerReady &&
         (!IsGateway || GatewayAddressMatches);
     bool Creating => NewChat.IsChecked == true;
@@ -333,7 +334,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             bool canDisconnect = connected && !returningToPicker && !controller.SigningOut;
             Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
             Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && controller.CanConfirmLauncherChoice && !readOnly && CodexChoiceAvailable &&
-                    (Creating ? NewChat.IsEnabled : hermesReading == null && controller.ParsePickerInput(Input) != null) :
+                    (Creating ? NewChat.IsEnabled : hermesReading == null && HasValidChat) :
                     IsGateway ? GatewayAddressMatches && controller.PickerSignInRequired :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
             Status.Text = StatusMessage(name, ready);
@@ -372,6 +373,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             return $"Codex chat creation is unconfirmed. Press FOX IT! to check thread {selectedId}.";
         if (ready && !CodexChoiceAvailable)
             return CodexModels.Items.Count == 0 ? "Local Codex reported no available models." : "Choose an available Codex model and reasoning level.";
+        if (ready && controller.CanConfirmLauncherChoice && !Creating && !HasValidChat)
+            return "Ready to connect\nSelect a chat to continue.";
         return ready ? "Ready to connect" : "Checking authorization…";
     }
 

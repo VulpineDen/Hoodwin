@@ -208,7 +208,13 @@ internal static partial class LauncherChecks
             gameplay.UserCalls == 1);
 
         await LoginAsync();
+        check("Signing back into ChatGPT asks for a chat before FOX IT!", view.Conversation.SelectedItem == null &&
+            !view.Primary.IsEnabled && view.Status.Text == ReadyWithoutChat);
+        Toggle(view.NewChat);
+        check("Staging a new ChatGPT chat clears the selection prompt", view.Primary.IsEnabled && view.Status.Text == "Ready to connect");
+        Toggle(view.NewChat);
         view.Conversation.SelectedItem = controller.PickerChats.Single();
+        check("Selecting an existing ChatGPT chat clears the selection prompt", view.Primary.IsEnabled && view.Status.Text == "Ready to connect");
         Invoke(view.Primary);
         await Until(() => Equals(view.Primary.Content, "Disconnect"));
         run.Window.OpenLauncher();

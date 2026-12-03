@@ -47,22 +47,31 @@ internal static partial class LauncherChecks
             }
             string? Model() => (view.CodexModels.SelectedItem as CodexModel)?.Name;
             string? Chat() => (view.Conversation.SelectedItem as ChatChoice)?.Id;
+            void CheckEmptyChoice(string provider)
+            {
+                check($"{provider} asks for a chat when the conversation is empty",
+                    Chat() == null && !view.Primary.IsEnabled && view.Status.Text == ReadyWithoutChat);
+                Toggle(view.NewChat);
+                check($"{provider} is ready with a new chat staged", view.Primary.IsEnabled && view.Status.Text == "Ready to connect");
+                Toggle(view.NewChat);
+                check($"{provider} asks again after unstaging the new chat", !view.Primary.IsEnabled && view.Status.Text == ReadyWithoutChat);
+            }
 
             await controller.StartAsync(browseOnly: true);
             Choose(Created);
             await Switch(CodexProvider.Id);
-            check("First visit to local Codex leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            CheckEmptyChoice("Local Codex");
             Choose(thread);
             view.CodexModels.SelectedItem = view.CodexModels.Items.OfType<CodexModel>().Single(m => m.Name == "fixture-vision");
             view.CodexEfforts.SelectedItem = "high";
             await Switch(HermesProvider.Id);
-            check("First visit to Hermes leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            CheckEmptyChoice("Hermes");
             await Beta();
             Choose("gui");
             await Until(() => view.GatewayLevels.IsEnabled);
             view.GatewayLevels.SelectedItem = "high";
             await Switch(OpenClawProvider.Id);
-            check("First visit to OpenClaw leaves the conversation empty", Chat() == null && !view.Primary.IsEnabled);
+            CheckEmptyChoice("OpenClaw");
             await Beta();
             Choose("global");
             view.GatewayLevels.SelectedItem = "session-only";
