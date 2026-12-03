@@ -32,9 +32,8 @@ internal sealed class LauncherForm : GameFoxForm
             preferences.Activate();
         }, () =>
         {
-            if (about == null || about.IsDisposed) about = new AboutForm();
-            if (!about.Visible) about.Show(this);
-            about.Activate();
+            if (about == null || about.IsDisposed) about = new AboutForm(this);
+            about.Open();
         }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
             () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });

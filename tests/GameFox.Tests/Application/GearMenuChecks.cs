@@ -9,6 +9,39 @@ internal static partial class LauncherChecks
 {
     static void Choose(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
+    static bool AboutIsCentered(AboutForm about, LauncherForm launcher) =>
+        Math.Abs(2 * (about.Left - launcher.Left) + about.Width - launcher.Width) <= 1 &&
+        Math.Abs(2 * (about.Top - launcher.Top) + about.Height - launcher.Height) <= 1;
+
+    static async Task CheckAboutPlacementAsync(StartupRun run, Action<string, bool> check)
+    {
+        var launcher = run.Window;
+        var original = launcher.Bounds;
+        launcher.Location = Screen.FromControl(launcher).WorkingArea.Location;
+        Choose(run.View.AboutItem);
+        var about = launcher.OwnedForms.OfType<AboutForm>().Single();
+        check("About opens centered on the signed-out launcher", AboutIsCentered(about, launcher));
+        foreach (var screen in Screen.AllScreens)
+        {
+            var area = screen.WorkingArea;
+            launcher.Location = new(area.Right - launcher.Width, area.Top);
+            await Task.Yield();
+            check($"Open About follows the launcher on {screen.DeviceName}", AboutIsCentered(about, launcher));
+        }
+        launcher.Size = new(launcher.Width + 51, launcher.Height + 33);
+        check("Open About stays centered when the launcher is resized", AboutIsCentered(about, launcher));
+        launcher.WindowState = FormWindowState.Maximized;
+        check("Open About is centered on the maximized launcher", AboutIsCentered(about, launcher));
+        launcher.WindowState = FormWindowState.Normal;
+        check("Open About is centered on the restored launcher", AboutIsCentered(about, launcher));
+        about.Left += 45;
+        Choose(run.View.AboutItem);
+        check("Selecting About again centers the existing window", AboutIsCentered(about, launcher) &&
+            launcher.OwnedForms.OfType<AboutForm>().Single() == about);
+        about.Close();
+        launcher.Bounds = original;
+    }
+
     internal static async Task CheckGearAsync(string directory, Action<string, bool> check)
     {
         var root = Directory.CreateDirectory(Path.Combine(directory, "gear")).FullName;
@@ -41,6 +74,8 @@ internal static partial class LauncherChecks
             var before = view.Conversation.SelectedItem;
             var form = run.Window.OwnedForms.OfType<AboutForm>().Single();
             var about = (AboutView)form.Controls.OfType<ElementHost>().Single().Child;
+            check("Reopened About is centered " + (connected ? "while connected" : "before sign-in"),
+                AboutIsCentered(form, run.Window));
             check("About contains the exact copy, fox and Close", about.Fox.Source != null &&
                 Visuals<TextBlock>(about).Any(t => t.Text == "Game Fox your in game companion") && Equals(about.CloseButton.Content, "Close"));
             if (!connected) Capture(about, root, "about");
@@ -48,6 +83,14 @@ internal static partial class LauncherChecks
             await Until(() => form.IsDisposed);
             check("About returns to the launcher with the same selection and connection", run.Window.Visible &&
                 Native.GetForegroundWindow() == run.Window.Handle && Equals(view.Conversation.SelectedItem, before) && controller.LauncherConnected == connected);
+        }
+        await CheckAboutPlacementAsync(run, check);
+        if (Native.GetForegroundWindow() != run.Window.Handle)
+        {
+            run.Window.Location = Screen.FromControl(run.Window).WorkingArea.Location;
+            run.Window.TopMost = true;
+            try { await ClickPreferenceAsync(run.Window, view.Fox); }
+            finally { run.Window.TopMost = false; }
         }
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
@@ -126,6 +169,7 @@ internal static partial class LauncherChecks
         Invoke(view.Primary);
         await Until(() => Equals(view.Primary.Content, "Disconnect"));
         run.Window.OpenLauncher();
+        run.Window.Location = Screen.FromControl(run.Window).WorkingArea.Location;
         Choose(view.AboutItem);
         await CloseAboutAsync(true);
         await controller.AttachAsync(run.Processes.Process);
@@ -185,6 +229,7 @@ internal static partial class LauncherChecks
         Invoke(view.Primary);
         await Until(() => Equals(view.Primary.Content, "Disconnect"));
         await run.DisconnectAsync();
+        await Until(() => view.SignOutItem.IsEnabled);
         check("ChatGPT Sign Out is available after ordinary Disconnect", view.SignOutItem.IsEnabled);
         web.BeforeSignOut = () => Task.FromException(new IOException("Synthetic account sign-out failure"));
         Choose(view.SignOutItem);
