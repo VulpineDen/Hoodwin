@@ -1,6 +1,7 @@
 <UserControl x:Class="GameFox.Desktop.PreferencesView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:GameFox.Desktop"
     FontFamily="Segoe UI" FontSize="15" Foreground="#F3F4F7" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <UserControl.Resources>
     <ResourceDictionary Source="PreferencesStyles.xaml"/>
@@ -25,8 +26,8 @@
         <GradientStop Color="#00232A31" Offset="0"/><GradientStop Color="#AC7439" Offset=".55"/><GradientStop Color="#00232A31" Offset="1"/>
       </LinearGradientBrush></Border.Background>
     </Border>
-    <TabControl x:Name="Tabs" Grid.Row="1">
-      <TabItem x:Name="GeneralTab" Header="General" Tag="{StaticResource ApplicationIcon}">
+    <TabControl x:Name="Tabs" Grid.Row="1" ItemContainerStyle="{StaticResource {x:Type TabItem}}">
+      <local:PreferencesTabItem x:Name="GeneralTab" Header="General" Tag="{StaticResource ApplicationIcon}">
         <ScrollViewer x:Name="GeneralScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
           <StackPanel Margin="38,17,38,20" TextElement.Foreground="{StaticResource Ink}">
             <TextBlock Text="General" Style="{StaticResource PageHeading}"/>
@@ -62,8 +63,8 @@
             </GroupBox>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem x:Name="OverlayTab" Header="Overlay" Tag="{StaticResource OverlayIcon}">
+      </local:PreferencesTabItem>
+      <local:PreferencesTabItem x:Name="OverlayTab" Header="Overlay" Tag="{StaticResource OverlayIcon}">
         <ScrollViewer x:Name="OverlayScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
           <StackPanel Margin="38,17,38,20" TextElement.Foreground="{StaticResource Ink}">
             <TextBlock Text="Overlay" Style="{StaticResource PageHeading}"/>
@@ -113,8 +114,8 @@
             </GroupBox>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem x:Name="MemoryTab" Header="Memory" Tag="{StaticResource MemoryIcon}">
+      </local:PreferencesTabItem>
+      <local:PreferencesTabItem x:Name="MemoryTab" Header="Memory" Tag="{StaticResource MemoryIcon}">
         <ScrollViewer x:Name="MemoryScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
           <StackPanel Margin="38,17,38,20" TextElement.Foreground="{StaticResource Ink}">
             <TextBlock Text="Memory" Style="{StaticResource PageHeading}"/>
@@ -166,8 +167,8 @@
             </GroupBox>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
-      <TabItem x:Name="DebugTab" Header="Debug" Tag="{StaticResource DebugIcon}">
+      </local:PreferencesTabItem>
+      <local:PreferencesTabItem x:Name="DebugTab" Header="Debug" Tag="{StaticResource DebugIcon}">
         <ScrollViewer x:Name="DebugScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
           <StackPanel Margin="38,17,38,20" TextElement.Foreground="{StaticResource Ink}">
             <TextBlock Text="Debug" Style="{StaticResource PageHeading}"/>
@@ -182,7 +183,7 @@
             </GroupBox>
           </StackPanel>
         </ScrollViewer>
-      </TabItem>
+      </local:PreferencesTabItem>
     </TabControl>
     <Border Grid.Row="2" Background="#1B2027" BorderBrush="#373C45" BorderThickness="0,1,0,0" Padding="28,12">
       <DockPanel>

@@ -140,6 +140,10 @@ internal static partial class LauncherChecks
             if (Native.GetForegroundWindow() != form.Handle) throw new InvalidOperationException("Preferences must own keyboard input.");
             SendKeys.SendWait(keys);
         }
+        form.Close();
+        (form, view) = OpenPreferences(run);
+        await Until(() => Native.GetForegroundWindow() == form.Handle && view.GeneralScroll.IsVisible);
+        await CheckTabNavigationAsync(form, view, KeysToPreferences, check);
         view.GeneralTab.Focus();
         KeysToPreferences("{RIGHT}");
         check("Right arrow selects Overlay from the focused General tab", view.OverlayTab.IsSelected && view.OverlayTab.IsKeyboardFocused);
@@ -160,8 +164,17 @@ internal static partial class LauncherChecks
         check("A pointer click saves the timeout and applies the clicked preference", SavedSeconds() == 37 &&
             view.MinimizeReady.IsChecked == false && !store.Load().MinimizeToTrayWhenReady);
         Edit("25");
+        KeysToPreferences("^{TAB}");
+        check("Ctrl+Tab saves the active editor and leaves the new page unfocused",
+            SavedSeconds() == 25 && view.OverlayTab.IsSelected && !view.OverlayScroll.IsKeyboardFocusWithin);
+        KeysToPreferences("^+{TAB}");
+        check("Ctrl+Shift+Tab returns without restoring the previous editor", view.GeneralTab.IsSelected && !view.GeneralScroll.IsKeyboardFocusWithin);
+        KeysToPreferences("{TAB}");
+        check("Tab starts at the first option after a keyboard page change", view.OverlayEnabled.IsKeyboardFocused);
+        Edit("24");
         view.MemoryTab.IsSelected = true;
-        check("Switching tabs saves the editor text", SavedSeconds() == 25);
+        check("Selecting a page programmatically saves the editor text and resets editing focus", SavedSeconds() == 24 &&
+            !view.MemoryScroll.IsKeyboardFocusWithin);
         foreach (var (input, expected) in new[] { ("0", 1), ("301", 300), (new string('9', 60), 300), ("0025", 25) })
         {
             Edit(input);
@@ -203,6 +216,35 @@ internal static partial class LauncherChecks
         await Until(() => Native.GetForegroundWindow() == run.Window.Handle);
         check("Alt+F4 directly after editing saves and returns focus to the launcher", SavedSeconds() == 19 &&
             run.Window.Visible && Native.GetForegroundWindow() == run.Window.Handle);
+    }
+
+    static async Task CheckTabNavigationAsync(PreferencesForm form, PreferencesView view, Action<string> keys, Action<string, bool> check)
+    {
+        check("Opening Preferences leaves the General options unfocused", !view.GeneralScroll.IsKeyboardFocusWithin);
+        keys("{TAB}");
+        check("The first Tab after opening focuses the first General option", view.OverlayEnabled.IsKeyboardFocused);
+
+        async Task EnterPage(C.TabItem tab, FrameworkElement first)
+        {
+            await ClickPreferenceAsync(form, tab);
+            check($"Clicking {tab.Header} selects the page with no focused option",
+                tab.IsSelected && !((FrameworkElement)tab.Content).IsKeyboardFocusWithin);
+            keys("{TAB}");
+            check($"Tab enters {tab.Header} at its first option", first.IsKeyboardFocused);
+        }
+        await EnterPage(view.OverlayTab, view.AutoScroll);
+        await EnterPage(view.MemoryTab, view.TextBudget);
+        keys("{TAB}");
+        check("Tab continues to the second Memory editor", view.ImageBudget.IsKeyboardFocused);
+        keys("+{TAB}");
+        check("Shift+Tab returns to the first Memory editor", view.TextBudget.IsKeyboardFocused);
+        keys("{TAB}");
+        await EnterPage(view.DebugTab, view.Timing);
+        await ClickPreferenceAsync(form, view.MemoryTab);
+        check("Returning to Memory leaves its previous editor unfocused", view.MemoryTab.IsSelected && !view.MemoryScroll.IsKeyboardFocusWithin);
+        keys("{TAB}");
+        check("Tab starts again at the first Memory editor", view.TextBudget.IsKeyboardFocused);
+        await EnterPage(view.GeneralTab, view.OverlayEnabled);
     }
 
     [DllImport("user32.dll")] static extern nint WindowFromPoint(System.Drawing.Point point);
