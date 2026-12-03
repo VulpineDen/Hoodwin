@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Input;
 using W = System.Windows.Controls;
@@ -9,7 +8,7 @@ public partial class PreferencesView : W.UserControl
 {
     const int TimeoutStepSeconds = 1;
     readonly SetupController controller;
-    bool initialized, released, rendering, timeoutEdited;
+    bool released, rendering;
     bool archiveActionPending, measuring, measureAgain;
     int? measuredRevision;
 
@@ -22,17 +21,16 @@ public partial class PreferencesView : W.UserControl
         OverlayLimits.Text = $"Dimming: {RegionSelection.MinDimmingPercent}–{RegionSelection.MaxDimmingPercent}%. Notification: {ResponseNotification.MinSeconds}–{ResponseNotification.MaxSeconds} seconds after completion.";
         MemoryLimits.Text = $"Text: {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB. Images: {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB. History depth and initial load: {HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} turns.";
 
+        ConnectEditors();
         CloseButton.Click += (_, _) => close();
         Tabs.SelectionChanged += (_, e) =>
         {
             if (e.Source != Tabs) return;
-            if (e.RemovedItems.Contains(GeneralTab)) CommitTimeout();
+            CommitEdits();
             ClearConfirmation.Visibility = Visibility.Collapsed;
             FooterHint.Visibility = GeneralTab.IsSelected ? Visibility.Visible : Visibility.Collapsed;
             if (MemoryTab.IsSelected) _ = MeasureArchiveAsync();
         };
-        TimeoutInput.TextChanged += (_, _) => timeoutEdited = true;
-        TimeoutEditor.IsKeyboardFocusWithinChanged += (_, e) => { if (Equals(e.NewValue, false)) CommitTimeout(); };
         TimeoutInput.PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Up && e.Key != Key.Down) return;
@@ -49,9 +47,7 @@ public partial class PreferencesView : W.UserControl
         ConnectSwitch(HidePrefix, controller.SetHideGamePrefix, OverlayMessage);
         ConnectSwitch(Hdr, controller.SetHdrCorrection, OverlayMessage);
         ConnectSwitch(Timing, controller.SetDebugTiming, DebugMessage);
-        ApplyOverlay.Click += (_, _) => ApplyOverlaySettings();
-        ApplyMemory.Click += async (_, _) => await RunArchiveActionAsync(ApplyMemorySettingsAsync, MemoryResult,
-            "Saved. The limits apply to this session and future launches.");
+        ConnectSwitch(EscapeGame, value => controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, value), OverlayMessage);
         async void ChangeHistorySaving(object sender, RoutedEventArgs e)
         {
             if (!rendering) await RunArchiveActionAsync(
@@ -77,7 +73,8 @@ public partial class PreferencesView : W.UserControl
         RetryHistory.Click += async (_, _) => await RunArchiveActionAsync(async () =>
         {
             await controller.ApplySavedHistoryLimitsAsync();
-            MemoryResult.Text = "";
+            memoryApplyError = null;
+            ShowEditorFeedback(MemoryResult);
         }, ArchiveResult, "History saved.");
 
         controller.Changed += Render;
@@ -94,51 +91,14 @@ public partial class PreferencesView : W.UserControl
 
     static bool IsPreferenceError(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException;
 
-    static bool TryNumber(string text, out int number) =>
-        int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out number);
-
-    static int ReadNumber(W.TextBox field, string label)
-    {
-        if (TryNumber(field.Text, out int number)) return number;
-        throw new InvalidDataException(label + " must be a whole number.");
-    }
-
     void StepTimeout(int step)
     {
-        int current = TryNumber(TimeoutInput.Text, out int draft) ? draft : controller.Settings.HandshakeTimeoutSeconds;
-        int bounded = Math.Clamp(current, HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds);
+        int bounded = BoundedNumber(TimeoutInput.Text, HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds)
+            ?? controller.Settings.HandshakeTimeoutSeconds;
         TimeoutInput.Focus();
         TimeoutInput.Text = Math.Clamp(bounded + step, HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds).ToString();
         TimeoutInput.SelectAll();
-    }
-
-    internal bool CommitTimeout()
-    {
-        if (!initialized || !timeoutEdited || released) return true;
-        if (!TryNumber(TimeoutInput.Text, out int seconds) || seconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
-        {
-            TimeoutMessage.Text = $"Enter a whole number from {HandshakeLimits.MinSeconds} to {HandshakeLimits.MaxSeconds}. Saved value: {controller.Settings.HandshakeTimeoutSeconds} seconds.";
-            return true; // An incomplete draft never prevents leaving the page or closing the window.
-        }
-        try
-        {
-            controller.SetHandshakeTimeoutSeconds(seconds);
-            ShowSavedTimeout();
-            TimeoutMessage.Text = "";
-            return true;
-        }
-        catch (Exception ex) when (IsPreferenceError(ex))
-        {
-            TimeoutMessage.Text = "Could not save handshake timeout. " + ex.Message;
-            return false;
-        }
-    }
-
-    void ShowSavedTimeout()
-    {
-        string saved = controller.Settings.HandshakeTimeoutSeconds.ToString();
-        if (TimeoutInput.Text != saved) TimeoutInput.Text = saved;
-        timeoutEdited = false;
+        CommitEditor(TimeoutInput);
     }
 
     void ConnectSwitch(W.CheckBox box, Action<bool> save, W.TextBlock feedback)
@@ -153,21 +113,6 @@ public partial class PreferencesView : W.UserControl
         box.Checked += Change;
         box.Unchecked += Change;
     }
-
-    void ApplyOverlaySettings()
-    {
-        try
-        {
-            controller.SetHotkeys(HotkeySpec.Parse(AttachKey.Text), HotkeySpec.Parse(ChatKey.Text), EscapeGame.IsChecked == true,
-                ReadNumber(Duration, "Notification duration"), HotkeySpec.Parse(CaptureKey.Text), HotkeySpec.Parse(RegionKey.Text),
-                ReadNumber(Dim, "Region dimming"));
-            OverlayResult.Text = "Saved. If a shortcut is in use, the tray reports the conflict.";
-        }
-        catch (Exception ex) when (IsPreferenceError(ex)) { OverlayResult.Text = ex.Message; }
-    }
-
-    Task ApplyMemorySettingsAsync() => controller.SetHistoryMemoryAsync(ReadNumber(TextBudget, "Text budget"),
-        ReadNumber(ImageBudget, "Image budget"), ReadNumber(Depth, "History depth"), ReadNumber(Preload, "Initial load"));
 
     async Task RunArchiveActionAsync(Func<Task> action, W.TextBlock feedback, string success = "")
     {
@@ -210,22 +155,9 @@ public partial class PreferencesView : W.UserControl
         if (!controller.SettingsLoaded) return;
         rendering = true;
         var settings = controller.Settings;
-        if (!initialized)
-        {
-            AttachKey.Text = settings.AttachHotkey.ToString();
-            ChatKey.Text = settings.ChatHotkey.ToString();
-            CaptureKey.Text = settings.ScreenshotHotkey.ToString();
-            RegionKey.Text = settings.RegionHotkey.ToString();
-            Dim.Text = settings.RegionDimmingPercent.ToString();
-            Duration.Text = settings.ResponseNotificationSeconds.ToString();
-            EscapeGame.IsChecked = settings.SendEscapeToGame;
-            TextBudget.Text = settings.HistoryTextMemoryMiB.ToString();
-            ImageBudget.Text = settings.HistoryImageMemoryMiB.ToString();
-            Depth.Text = settings.HistoryDepth.ToString();
-            Preload.Text = settings.HistoryPreload.ToString();
-            initialized = true;
-        }
-        if (!timeoutEdited) ShowSavedTimeout();
+        foreach (var (field, editor) in editors)
+            if (!edited.Contains(field)) ShowSavedField(field, editor);
+        EscapeGame.IsChecked = settings.SendEscapeToGame;
         OverlayEnabled.IsChecked = settings.OverlayEnabled;
         Experimental.IsChecked = settings.ExperimentalTextRender;
         Experimental.IsEnabled = controller.CanChangeTextRender;
@@ -239,7 +171,6 @@ public partial class PreferencesView : W.UserControl
         SaveHistory.IsChecked = settings.SaveHistoryEnabled;
         var conversation = controller.Conversation;
         bool archiveAvailable = conversation != null && !conversation.HistoryBusy && !archiveActionPending;
-        ApplyMemory.IsEnabled = !archiveActionPending && conversation?.HistoryBusy != true;
         SaveHistory.IsEnabled = ClearHistory.IsEnabled = ConfirmClear.IsEnabled = RetryHistory.IsEnabled = archiveAvailable;
         OpenFolder.IsEnabled = RefreshSize.IsEnabled = conversation != null;
         ArchiveNotice.Text = conversation?.ArchiveNotice ?? "";

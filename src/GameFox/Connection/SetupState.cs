@@ -374,10 +374,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     internal async Task ApplySavedHistoryLimitsAsync()
     {
         var saved = Settings;
-        if (conversation != null) {
-            await conversation.ConfigureHistoryAsync(saved.HistoryDepth, saved.HistoryPreload);
-            await conversation.Buffer.ConfigureAsync(saved.HistoryTextMemoryMiB, saved.HistoryImageMemoryMiB);
-        }
+        if (conversation != null)
+            await conversation.ConfigureHistoryAsync(saved.HistoryDepth, saved.HistoryPreload,
+                (saved.HistoryTextMemoryMiB, saved.HistoryImageMemoryMiB));
         Changed?.Invoke();
     }
     public async Task SetSaveHistoryAsync(bool enabled)

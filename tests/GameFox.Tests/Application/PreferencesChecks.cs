@@ -55,7 +55,12 @@ internal static partial class LauncherChecks
             Toggle(run.View.NewChat);
             check("Returning from new-chat staging restores the previous prepared conversation", Equals(run.View.Conversation.SelectedItem, prepared));
             await CheckPreferenceTabsAsync(run, form, view, store, directory, check);
+            view.MemoryTab.IsSelected = true;
+            view.UpdateLayout();
+            view.Preload.Focus();
+            view.Preload.Text = "999999";
             form.Close();
+            check("Closing directly after typing in Memory saves the clamped upper turn limit", store.Load().HistoryPreload == 9999);
 
             // Capture the actual deadline delivered to the transport and hold the exchange while editing.
             (form, view) = OpenPreferences(run);
@@ -106,13 +111,21 @@ internal static partial class LauncherChecks
         var restored = OpenPreferences(restarted).View;
         check("A fresh launcher and Preferences restore application, overlay, memory and debug values",
             restored.TimeoutInput.Text == "24" && restored.Experimental.IsChecked == true && restored.MinimizeReady.IsChecked == false &&
-            restored.ChatKey.Text == "Ctrl+Shift+G" && restored.Depth.Text == "1" && restored.Timing.IsChecked == true);
+            restored.ChatKey.Text == "Ctrl+Shift+G" && restored.Depth.Text == "1" && restored.Preload.Text == "9999" && restored.Timing.IsChecked == true);
         await restarted.Controller.PrepareExitAsync();
     }
 
     static async Task CheckTimeoutInputAsync(StartupRun run, SettingsStore store, Action<string, bool> check)
     {
         var (form, view) = OpenPreferences(run);
+        form.Activate();
+        if (Native.GetForegroundWindow() != form.Handle)
+        {
+            form.TopMost = true;
+            try { await ClickPreferenceAsync(form, view.Fox); }
+            finally { form.TopMost = false; }
+        }
+        await Until(() => Native.GetForegroundWindow() == form.Handle);
         void Edit(string text)
         {
             view.GeneralTab.IsSelected = true;
@@ -149,14 +162,19 @@ internal static partial class LauncherChecks
         Edit("25");
         view.MemoryTab.IsSelected = true;
         check("Switching tabs saves the editor text", SavedSeconds() == 25);
-        foreach (var invalid in new[] { "", "-", "abc", "0", "301" })
+        foreach (var (input, expected) in new[] { ("0", 1), ("301", 300), (new string('9', 60), 300), ("0025", 25) })
         {
-            Edit(invalid);
+            Edit(input);
             view.MinimizeReady.Focus();
-            check($"Invalid or incomplete text '{invalid}' retains the saved timeout and explanatory feedback",
-                SavedSeconds() == 25 && view.TimeoutInput.Text == invalid && view.TimeoutMessage.Text.Contains("25"));
+            check($"The timeout normalizes {input} to {expected} on focus loss", SavedSeconds() == expected &&
+                view.TimeoutInput.Text == expected.ToString() && view.TimeoutMessage.Text == "");
         }
-        Edit("incomplete");
+        Edit("37");
+        KeysToPreferences("{END}a-., ");
+        check("Typing letters, signs, separators and spaces cannot enter the numeric field", view.TimeoutInput.Text == "37");
+        Edit("");
+        view.MinimizeReady.Focus();
+        check("An empty numeric draft preserves the last saved value", SavedSeconds() == 25 && view.TimeoutMessage.Text.Contains("25"));
         form.Close();
         (form, view) = OpenPreferences(run);
         check("Reopening after an invalid edit restores the last valid value", view.TimeoutInput.Text == "25");
@@ -182,6 +200,7 @@ internal static partial class LauncherChecks
         KeysToPreferences("19");
         KeysToPreferences("%{F4}");
         await Until(() => form.IsDisposed);
+        await Until(() => Native.GetForegroundWindow() == run.Window.Handle);
         check("Alt+F4 directly after editing saves and returns focus to the launcher", SavedSeconds() == 19 &&
             run.Window.Visible && Native.GetForegroundWindow() == run.Window.Handle);
     }
@@ -192,19 +211,27 @@ internal static partial class LauncherChecks
 
     static async Task ClickPreferenceAsync(Form form, FrameworkElement control)
     {
+        control.BringIntoView();
+        control.UpdateLayout();
+        var center = control.PointToScreen(new System.Windows.Point(control.ActualWidth / 2, control.ActualHeight / 2));
+        await ClickPreferencePointAsync(form, new((int)center.X, (int)center.Y));
+    }
+
+    static async Task ClickPreferencePointAsync(Form form, System.Drawing.Point point, bool wheel = false)
+    {
         var original = Cursor.Position;
         try
         {
-            control.BringIntoView();
-            control.UpdateLayout();
-            var center = control.PointToScreen(new System.Windows.Point(control.ActualWidth / 2, control.ActualHeight / 2));
-            var point = new System.Drawing.Point((int)center.X, (int)center.Y);
             Cursor.Position = point;
             await Task.Delay(60);
-            if (Native.GetForegroundWindow() != form.Handle || GetAncestor(WindowFromPoint(point), 2) != form.Handle)
+            if (GetAncestor(WindowFromPoint(point), 2) != form.Handle || wheel && Native.GetForegroundWindow() != form.Handle)
                 throw new InvalidOperationException("The preferences fixture does not own the pointer target.");
-            mouse_event(2, 0, 0, 0, 0);
-            mouse_event(4, 0, 0, 0, 0);
+            if (wheel) mouse_event(0x0800, 0, 0, unchecked((uint)-120), 0);
+            else
+            {
+                mouse_event(2, 0, 0, 0, 0);
+                mouse_event(4, 0, 0, 0, 0);
+            }
             await Task.Delay(60);
         }
         finally { Cursor.Position = original; }
@@ -224,44 +251,88 @@ internal static partial class LauncherChecks
         check("Experimental renderer unlocks when composer preparation finishes", view.Experimental.IsEnabled);
         Capture(view, directory, "preferences-general");
         view.OverlayTab.IsSelected = true;
-        view.ChatKey.Text = view.AttachKey.Text;
-        view.Dim.Text = "65";
+        void Edit(C.TextBox field, string input)
+        {
+            field.BringIntoView();
+            view.UpdateLayout();
+            if (!field.Focus()) throw new InvalidOperationException("Could not focus " + field.Name);
+            field.SelectAll();
+            field.SelectedText = input;
+        }
+        bool NoApply() => !Visuals<C.Button>(view).Any(button => Equals(button.Content, "Apply"));
+        check("Overlay has no Apply button", NoApply());
+        Edit(view.ChatKey, view.AttachKey.Text);
+        Edit(view.Dim, "65");
         Toggle(view.HidePrefix);
         view.MemoryTab.IsSelected = true;
         view.OverlayTab.IsSelected = true;
-        Invoke(view.ApplyOverlay);
-        await Until(() => view.OverlayResult.Text.Length > 0);
-        check("Duplicate shortcuts show an error and retain all unapplied input across switches and tab changes",
+        check("A conflicting shortcut retains its draft without blocking a valid edit when switching tabs",
             view.OverlayResult.Text.Contains("distinct") && view.ChatKey.Text == view.AttachKey.Text && view.Dim.Text == "65" &&
-            store.Load().RegionDimmingPercent == 50 && !store.Load().HideGamePrefix);
-        view.ChatKey.Text = "Ctrl+Shift+G";
-        view.EscapeGame.IsChecked = true;
-        view.Duration.Text = "27";
-        Invoke(view.ApplyOverlay);
-        await Until(() => store.Load().RegionDimmingPercent == 65);
-        check("Overlay Apply saves all related changes and reports success", store.Load().ChatHotkey.ToString() == "Ctrl+Shift+G" &&
-            store.Load() is { SendEscapeToGame: true, ResponseNotificationSeconds: 27 } && view.OverlayResult.Text.StartsWith("Saved."));
+            store.Load().RegionDimmingPercent == 65 && !store.Load().HideGamePrefix);
+        Edit(view.AttachKey, store.Load().ChatHotkey.ToString());
+        Edit(view.ChatKey, "Ctrl+Shift+G");
+        check("Exchanging two hotkeys saves both when the second edit makes them distinct", store.Load().AttachHotkey.ToString() == "Ctrl+Alt+F9" &&
+            store.Load().ChatHotkey.ToString() == "Ctrl+Alt+F8" && view.OverlayResult.Text == "");
+        Edit(view.Duration, "200");
+        await ClickPreferenceAsync(form, view.OverlayLimits);
+        check("Clicking help text commits a shortcut and the bounded notification duration", store.Load().ChatHotkey.ToString() == "Ctrl+Shift+G" &&
+            store.Load().ResponseNotificationSeconds == 120 && view.Duration.Text == "120" && !view.Duration.IsKeyboardFocused);
+        Toggle(view.EscapeGame);
+        check("Escape-to-game takes effect on the switch itself", store.Load().SendEscapeToGame);
+        Edit(view.Dim, "500");
+        if (Native.GetForegroundWindow() != form.Handle) throw new InvalidOperationException("Preferences must own keyboard input.");
+        SendKeys.SendWait("{ENTER}");
+        check("Enter saves a clamped dimming value and clears the active input", store.Load().RegionDimmingPercent == 100 &&
+            view.Dim.Text == "100" && !view.Dim.IsKeyboardFocused);
         Capture(view, directory, "preferences-overlay");
 
         view.MemoryTab.IsSelected = true;
+        check("Memory has no Apply button", NoApply());
         var user = run.Controller.Conversation!;
         foreach (var id in new[] { "older", "newer" })
             user.Buffer.Add(new(id, Saved, id + " synthetic turn") { Complete = true, Response = "fixture answer" });
         await user.SaveHistoryAsync();
-        view.TextBudget.Text = "19";
-        view.ImageBudget.Text = "100";
-        view.Depth.Text = "1";
-        view.Preload.Text = "1";
-        Invoke(view.ApplyMemory);
-        await Until(() => view.MemoryResult.Text.Length > 0);
-        check("Invalid memory limits preserve budgets and leave synthetic turns intact",
-            view.TextBudget.Text == "19" && view.ImageBudget.Text == "100" && user.History.Count == 2 && store.Load().HistoryDepth == 50);
-        view.TextBudget.Text = "60";
-        Invoke(view.ApplyMemory);
-        await Until(() => view.MemoryResult.Text.StartsWith("Saved."));
-        check("Memory Apply saves budgets, depth and preload and trims only the synthetic feed",
+        Edit(view.TextBudget, "19");
+        Edit(view.ImageBudget, "9999");
+        await ClickPreferenceAsync(form, Visuals<C.Label>(view).Single(label => label.Target == view.ImageBudget));
+        await Until(() => user.Buffer.Images.Limit == 1024 * HistoryLimits.BytesPerMiB);
+        check("Clicking the Image cache label clears focus and saves clamped text and image budgets",
+            !view.ImageBudget.IsKeyboardFocused && view.ImageBudget.Text == "1024" && view.TextBudget.Text == "20" &&
+            store.Load() is { HistoryTextMemoryMiB: 20, HistoryImageMemoryMiB: 1024 } && user.History.Count == 2);
+        Edit(view.Depth, "1");
+        view.Depth.CaretIndex = view.Depth.Text.Length;
+        view.Depth.SelectedText = "00";
+        check("Typing the prefix of 100 cannot trim the feed to one turn", store.Load().HistoryDepth == 50 && user.History.Count == 2);
+        await ClickPreferenceAsync(form, view.Fox);
+        check("Clicking the header artwork commits depth without trimming either turn", view.Depth.Text == "100" &&
+            store.Load().HistoryDepth == 100 && !view.Depth.IsKeyboardFocused && user.History.Count == 2);
+        Edit(view.Preload, "0");
+        var blank = view.Surface.PointToScreen(new System.Windows.Point(8, 8));
+        await ClickPreferencePointAsync(form, new((int)blank.X, (int)blank.Y));
+        check("Empty window background ends the edit and applies the minimum preload", !view.Preload.IsKeyboardFocused &&
+            view.Preload.Text == "1" && store.Load().HistoryPreload == 1);
+        Edit(view.TextBudget, "60");
+        var caption = new System.Drawing.Point(form.Left + form.Width / 2, form.PointToScreen(System.Drawing.Point.Empty).Y - SystemInformation.CaptionHeight / 2);
+        await ClickPreferencePointAsync(form, caption);
+        check("Clicking the native title bar ends the edit and saves its value", !view.TextBudget.IsKeyboardFocused && store.Load().HistoryTextMemoryMiB == 60);
+        Edit(view.ImageBudget, "100");
+        var bar = Visuals<C.Primitives.ScrollBar>(view.MemoryScroll).Single(b => b.IsVisible && b.Orientation == C.Orientation.Vertical);
+        await ClickPreferenceAsync(form, Visuals<C.Primitives.Thumb>(bar).Single());
+        check("Clicking the scrollbar thumb clears the editor and commits the image limit", !view.ImageBudget.IsKeyboardFocused && store.Load().HistoryImageMemoryMiB == 100);
+        foreach (string pasted in new[] { "77", "12a", "-5", "1.5", "3 4", "１２" })
+        {
+            var args = new DataObjectPastingEventArgs(new System.Windows.DataObject(System.Windows.DataFormats.UnicodeText, pasted),
+                false, System.Windows.DataFormats.UnicodeText);
+            view.ImageBudget.RaiseEvent(args);
+            check($"Numeric paste accepts only ASCII digits ({pasted})", args.CommandCancelled == (pasted != "77"));
+        }
+        Edit(view.Depth, "1");
+        var help = view.MemoryLimits.PointToScreen(new System.Windows.Point(2, 2));
+        await ClickPreferencePointAsync(form, new((int)help.X, (int)help.Y), wheel: true);
+        await Until(() => !user.HistoryBusy && user.History.Count == 1);
+        check("Scrolling the page commits the finished edit and trims only the synthetic feed",
             store.Load() is { HistoryTextMemoryMiB: 60, HistoryImageMemoryMiB: 100, HistoryDepth: 1, HistoryPreload: 1 } &&
-            (await user.Archive.RestoreAsync(5)).Single().Id == "newer");
+            !view.Depth.IsKeyboardFocused && view.MemoryScroll.VerticalOffset > 0 && (await user.Archive.RestoreAsync(5)).Single().Id == "newer");
         Toggle(view.SaveHistory);
         await Until(() => !store.Load().SaveHistoryEnabled && view.SaveHistory.IsEnabled);
         check("Disabling history saving retains the existing archive", await user.SavedHistorySizeAsync() > 0);
@@ -286,9 +357,9 @@ internal static partial class LauncherChecks
             Invoke(view.OpenFolder);
             await Until(() => view.ArchiveResult.Text.Contains("Could not open"));
             user.Buffer.Add(new("retry", Saved, "synthetic retry") { Complete = true, Response = "fixture answer" });
-            view.ImageBudget.Text = "120";
-            Invoke(view.ApplyMemory);
-            await Until(() => view.RetryHistory.IsVisible && view.ApplyMemory.IsEnabled);
+            Edit(view.ImageBudget, "120");
+            await ClickPreferenceAsync(form, view.Fox);
+            await Until(() => view.RetryHistory.IsVisible && view.RetryHistory.IsEnabled);
             check("Archive failure exposes its notice, folder error and retry control", view.RetryHistory.IsVisible &&
                 view.ArchiveNotice.Text.Contains("attention") && view.OpenFolder.IsEnabled && view.ImageBudget.Text == "120" &&
                 user.Buffer.Images.Limit == 100 * HistoryLimits.BytesPerMiB);
@@ -299,6 +370,7 @@ internal static partial class LauncherChecks
             view.ArchiveSize.Text.Contains("bytes)") && !view.ArchiveSize.Text.Contains("(0 bytes)"));
         check("Retry writes the retained synthetic turn and completes the pending memory budget change",
             (await user.Archive.RestoreAsync(5)).Single().Id == "retry" && user.Buffer.Images.Limit == 120 * HistoryLimits.BytesPerMiB);
+        view.MemoryScroll.ScrollToTop();
         Capture(view, directory, "preferences-memory");
         view.DebugTab.IsSelected = true;
         var blockedWrite = Path.Combine(store.DataDirectory, "settings.json.tmp");

@@ -306,11 +306,12 @@ internal sealed class UserConversation : IDisposable
             // Settings and receipt recovery remain usable, including explicit Clear and Retry.
         }
     }
-    public Task ConfigureHistoryAsync(int depth, int preload) => ArchiveOperationAsync(async () => {
+    public Task ConfigureHistoryAsync(int depth, int preload, (int TextMiB, int ImageMiB)? budgets = null) => ArchiveOperationAsync(async () => {
         HistoryDepth = depth;
         Preload = preload;
         await SaveCompletedAsync(applyDiskLimit: true);
         if (_awaitingFirstView) SetInitialWindow();
+        if (budgets is { } limits) await Buffer.ConfigureAsync(limits.TextMiB, limits.ImageMiB);
     });
     async Task MergeArchiveAsync()
     {

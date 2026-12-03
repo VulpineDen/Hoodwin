@@ -40,16 +40,26 @@ internal sealed class PreferencesForm : GameFoxForm
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
-        view.CommitTimeout();
+        view.CommitEdits();
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        const int WmNcLeftButtonDown = 0x00A1, WmNcRightButtonDown = 0x00A4, WmNcMiddleButtonDown = 0x00A7;
+        // The native caption and sizing border are outside the WPF input route.
+        if (message.Msg is WmNcLeftButtonDown or WmNcRightButtonDown or WmNcMiddleButtonDown) view?.EndEditing();
+        base.WndProc(ref message);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         // Caption Close and Alt+F4 can arrive before WPF moves keyboard focus.
-        if (!view.CommitTimeout() && e.CloseReason == CloseReason.UserClosing)
-            e.Cancel = MessageBox.Show(this, view.TimeoutMessage.Text + "\n\nClose without saving this change?",
+        if (view.CommitEdits() is { } failure && e.CloseReason == CloseReason.UserClosing)
+            e.Cancel = MessageBox.Show(this, failure + "\n\nClose without saving this change?",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
         base.OnFormClosing(e);
+        if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && Owner is { Visible: true } caller)
+            caller.Activate();
     }
 
     protected override void Dispose(bool disposing)
