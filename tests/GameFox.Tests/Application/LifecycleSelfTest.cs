@@ -310,7 +310,7 @@ internal static class LifecycleSelfTest
             disconnect.PerformClick();
             await Wait(() => connect.Enabled);
             await f.Controller.MonitorAsync();
-            await f.Controller.SetHandshakeTimeoutSeconds(37);
+            f.Controller.SetHandshakeTimeoutSeconds(37);
             Check("Disconnect closes gameplay and keeps the selected chat without reopening it", !disconnect.Enabled &&
                 f.Controller.State == ConnectionState.Disconnected && !f.Controller.CanAttach && f.Controller.Games?.Current == null &&
                 f.Gameplay.Releases == 1 && f.Store.Load().ConversationId == Chat && f.Browser.Requests.Count == 1);
@@ -788,6 +788,7 @@ internal static class LifecycleSelfTest
     {
         public readonly Stage3SelfTest.FakeBrowser User = new();
         public readonly List<ServiceRequest> Requests = [];
+        public readonly List<HandshakeDeadline> ConnectionDeadlines = [];
         public readonly List<string> RecoveredIds = [], Events = [];
         public int Initializations, Releases, UserCalls;
         public string State = "signedIn";
@@ -816,6 +817,7 @@ internal static class LifecycleSelfTest
         }
         public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
         {
+            if (request.Kind == "connection" && deadline != null) ConnectionDeadlines.Add(deadline);
             if (request.Kind == "introduction" && RefuseCreation != null) throw new IOException(RefuseCreation);
             if (MissingBeforeSend != null && request.ConversationId == Chat)
             {

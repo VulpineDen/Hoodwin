@@ -41,11 +41,11 @@ internal static class HdrSelfTest
         Check("old or missing settings default to correction off", !store.Load().HdrCorrectionEnabled);
         using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
         await controller.StartAsync();
-        using var panel = new GameSessionPanel(controller);
+        using var settings = new PreferencesForm(controller);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var setting = (CheckBox)typeof(GameSessionPanel).GetField("hdrCorrection", flags)!.GetValue(panel)!;
-        setting.Checked = true;
-        Check("main-settings checkbox persists immediately", controller.Settings.HdrCorrectionEnabled && store.Load().HdrCorrectionEnabled);
+        var setting = LauncherChecks.PreferencesContent(settings).Hdr;
+        setting.IsChecked = true;
+        Check("Preferences HDR checkbox persists immediately", controller.Settings.HdrCorrectionEnabled && store.Load().HdrCorrectionEnabled);
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "hdr-fixture") };
         using var owner = new OverlayController(controller, processes, _ => { });
         var source = new ScreenshotSource(scene);
@@ -62,12 +62,12 @@ internal static class HdrSelfTest
             for (int i = 0; i < 200 && (bool)typeof(OverlayController).GetField("correcting", flags)!.GetValue(owner)!; i++) await Task.Delay(10);
         }
         await Settle();
-        Check("preview checkbox updates retained frame and shared persisted setting", !draft.HdrCorrection && !store.Load().HdrCorrectionEnabled && !setting.Checked && !draft.Image.Bytes.SequenceEqual(encoded) && ReferenceEquals(draft.Source, source));
-        setting.Checked = true; await Settle();
+        Check("preview checkbox updates retained frame and shared persisted setting", !draft.HdrCorrection && !store.Load().HdrCorrectionEnabled && setting.IsChecked == false && !draft.Image.Bytes.SequenceEqual(encoded) && ReferenceEquals(draft.Source, source));
+        setting.IsChecked = true; await Settle();
         Check("settings checkbox refreshes the same retained preview", draft.HdrCorrection && toggle.IsChecked == true && draft.Image.Bytes.SequenceEqual(encoded) && ReferenceEquals(draft.Source, source));
         var transferred = draft.Image;
         typeof(OverlayController).GetMethod("ReleaseScreenshot", flags)!.Invoke(owner, null);
-        setting.Checked = false; await Settle();
+        setting.IsChecked = false; await Settle();
         Check("transferred payload is frozen and no longer retains raw source", draft.HdrCorrection && transferred.Bytes.SequenceEqual(encoded) && draft.Source == null && !toggle.IsEnabled);
         preview.SetDraft(null);
     }

@@ -8,7 +8,7 @@ internal sealed class LauncherForm : GameFoxForm
     readonly LauncherView view;
     readonly SetupController controller;
     GameFoxForm? codexLogin;
-    MainSettingsForm? preferences;
+    PreferencesForm? preferences;
     bool minimumUpdateQueued;
     event Action<string>? StartupFailed;
     bool captionClose;
@@ -25,8 +25,9 @@ internal sealed class LauncherForm : GameFoxForm
         BackColor = LauncherBackground;
         view = new LauncherView(controller, () =>
         {
-            if (preferences == null || preferences.IsDisposed) preferences = new MainSettingsForm(controller, preferencesOnly: true);
-            preferences.Show(this);
+            if (preferences == null || preferences.IsDisposed) preferences = new PreferencesForm(controller);
+            if (!preferences.Visible) preferences.Show(this);
+            if (preferences.WindowState == FormWindowState.Minimized) preferences.WindowState = FormWindowState.Normal;
             preferences.Activate();
         }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
             () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));

@@ -131,7 +131,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         Render();
     }
 
-    static BitmapImage Artwork(string name)
+    internal static BitmapImage Artwork(string name)
     {
         using var stream = typeof(LauncherView).Assembly.GetManifestResourceStream("GameFox.Assets." + name + ".png")
             ?? throw new InvalidDataException("Missing launcher artwork: " + name);

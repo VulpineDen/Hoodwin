@@ -150,13 +150,10 @@ internal static partial class LauncherChecks
                     upgrade.Controller.Settings.MinimizeToTrayWhenReady && upgrade.View.NewChat.IsChecked == false && web.Requests.Count == 0);
                 check("Startup off still retires interrupted ordinary work without replay", File.Exists(upgrade.Controller.LastRecoveryRecord) &&
                     upgrade.Controller.Conversation?.Pending == null && web.UserCalls == 0 && web.RecoveredIds.Count == 0);
-                var preferences = upgrade.View.Gear.ContextMenu.Items.OfType<System.Windows.Controls.MenuItem>().Single(item => Equals(item.Header, "Preferences"));
-                preferences.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
-                var prefs = upgrade.Window.OwnedForms.OfType<MainSettingsForm>().Single();
-                var minimizeBox = SetupSelfTest.Descendants(prefs).OfType<CheckBox>().Single(box => box.Text == "Automatically minimize to tray");
-                minimizeBox.Checked = false;
+                var (prefs, preferences) = OpenPreferences(upgrade);
+                Toggle(preferences.MinimizeReady);
                 check("Preferences saves minimize independently of startup", !store.Load().MinimizeToTrayWhenReady && !store.Load().ConnectOnStartup);
-                minimizeBox.Checked = true;
+                Toggle(preferences.MinimizeReady);
                 prefs.Close();
                 Invoke(upgrade.View.Primary);
                 await Until(() => Equals(upgrade.View.Primary.Content, "Disconnect"));

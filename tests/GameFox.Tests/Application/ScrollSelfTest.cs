@@ -245,14 +245,14 @@ internal static class ScrollSelfTest
                 window.Hide(); window.Show(); window.UpdateLayout(); await Settle();
                 user.RefreshPresentation(); await Settle();
                 check($"restored history: initial placement ends and later reopen retains the older reading position ({placementTrace}, ended={initialPlacementEnded}, offset={offset:F2}, reopened={scroll.VerticalOffset:F2}, bottom={scroll.ScrollableHeight:F2}, resident={user.History.Count(t => t.TextResident)})", initialPlacementEnded && Math.Abs(scroll.VerticalOffset - offset) < 2 && scroll.ScrollableHeight - offset > 100);
-                using var settings = new GameSessionPanel(controller);
-                CheckBox Option(GameSessionPanel panel) => panel.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<CheckBox>().Single(c => c.Text.StartsWith("Auto-scroll"));
-                var option = Option(settings); option.Checked = true; await Settle();
+                using var settings = new PreferencesForm(controller);
+                var option = LauncherChecks.PreferencesContent(settings).AutoScroll;
+                option.IsChecked = true; await Settle();
                 check("auto-scroll: global control synchronizes chat and saves the existing preference", checkbox.IsChecked == true && store.Load().ChatAutoScrollEnabled && scroll.ScrollableHeight - scroll.VerticalOffset < 2);
                 window.Hide(); checkbox.IsChecked = false;
-                using var reopenedSettings = new GameSessionPanel(controller);
+                using var reopenedSettings = new PreferencesForm(controller);
                 window.Show(); await Settle();
-                check("auto-scroll: chat synchronizes existing and newly opened settings and persists off", !option.Checked && !Option(reopenedSettings).Checked && !new SettingsStore(Path.Combine(root, "settings.json")).Load().ChatAutoScrollEnabled && checkbox.IsChecked == false);
+                check("auto-scroll: chat synchronizes existing and newly opened settings and persists off", option.IsChecked == false && LauncherChecks.PreferencesContent(reopenedSettings).AutoScroll.IsChecked == false && !new SettingsStore(Path.Combine(root, "settings.json")).Load().ChatAutoScrollEnabled && checkbox.IsChecked == false);
             } finally { window.Close(); }
         }
     }

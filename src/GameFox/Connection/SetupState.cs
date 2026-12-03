@@ -46,6 +46,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     bool _resettingHistory;
     bool _preparingExit;
     bool _settingsLoaded;
+    internal bool SettingsLoaded => _settingsLoaded;
     bool _connectionCommandsReady;
     public GameFoxSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
@@ -343,10 +344,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     {
         try
         {
-            ApplySettings(Settings with { OverlayEnabled = enabled });
+            SaveOverlayEnabled(enabled);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Set(ConnectionState.Error, "Settings could not be saved. " + ex.Message); }
     }
+
+    internal void SaveOverlayEnabled(bool enabled) => ApplySettings(Settings with { OverlayEnabled = enabled });
 
     public void SetDebugTiming(bool enabled)
     {
@@ -355,20 +358,25 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         Changed?.Invoke();
     }
 
-    public Task SetHandshakeTimeoutSeconds(int seconds)
+    public void SetHandshakeTimeoutSeconds(int seconds)
     {
         if (Settings.HandshakeTimeoutSeconds != seconds)
             ApplySettings(Settings with { HandshakeTimeoutSeconds = seconds });
-        return Task.CompletedTask;
     }
-    public async Task SetHistoryMemoryAsync(int textMiB, int imageMiB, int? depth = null, int? preload = null)
+    public Task SetHistoryMemoryAsync(int textMiB, int imageMiB, int? depth = null, int? preload = null)
     {
         var next = Settings with { HistoryTextMemoryMiB = textMiB, HistoryImageMemoryMiB = imageMiB,
             HistoryDepth = depth ?? Settings.HistoryDepth, HistoryPreload = preload ?? Settings.HistoryPreload };
         Settings = store.Save(next);
+        return ApplySavedHistoryLimitsAsync();
+    }
+
+    internal async Task ApplySavedHistoryLimitsAsync()
+    {
+        var saved = Settings;
         if (conversation != null) {
-            await conversation.ConfigureHistoryAsync(next.HistoryDepth, next.HistoryPreload);
-            await conversation.Buffer.ConfigureAsync(textMiB, imageMiB);
+            await conversation.ConfigureHistoryAsync(saved.HistoryDepth, saved.HistoryPreload);
+            await conversation.Buffer.ConfigureAsync(saved.HistoryTextMemoryMiB, saved.HistoryImageMemoryMiB);
         }
         Changed?.Invoke();
     }
@@ -536,11 +544,13 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         try
         {
             token.ThrowIfCancellationRequested();
+            // Read the preference before readiness subscribers can hide a window and commit a focused editor.
+            var duration = handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds);
             if (game == null) AnnounceHandshakeStart();
             return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(targetChat ?? Settings.ConversationId, game, deadline.Token,
                 progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline, requireName: manageLifecycle,
                 introductionMessageId: introductionMessageId), token,
-                handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
+                duration);
         }
         catch (Exception ex)
         {

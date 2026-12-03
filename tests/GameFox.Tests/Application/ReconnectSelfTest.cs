@@ -37,7 +37,7 @@ internal static class ReconnectSelfTest
             Check("configured timeout persists through reconnect and conversation selection",
                 f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 2);
             bool rejected = false;
-            try { await f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
+            try { f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
             Check("out-of-range timeout edits leave the saved preference unchanged",
                 rejected && f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37);
         }
@@ -257,7 +257,7 @@ internal static class ReconnectSelfTest
             await f.Controller.StartAsync();
             f.Browser.ServiceGate = new();
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            await f.Controller.SetHandshakeTimeoutSeconds(1);
+            f.Controller.SetHandshakeTimeoutSeconds(1);
             Check("editing the timeout leaves the established connection active", f.Controller.LauncherConnected && f.Browser.ServiceCancellations == 0);
             await f.Controller.ReconnectAsync();
             Check("the saved nondefault deadline controls the handshake and its error message",

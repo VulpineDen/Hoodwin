@@ -14,7 +14,7 @@ $catalog = @(
     'layout', 'hdr', 'clipboard', 'preview', 'reconnect', 'connection-failures', 'lifecycle',
     'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
-    'attachment', 'region', 'capture', 'notification', 'setup', 'startup', 'webview-recovery',
+    'attachment', 'region', 'capture', 'notification', 'setup', 'startup', 'preferences', 'webview-recovery',
     'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
     'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes', 'openclaw'
 )
