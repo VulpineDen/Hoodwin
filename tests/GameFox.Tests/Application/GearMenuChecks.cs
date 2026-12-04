@@ -54,7 +54,9 @@ internal static partial class LauncherChecks
             "global", "physical-a");
         store.Save(new GameFoxSettings { ConversationId = Saved, LastOpenClawUrl = gateway.Url.AbsoluteUri,
             SaveHistoryEnabled = true }.WithLauncherChoice(other));
-        using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, () => web), new OpenClawProvider(new(root))), store, root);
+        int pickerCount = 0;
+        ISetupBrowser OpenWebPicker() { pickerCount++; return web; }
+        using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))), store, root);
         var view = run.View;
         var controller = run.Controller;
         await run.Window.StartAsync();
@@ -146,6 +148,7 @@ internal static partial class LauncherChecks
         web.Reading = false;
         var oldPoll = controller.MonitorAsync();
         await Until(() => web.Reading);
+        var pickersBeforeLogout = pickerCount;
         Choose(view.SignOutItem);
         check("Sign Out before FOX IT! immediately locks settings, chat and duplicate actions", Locked() && controller.SigningOut &&
             !view.Provider.Focus() && !view.Conversation.Focus() && connection.Requests.Count == 0);
@@ -155,14 +158,22 @@ internal static partial class LauncherChecks
         web.Delay = null;
         await Until(() => web.SignOutCalls == 1);
         check("A late signed-in poll cannot restore chat editing during logout", Locked() && !controller.PickerReady);
+        web.ReleaseGate = new();
         pendingLogout.SetResult();
         await SignedOut();
+        check("ChatGPT Sign Out reuses the already open picker after draining its poll", pickerCount == pickersBeforeLogout);
         check("Direct sign-out discards the draft and preserves the other provider and saved chat", web.SignOutCalls == 1 &&
             view.NewChat.IsChecked == false && view.Provider.IsEnabled && view.Conversation.SelectedItem == null &&
             store.Load().LauncherChoice(OpenClawProvider.Id) == other && store.Load().ConversationId == Saved);
         view.Provider.SelectedIndex = 1;
         await Until(() => controller.PickerReady && view.SignOutItem.IsEnabled);
+        check("Confirmed ChatGPT logout unlocks the launcher and another provider during browser cleanup",
+            !web.ReleaseGate.Task.IsCompleted && controller.PickerScope.ProviderId == OpenClawProvider.Id);
         view.Provider.SelectedIndex = 0;
+        await Task.Yield();
+        check("The next ChatGPT picker waits for the retiring browser", pickerCount == pickersBeforeLogout);
+        web.ReleaseGate.SetResult();
+        web.ReleaseGate = null;
         await SignedOut();
         await LoginAsync();
         view.Conversation.SelectedItem = controller.PickerChats.Single();

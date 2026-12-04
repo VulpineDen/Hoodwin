@@ -319,7 +319,7 @@ internal static class HermesChecks
         await drive;
         await controller.ConnectAsync();
         check("GameFox's isolated WebView login authorizes a fresh socket", controller.HandshakeStatus == "Verified · Fixture Hermes" &&
-            gateway.BrowserLogins == 1 && gateway.CookieRotations == 1);
+            gateway.BrowserLogins == 1 && gateway.CookieRotations == 2);
         using (var bitmap = new Bitmap(12, 9))
         using (var encoded = new MemoryStream())
         using (var mediaAccess = new HermesAccess(root, gateway.Handler()))
@@ -453,14 +453,17 @@ internal static class HermesChecks
             var signedOutChannel = controller.HermesPicker;
             drive = DriveSignIn(dialog =>
             {
-                Children(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "Hermes launch link").Text = "invalid link";
-                ButtonIn(dialog, "Use launch link").PerformClick();
+                HermesSignInDriver.UseLink(dialog, "invalid link");
+                check("A rejected launch link stays editable in the sign-in window",
+                    dialog.Visible && HermesSignInDriver.Feedback(dialog).Message.Text.Contains("Could not redeem"));
+                dialog.Close();
             });
             ButtonIn(account, "Sign in").PerformClick();
             await drive;
-            check("A rejected launch link closes sign-in and returns the error to the picker for retry",
+            await Until(() => controller.PickerSignInCancelled && !controller.SigningIn);
+            check("Closing sign-in after a rejected launch link keeps the same picker available for retry",
                 controller.PickerSignInRequired && !controller.PickerBusy && controller.HermesPicker == signedOutChannel &&
-                controller.PickerMessage.Contains("Could not redeem") && ButtonIn(account, "Sign in").Enabled);
+                ButtonIn(account, "Sign in").Enabled);
             int lists = gateway.Count("profiles.list");
             drive = DriveSignIn();
             ButtonIn(account, "Sign in").PerformClick();
@@ -475,9 +478,7 @@ internal static class HermesChecks
             lists = gateway.Count("profiles.list");
             drive = DriveSignIn(dialog =>
             {
-                Children(dialog).OfType<TextBox>().Single(c => c.AccessibleName == "Hermes launch link").Text =
-                    new Uri(gateway.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri;
-                ButtonIn(dialog, "Use launch link").PerformClick();
+                HermesSignInDriver.UseLink(dialog, new Uri(gateway.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri);
             });
             ButtonIn(account, "Sign in").PerformClick();
             await drive;
@@ -554,7 +555,8 @@ internal static class HermesChecks
                 while ((dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.Text.StartsWith("Sign in to Hermes"))) == null)
                     await Task.Delay(25, timeout.Token);
                 dialog.Opacity = 0;
-                if (interact == null) ButtonIn(dialog, "Open Webapp sign-in").PerformClick();
+                var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, timeout.Token);
+                if (interact == null) await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
                 else interact(dialog);
                 while (dialog.Visible) await Task.Delay(25, timeout.Token);
             }

@@ -35,21 +35,19 @@ internal static partial class LauncherChecks
         Task SignedOut() => Until(() => controller.PickerSignInRequired && Equals(view.Primary.Content, "Sign in") && view.Primary.IsEnabled);
         void Select(string key) => view.Conversation.SelectedItem = controller.PickerChats.Single(row => row.Id == key);
         void Agent(string id) => view.GatewayAgents.SelectedItem = controller.PickerAgents.Single(agent => agent.Id == id);
-        async Task Disconnect() { Invoke(view.Primary); await Ready(); }
+        async Task Disconnect()
+        {
+            Invoke(view.Primary);
+            await Ready();
+            await Until(() => view.SignOutItem.IsEnabled && Equals(view.Primary.Content, "FOX IT!"));
+        }
         async Task<Form> Login()
         {
             Invoke(view.Primary);
             await Until(() => Application.OpenForms.OfType<OpenClawSignInForm>().Any());
             return Application.OpenForms.OfType<OpenClawSignInForm>().Single();
         }
-        static Control.ControlCollection Fields(Form login) => login.Controls.OfType<FlowLayoutPanel>().Single().Controls;
-        static void Use(Form login, string kind)
-        {
-            var fields = Fields(login);
-            fields.OfType<ComboBox>().Single().SelectedItem = kind;
-            fields.OfType<TextBox>().Single().Text = "secret-for-this-gateway";
-            fields.OfType<Button>().Single(b => b.Text == "Use credential").PerformClick();
-        }
+        static OpenClawSignInView Fields(Form login) => (OpenClawSignInView)login.Controls.OfType<ElementHost>().Single().Child;
         static (Task Entered, Action Release) Hold(OpenClawFixture server, string method)
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -87,29 +85,62 @@ internal static partial class LauncherChecks
         await SignedOut();
         check("A delayed catalog cannot unlock the edited address or replace either remembered provider address",
             !view.Conversation.IsEnabled && store.Load().LastOpenClawUrl == gateway.Url.AbsoluteUri && store.Load().LastHermesUrl == hermes);
+        var work = Screen.FromControl(window).WorkingArea;
+        window.Location = new Point(work.Left + 21, work.Top + 19);
         var login = await Login();
-        check("Sign-in locks the destination, keeps the primary label and masks the credential",
-            Locked() && Equals(view.Primary.Content, "Sign in") && !view.Primary.IsEnabled && Fields(login).OfType<TextBox>().Single().UseSystemPasswordChar);
-        Use(login, "Gateway token");
+        var fields = Fields(login);
+        check("Sign-in is centered on the off-center launcher and shows the Gateway and mascot",
+            login.Owner == window && Math.Abs(login.Left + login.Width / 2 - window.Left - window.Width / 2) <= 1 &&
+            Math.Abs(login.Top + login.Height / 2 - window.Top - window.Height / 2) <= 1 &&
+            fields.Header.Site.Text == gateway.Url.AbsoluteUri && fields.Mascot.Source != null);
+        check("Sign-in locks the launcher and has two masked fields plus Sign in and Cancel",
+            Locked() && Equals(view.Primary.Content, "Sign in") && !view.Primary.IsEnabled &&
+            fields.Token.IsVisible && fields.Password.IsVisible && !fields.Submit.IsEnabled &&
+            Visuals<System.Windows.Controls.Button>(fields).Where(b => b.IsVisible).Select(b => b.Content).SequenceEqual(["Sign in", "Cancel"]));
+        Capture(fields, root, "sign-in");
+        fields.Token.Password = "secret-for-this-gateway";
+        fields.Password.Password = "unused-password";
+        var beforeDenied = gateway.Count("connect");
+        Invoke(fields.Submit);
+        await Until(() => fields.Submit.IsEnabled && fields.Status.Text.Contains("Access denied"));
+        var denied = gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth");
+        check("A denied token stays in the same window and never tries the second field",
+            login.Visible && controller.SigningIn && gateway.Count("connect") == beforeDenied + 1 &&
+            denied.Field("token") == "secret-for-this-gateway" && denied.EnumerateObject().Count() == 1 &&
+            new OpenClawAccess(root).MediaCredential(gateway.Url) == null);
+        var blockedCheck = Hold(gateway, "connect");
+        Invoke(fields.Submit);
+        await blockedCheck.Entered;
+        check("Cancel remains available while checking and prevents duplicate submissions", fields.Cancel.IsEnabled && !fields.Submit.IsEnabled);
+        Invoke(fields.Cancel);
         await SignedOut();
-        check("A denied token closes the sign-in window and explains the retry", !login.Visible && view.Status.Text.Contains("access denied") &&
-            gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth").Field("token") == "secret-for-this-gateway");
+        blockedCheck.Release();
+        check("Cancelling a check returns unsigned to the launcher", !login.Visible && !view.SignOutItem.IsEnabled && view.Provider.IsEnabled);
         login = await Login();
+        fields = Fields(login);
+        fields.Token.Password = "incorrect-token";
+        Invoke(fields.Submit);
+        await Until(() => fields.Submit.IsEnabled && fields.Status.Text.Contains("Access denied"));
         gateway.Mode = "needs-pair";
-        Use(login, "Gateway password");
-        var retry = Fields(login).OfType<Button>().Single(b => b.Text == "Retry");
-        await Until(() => retry.Visible && retry.Enabled);
+        fields.Token.Password = " ";
+        fields.Password.Password = "secret-for-this-gateway";
+        Invoke(fields.Submit);
+        await Until(() => fields.Submit.IsEnabled && fields.Status.Text.Contains("Approve the GameFox device"));
         var unpaired = gateway.Calls.Last(c => c.Method == "connect").Args;
         check("Pairing remains in the same window and identifies external device approval", Locked() && controller.SigningIn &&
-            Fields(login).OfType<Label>().Any(l => l.Text.Contains("Approve the GameFox device")) &&
+            fields.Status.Text.Contains("Sign in again") && fields.Token.Password.Length == 0 && fields.Password.Password.Length == 0 &&
             unpaired.Member("auth").Field("password") == "secret-for-this-gateway");
-        retry.PerformClick();
-        await Until(() => retry.Enabled);
+        Capture(fields, root, "sign-in-pairing");
+        var pendingChecks = gateway.Count("connect");
+        Invoke(fields.Submit);
+        await Until(() => gateway.Count("connect") == pendingChecks + 1 && fields.Submit.IsEnabled);
+        check("Sign in can recheck pending approval without retyping the password", login.Visible &&
+            gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth").Field("password") == "secret-for-this-gateway");
         gateway.Mode = "";
-        retry.PerformClick();
+        Invoke(fields.Submit);
         await Ready();
         var approved = gateway.Calls.Last(c => c.Method == "connect").Args;
-        check("Retry authorizes the same device and loads only the first agent's session metadata",
+        check("After a denial the same window accepts a corrected credential and loads sessions after device approval",
             !login.Visible && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.SelectedItem == null &&
             approved.Member("device").Field("id") == unpaired.Member("device").Field("id") && gateway.Count("chat.send") == 0);
         SetUrl(other.Url.AbsoluteUri);
@@ -129,7 +160,7 @@ internal static partial class LauncherChecks
         check("Returning to a trusted but signed-out Gateway does not acquire a fresh grant", other.Count("connect") == peerDials &&
             !view.SignOutItem.IsEnabled && !view.NewChat.IsEnabled);
         var reconnectPeer = await Login();
-        Fields(reconnectPeer).OfType<Button>().Single(b => b.Text == "Retry").PerformClick();
+        Invoke(Fields(reconnectPeer).Submit);
         await Ready();
         check("Explicit sign-in can reuse the same device without the retired grant", other.Count("connect") == peerDials + 1 &&
             other.Calls.Last(c => c.Method == "connect").Args.Member("auth").ValueKind == System.Text.Json.JsonValueKind.Undefined);
@@ -299,7 +330,7 @@ internal static partial class LauncherChecks
         check("Connected OpenClaw sign-out retires Attach and the physical session", !controller.LauncherConnected &&
             !controller.CanAttach && !view.SignOutItem.IsEnabled && store.Load().ConversationId == "global");
         login = await Login();
-        Fields(login).OfType<Button>().Single(b => b.Text == "Retry").PerformClick();
+        Invoke(Fields(login).Submit);
         await Ready();
         Select("global");
         Invoke(view.Primary);

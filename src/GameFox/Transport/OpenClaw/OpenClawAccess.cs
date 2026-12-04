@@ -4,6 +4,12 @@ using System.Text;
 using System.Text.Json;
 using Org.BouncyCastle.Math.EC.Rfc8032;
 
+internal sealed class OpenClawCredential(string kind, string value)
+{
+    internal string Kind { get; } = kind;
+    internal string Value { get; } = value;
+}
+
 internal sealed class OpenClawAccess(string directory)
 {
     internal const int Protocol = 4;
@@ -71,7 +77,7 @@ internal sealed class OpenClawAccess(string directory)
         return auth?.GetValueOrDefault("deviceToken") ?? auth?.GetValueOrDefault("token") ?? auth?.GetValueOrDefault("password");
     }
 
-    internal object Connect(Uri endpoint, JsonElement challenge)
+    internal object Connect(Uri endpoint, JsonElement challenge, OpenClawCredential? supplied = null)
     {
         if (challenge.Field("nonce") is not { Length: > 0 } nonce || challenge.Number("ts") is not long signedAt || signedAt < 0)
             throw new IOException("OpenClaw returned an invalid device challenge.");
@@ -83,7 +89,7 @@ internal sealed class OpenClawAccess(string directory)
         }
         try
         {
-            var auth = Credentials(endpoint);
+            var auth = supplied == null ? Credentials(endpoint) : new Dictionary<string, string> { [supplied.Kind] = supplied.Value };
             var publicKey = new byte[Ed25519.PublicKeySize];
             Ed25519.GeneratePublicKey(secret, 0, publicKey, 0);
             var id = Convert.ToHexStringLower(SHA256.HashData(publicKey));

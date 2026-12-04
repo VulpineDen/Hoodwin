@@ -28,7 +28,7 @@ internal sealed class HermesFixture : IDisposable
     public readonly List<string> MediaReads = [];
     public readonly List<string> Dials = [];
     public readonly List<string> Faults = [];
-    public int TicketCount, Launches, BrowserLogins, CookieRotations;
+    public int TicketCount, Launches, BrowserLogins, CookieRotations, RejectedLogins;
     public int PublicModelReads, SignedInModelReads;
     string browserCookie = "login-0";
     public string Mode = "normal";
@@ -104,8 +104,32 @@ internal sealed class HermesFixture : IDisposable
             if (path.StartsWith("/lab/login?next=", StringComparison.Ordinal) && !tls)
             {
                 if (Mode == "login-error") { await Reply(503, new { }); return; }
+                const string loginForm = """
+                    <!doctype html><meta charset="utf-8"><title>Hermes Webapp sign in</title>
+                    <style>
+                    :root{font:16px system-ui;color:#292b30;background:#f6f7f8}body{margin:0;display:grid;place-items:center;min-height:100vh}
+                    form{box-sizing:border-box;width:min(22rem,90vw);border:1px solid #d6d8dd;background:white;border-radius:12px;padding:24px}
+                    h1{font-size:22px;margin:0 0 18px}label,input,button{display:block;width:100%;box-sizing:border-box}
+                    input,button{margin:6px 0 16px;padding:9px;font:inherit;border:1px solid #aeb0b6;border-radius:6px}button{margin-bottom:0}
+                    </style><form id="fixture-login" method="post" action="/lab/auth/fixture-login">
+                    <h1>Sign in to Hermes</h1><label>Username<input name="fixture-user"></label>
+                    <label>Password<input type="password" name="fixture-password"></label><button>Sign in</button></form>
+                    """;
+                var html = Encoding.UTF8.GetBytes(loginForm);
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {html.Length}\r\nConnection: close\r\n\r\n"));
+                await stream.WriteAsync(html);
+                return;
+            }
+            if (path == "/lab/auth/fixture-login" && !tls)
+            {
+                if (Mode is "wrong-password" or "access-denied")
+                {
+                    Interlocked.Increment(ref RejectedLogins);
+                    await Reply(Mode == "wrong-password" ? 401 : 403, new { detail = "Sign-in failed" });
+                    return;
+                }
                 BrowserLogins++;
-                await Reply(302, new { }, $"Location: /lab/gamefox-signin-complete\r\nSet-Cookie: gf_fixture={browserCookie}; HttpOnly; Path=/lab/; Max-Age=3600\r\n");
+                await Reply(303, new { }, $"Location: /lab/gamefox-signin-complete\r\nSet-Cookie: gf_fixture={browserCookie}; HttpOnly; Path=/lab/; Max-Age=3600\r\n");
                 return;
             }
             if (path == "/lab/webapp/window-session" && headers.GetValueOrDefault("X-Hermes-Window-Ticket") == Launch &&

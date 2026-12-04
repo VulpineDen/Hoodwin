@@ -1,13 +1,15 @@
 internal sealed record PageSnapshot(string State, ChatChoice[] Chats, string Path, bool Draft = false,
-    RestoredServiceDraft? ServiceDraft = null, string? PageTitle = null, string? ErrorMessage = null, bool WaitingForThread = false);
+    RestoredServiceDraft? ServiceDraft = null, string? PageTitle = null, string? ErrorMessage = null, bool WaitingForThread = false,
+    bool SignInFormVisible = false);
 internal interface ISetupBrowser : IDisposable
 {
     Task InitializeAsync(CancellationToken token);
     Task NavigateAsync(string url, CancellationToken token);
     Task<PageSnapshot> ReadAsync(CancellationToken token);
     Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadAsync(token);
-    Task ClearSiteDataAsync(CancellationToken token) => throw new NotSupportedException("This browser cannot clear its site data.");
+    Task SignOutAsync(CancellationToken token) => throw new NotSupportedException("This browser cannot sign out of ChatGPT.");
     void ShowSignIn();
+    Task ShowSignInFormAsync() { ShowSignIn(); return Task.CompletedTask; }
     bool SignInVisible => true;
     void HideSignIn();
 }
@@ -36,12 +38,8 @@ internal sealed class ChatGptProvider : ITransportProvider
         Gameplay = ReferenceEquals(connectionHost, gameplayHost) ? connection : new Channel(gameplayHost, recognitionTimeout);
     }
 
-    public IDestinationChannel OpenPicker() => new Channel(createPicker(), recognitionTimeout, metadataOnly: true);
-    internal async Task ForgetSignInAsync(CancellationToken token)
-    {
-        using var browser = createPicker();
-        await browser.ClearSiteDataAsync(token);
-    }
+    IDestinationChannel ITransportProvider.OpenPicker() => OpenPicker();
+    public Channel OpenPicker() => new(createPicker(), recognitionTimeout, metadataOnly: true);
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<ProviderAgent>>([]);
     public string? ParseConversationId(string input) => ParseId(input);
@@ -108,7 +106,7 @@ internal sealed class ChatGptProvider : ITransportProvider
     public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) =>
         ((IUserBrowser)gameplayHost).DiscardUserDraftAsync(request, token);
 
-    sealed class Channel(ISetupBrowser host, TimeSpan? recognitionTimeout, bool metadataOnly = false) : IDestinationChannel
+    internal sealed class Channel(ISetupBrowser host, TimeSpan? recognitionTimeout, bool metadataOnly = false) : IDestinationChannel
     {
         const int DefaultRecognitionTimeoutSeconds = 8;
         const int RecognitionPollIntervalMs = 500;
@@ -120,12 +118,18 @@ internal sealed class ChatGptProvider : ITransportProvider
             remove { if (host is IRecoverableBrowser recovery) recovery.Failed -= value; }
         }
         public Task InitializeAsync(CancellationToken token) => host.InitializeAsync(token);
+        internal Task SignOutAsync(CancellationToken token) => host.SignOutAsync(token);
         public bool ShowSignIn()
         {
             host.ShowSignIn();
             return false; // The browser stays open while the existing monitor observes sign-in.
         }
         public bool SignInVisible => host.SignInVisible;
+        public async Task<bool> ShowSignInAsync()
+        {
+            await host.ShowSignInFormAsync();
+            return false; // The picker monitor observes the result of the user's sign-in.
+        }
         public void HideSignIn() => host.HideSignIn();
         public Task ReleaseAsync(CancellationToken token)
         {
@@ -144,7 +148,7 @@ internal sealed class ChatGptProvider : ITransportProvider
             var id = path.StartsWith("/c/", StringComparison.Ordinal) ? ParseId(path["/c/".Length..]) : null;
             return new(page.State, page.Chats, id, path.Length == 0, page.PageTitle, page.ErrorMessage, page.WaitingForThread);
         }
-        public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status)
+        public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null)
         {
             if (scope != SignedInAccount || (id != null && ParseId(id) != id))
                 throw new DestinationUnavailableException("The selected ChatGPT destination is invalid. Choose a chat again.");

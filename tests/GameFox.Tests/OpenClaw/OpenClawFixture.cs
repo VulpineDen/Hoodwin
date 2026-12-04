@@ -148,7 +148,7 @@ internal sealed class OpenClawFixture : IDisposable
                     await Result(new { type = "hello-ok", protocol = 4, features = new { methods = methods.Where(m =>
                         (Mode != "no-create" || m != "sessions.create") && (Mode != "no-edit" || m != "sessions.patch")),
                         events = new[] { "chat","session.message" }, capabilities = Mode == "no-custody" ? Array.Empty<string>() : ["chat-input-custody-v1"] },
-                        auth = new { role = "operator", scopes, deviceToken = "fixture-grant" },
+                        auth = new { role = "operator", scopes, deviceToken = Mode == "no-device-grant" ? null : "fixture-grant" },
                         policy = new { maxPayload = FrameLimit, attachments = new { maxBytes = ImageLimit, maxImageBytes = ImageLimit } } });
                     break;
                 case "agents.list":

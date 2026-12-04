@@ -1,37 +1,54 @@
+using System.Windows.Forms.Integration;
+using GameFox.Desktop;
+
 internal sealed class OpenClawSignInForm : GameFoxForm
 {
-    const int CredentialFieldWidthPixels = 400;
+    static readonly Size PreferredSizeDip = new(494, 536);
+    static readonly Size MinimumSizeDip = new(380, 360);
     static readonly TimeSpan AccessCheckTimeout = TimeSpan.FromSeconds(45);
     readonly TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    readonly OpenClawSignInView view = new();
     CancellationTokenSource? checking;
     bool authorized, dismissed;
-    Exception? failure;
 
-    internal OpenClawSignInForm(Uri endpoint, OpenClawAccess access, OpenClawChannel channel, Func<CancellationToken, Task<bool>> verify)
+    internal OpenClawSignInForm(Uri endpoint, bool signedOutDevice, OpenClawChannel channel,
+        Func<OpenClawCredential?, CancellationToken, Task<bool>> verify)
     {
-        Text = "Authorize GameFox · " + endpoint.Authority;
-        StartPosition = FormStartPosition.CenterParent;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Text = "OpenClaw sign in · " + endpoint.Authority;
         MinimizeBox = MaximizeBox = false;
-        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Padding = SettingsLayout.PagePadding };
-        var guidance = new Label { AutoSize = true, MaximumSize = new(CredentialFieldWidthPixels, 0), Text = channel.AccessMessage };
-        var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "OpenClaw credential type" };
-        kind.Items.AddRange(["Gateway token", "Gateway password"]);
-        kind.SelectedIndex = 0;
-        var value = new TextBox { UseSystemPasswordChar = true, Width = CredentialFieldWidthPixels, AccessibleName = "Gateway credential" };
-        var submit = new Button { Text = "Use credential", AutoSize = true, Enabled = false };
-        var retry = new Button { Text = "Retry", AutoSize = true, Visible = channel.PairingPending || access.RequiresSignIn(endpoint) };
-        var cancel = new Button { Text = "Cancel", AutoSize = true };
-        value.TextChanged += (_, _) => submit.Enabled = checking == null && !string.IsNullOrWhiteSpace(value.Text);
-        submit.Click += async (_, _) => await CheckAsync(useCredential: true);
-        retry.Click += async (_, _) => await CheckAsync(useCredential: false);
-        cancel.Click += (_, _) => Close();
-        panel.Controls.AddRange([new Label { AutoSize = true, MaximumSize = guidance.MaximumSize, Text = endpoint.AbsoluteUri },
-            guidance, kind, value, submit, retry, cancel]);
-        Controls.Add(panel);
-        AcceptButton = channel.PairingPending ? retry : submit;
-        CancelButton = cancel;
+        BackColor = LauncherBackground;
+        view.InitializeComponent();
+        view.Header.InitializeComponent();
+        view.Header.ProviderTitle.Text = "OpenClaw sign in";
+        view.Header.Site.Text = endpoint.AbsoluteUri;
+        view.Header.Site.ToolTip = endpoint.AbsoluteUri;
+        view.Header.Fox.Source = LauncherView.Artwork("fox-header-preferences");
+        view.Header.CloseButton.Visibility = System.Windows.Visibility.Collapsed;
+        view.Mascot.Source = LauncherView.Artwork("openclaw-sign-in-mascot");
+        Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
+
+        OpenClawCredential? pendingCredential = null;
+        bool awaitingPairing = channel.PairingPending;
+        bool CanCheckDevice() => awaitingPairing || signedOutDevice;
+        void UpdateSubmit() => view.Submit.IsEnabled = checking == null && (CanCheckDevice() ||
+            !string.IsNullOrWhiteSpace(view.Token.Password) || !string.IsNullOrWhiteSpace(view.Password.Password));
+        if (channel.PairingPending) view.Status.Text = channel.AccessMessage;
+        else if (signedOutDevice) view.Status.Text = "Already paired? Leave both fields empty to sign in with this device.";
+        view.Token.PasswordChanged += (_, _) => UpdateSubmit();
+        view.Password.PasswordChanged += (_, _) => UpdateSubmit();
+        view.Submit.Click += async (_, _) => await CheckAsync();
+        view.Cancel.Click += (_, _) => Close();
+        view.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; Close(); }
+            else if (e.Key == System.Windows.Input.Key.Enter && view.Submit.IsEnabled && !view.Cancel.IsKeyboardFocused)
+            {
+                e.Handled = true;
+                _ = CheckAsync();
+            }
+        };
+        UpdateSubmit();
+        Shown += (_, _) => { if (CanCheckDevice()) view.Submit.Focus(); else view.Token.Focus(); };
         FormClosing += (_, e) =>
         {
             if (checking == null) return;
@@ -39,48 +56,76 @@ internal sealed class OpenClawSignInForm : GameFoxForm
             e.Cancel = true;
             checking.Cancel();
         };
-        FormClosed += (_, _) => closed.TrySetResult();
-
-        async Task CheckAsync(bool useCredential)
+        FormClosed += (_, _) =>
         {
-            if (checking != null) return;
+            pendingCredential = null;
+            view.Token.Clear();
+            view.Password.Clear();
+            if (Owner is { Visible: true, Disposing: false, WindowState: not FormWindowState.Minimized } owner) owner.Activate();
+            closed.TrySetResult();
+        };
+
+        async Task CheckAsync()
+        {
+            if (!view.Submit.IsEnabled || checking != null) return;
             using var timeout = new CancellationTokenSource(AccessCheckTimeout);
             checking = timeout;
-            kind.Enabled = value.Enabled = submit.Enabled = retry.Enabled = false;
-            guidance.Text = "Checking access to the Gateway…";
+            view.Token.IsEnabled = view.Password.IsEnabled = view.Submit.IsEnabled = false;
+            view.Status.Text = "Checking access to the Gateway…";
             try
             {
-                if (useCredential) access.SaveCredential(endpoint, kind.SelectedIndex == 0 ? "token" : "password", value.Text);
-                value.Clear();
-                authorized = await verify(timeout.Token);
-                if (IsDisposed) return;
-                if (!dismissed && !authorized && channel.PairingPending)
+                var credential = pendingCredential;
+                var token = view.Token.Password;
+                if (!string.IsNullOrWhiteSpace(token)) credential = new("token", token);
+                else
                 {
-                    guidance.Text = channel.AccessMessage;
-                    retry.Visible = retry.Enabled = kind.Enabled = value.Enabled = true;
-                    AcceptButton = retry;
-                    retry.Focus();
-                    return;
+                    var password = view.Password.Password;
+                    if (!string.IsNullOrWhiteSpace(password)) credential = new("password", password);
                 }
-                if (!authorized) failure = new IOException(channel.AccessMessage);
+                authorized = await verify(credential, timeout.Token);
+                if (!authorized && !dismissed)
+                {
+                    awaitingPairing = channel.PairingPending;
+                    pendingCredential = awaitingPairing ? credential : null;
+                    if (awaitingPairing)
+                    {
+                        view.Token.Clear();
+                        view.Password.Clear();
+                    }
+                    view.Status.Text = awaitingPairing ? channel.AccessMessage :
+                        "Access denied. Check the Gateway token or password and sign in again.";
+                }
             }
-            catch (Exception ex) { failure = ex is OperationCanceledException ? new IOException("The OpenClaw access check timed out.") : ex; }
+            catch (OperationCanceledException) { if (!dismissed) view.Status.Text = "The access check timed out. Try signing in again."; }
+            catch (Exception ex) { if (!dismissed) view.Status.Text = ex.Message; }
             finally { checking = null; }
-            if (!IsDisposed) Close();
+            if (IsDisposed) return;
+            if (dismissed || authorized) Close();
+            else
+            {
+                view.Token.IsEnabled = view.Password.IsEnabled = true;
+                UpdateSubmit();
+                if (awaitingPairing) view.Submit.Focus();
+                else if (view.Password.Password.Length > 0 && string.IsNullOrWhiteSpace(view.Token.Password)) view.Password.Focus();
+                else view.Token.Focus();
+            }
         }
     }
 
-    internal async Task<bool> RunAsync()
+    internal async Task<bool> RunAsync(bool modal = false)
     {
-        Show(Form.ActiveForm);
-        await closed.Task;
-        return Result();
-    }
-
-    internal bool Result()
-    {
-        if (dismissed) return false;
-        if (failure != null) throw failure;
-        return authorized;
+        var owner = Form.ActiveForm as LauncherForm ??
+            Application.OpenForms.OfType<LauncherForm>().FirstOrDefault(f => f.Visible && f.WindowState != FormWindowState.Minimized) ??
+            Form.ActiveForm;
+        ShowInTaskbar = owner == null;
+        PositionOver(owner, PreferredSizeDip, MinimumSizeDip);
+        UseDarkTitleBar();
+        if (modal) ShowDialog(owner);
+        else
+        {
+            Show(owner);
+            await closed.Task;
+        }
+        return authorized && !dismissed;
     }
 }

@@ -1,0 +1,73 @@
+<UserControl x:Class="GameFox.Desktop.OpenClawSignInView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:GameFox.Desktop"
+    Background="#212329" Foreground="#F3F4F7" FontFamily="Segoe UI" FontSize="15"
+    UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="PreferencesStyles.xaml"/></ResourceDictionary.MergedDictionaries>
+      <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="#21242B"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="CaretBrush" Value="White"/>
+        <Setter Property="MinHeight" Value="34"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
+          <Border x:Name="Frame" CornerRadius="6" Background="{TemplateBinding Background}"
+                  BorderBrush="{StaticResource Edge}" BorderThickness="1" Padding="10,4">
+            <ScrollViewer x:Name="PART_ContentHost"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#FFAD64"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".6"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+      </Style>
+      <Style x:Key="SubmitStyle" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Foreground" Value="#25190F"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+          <Border x:Name="Frame" CornerRadius="7" BorderBrush="#E59347" BorderThickness="1" Padding="{TemplateBinding Padding}">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+              <GradientStop Color="#FFB767"/><GradientStop Color="#FF903A" Offset="1"/>
+            </LinearGradientBrush></Border.Background>
+            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#FFE4BC"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="White"/><Setter TargetName="Frame" Property="BorderThickness" Value="2"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".82"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".48"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+      </Style>
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <local:ProviderSignInHeader x:Name="Header"/>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+      <StackPanel Margin="22,10,22,12">
+        <Image x:Name="Mascot" Height="98" HorizontalAlignment="Center" Stretch="Uniform" Margin="0,0,0,10"/>
+        <Border Background="#2D313A" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="10" Padding="16,12">
+          <StackPanel>
+            <TextBlock Text="Gateway token" FontWeight="SemiBold"/>
+            <PasswordBox x:Name="Token" Margin="0,5,0,3" AutomationProperties.Name="Gateway token"/>
+            <TextBlock Style="{StaticResource Help}" Text="Use the access token configured on your Gateway."/>
+            <TextBlock Margin="0,12,0,0" Text="Gateway password" FontWeight="SemiBold"/>
+            <PasswordBox x:Name="Password" Margin="0,5,0,3" AutomationProperties.Name="Gateway password"/>
+            <TextBlock Style="{StaticResource Help}" Text="Used when the token field is empty."/>
+          </StackPanel>
+        </Border>
+        <TextBlock x:Name="Status" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="2" BorderBrush="#41464D" BorderThickness="0,1,0,0" Padding="22,10" Background="#25282E">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="Submit" Content="Sign in" MinWidth="110" Style="{StaticResource SubmitStyle}"/>
+        <Button x:Name="Cancel" Content="Cancel" MinWidth="84" Margin="9,0,0,0"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</UserControl>

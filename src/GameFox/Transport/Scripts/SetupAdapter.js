@@ -42,6 +42,9 @@
     [...document.querySelectorAll('[role="alert"]')].some(e => outsideMessages(e) && visible(e) && /unable to load conversation|conversation not found|не удалось загрузить беседу/i.test(e.innerText));
   const state = verification ? 'verification' : login ? 'signIn' : unavailable ? 'unavailable' : account && composer ? 'signedIn' : 'loading';
   const snapshot = { state, chats, path: location.pathname, pageTitle: document.title.trim().slice(0, maxChatTitleChars) };
+  if (metadataOnly && location.pathname === '/' && state === 'signIn') {
+    snapshot.signInFormVisible = hasVisible('input[type="email"], input[type="password"], input[autocomplete~="username"], input[autocomplete~="one-time-code"], [data-testid="login-modal"]');
+  }
   // A deleted thread can briefly show an authenticated composer at its old URL.
   const threadMarker = metadataOnly
     ? 'main [data-message-author-role], main [data-chatgpt-search-unit-key$=":user"], main [data-chatgpt-search-unit-key$=":assistant"]'

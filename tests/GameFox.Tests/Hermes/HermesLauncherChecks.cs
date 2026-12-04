@@ -44,7 +44,7 @@ internal static partial class LauncherChecks
         void Logout() => signOut.RaiseEvent(new System.Windows.RoutedEventArgs(MenuItem.ClickEvent));
         void Profile(string id) => view.GatewayAgents.SelectedItem = controller.PickerAgents.Single(a => a.Id == id);
         void Select(string id) => view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == id);
-        async Task Login(string? link)
+        async Task Login(Func<Form, CancellationToken, Task>? interact = null)
         {
             Invoke(view.Primary);
             await Until(() => Application.OpenForms.Cast<Form>().Any(f => f.Text.StartsWith("Sign in to Hermes")));
@@ -52,10 +52,20 @@ internal static partial class LauncherChecks
             try
             {
                 check("Hermes sign-in locks the launcher and retains Sign in", Locked() && Equals(view.Primary.Content, "Sign in") && !view.Primary.IsEnabled);
-                var controls = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
-                if (link != null) controls.OfType<TextBox>().Single().Text = link;
-                controls.OfType<Button>().Single(b => b.Text == (link == null ? "Open Webapp sign-in" : "Use launch link")).PerformClick();
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+                if (gateway.Mode != "login-error")
+                {
+                    var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, timeout.Token);
+                    var headerHost = dialog.Controls.OfType<ElementHost>().Single(host => host.Child is ProviderSignInHeader);
+                    var footerHost = dialog.Controls.OfType<ElementHost>().Single(host => host.Child is HermesLaunchLink);
+                    var header = (ProviderSignInHeader)headerHost.Child;
+                    check("One launcher click opens the scoped dashboard below the GameFox header",
+                        dashboard.Visible && header.Fox.Source != null && header.ProviderTitle.Text == "Hermes sign in" &&
+                        header.Site.Text == gateway.Url.AbsoluteUri.TrimEnd('/') &&
+                        dashboard.Top == headerHost.Bottom && dashboard.Bottom == footerHost.Top);
+                    if (interact == null) await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
+                }
+                if (interact != null) await interact(dialog, timeout.Token);
                 while (dialog.Visible) await Task.Delay(20, timeout.Token);
             }
             finally { if (dialog.Visible) dialog.Close(); }
@@ -78,6 +88,10 @@ internal static partial class LauncherChecks
             };
             return (entered.Task.WaitAsync(TimeSpan.FromSeconds(8)), () => { server.BeforeReply = null; release.TrySetResult(); });
         }
+
+        using (var remote = new HermesSignInForm(new Uri("https://example.invalid/team/"), new(), access))
+            check("A remote Hermes Webapp has no launch-link field",
+                !remote.Controls.OfType<ElementHost>().Any(host => host.Child is HermesLaunchLink));
 
         await controller.StartAsync(browseOnly: true);
         view.Provider.SelectedIndex = 1;
@@ -103,10 +117,37 @@ internal static partial class LauncherChecks
             !view.NewChat.IsEnabled && !signOut.IsEnabled && controller.PickerScope.AccountOrEndpoint == gateway.Url.AbsoluteUri &&
             store.Load().LastHermesUrl == gateway.Url.AbsoluteUri && store.Load().LastOpenClawUrl == claw);
 
-        await Login("invalid link");
+        await Login(async (dialog, token) =>
+        {
+            var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            await HermesSignInDriver.CaptureAsync(dialog, dashboard, Path.Combine(root, "hermes-sign-in.png"));
+            var feedback = HermesSignInDriver.Feedback(dialog);
+            gateway.Mode = "wrong-password";
+            await dashboard.CoreWebView2.ExecuteScriptAsync("document.getElementById('fixture-login').dataset.editing = 'yes'");
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                await dashboard.CoreWebView2.ExecuteScriptAsync("void fetch('/lab/auth/fixture-login', {method:'POST'})");
+                await Until(() => gateway.RejectedLogins == attempt && feedback.IsVisible && feedback.Message.Text.Contains("username and password"));
+                check("A rejected credential POST leaves the same editable form open",
+                    dialog.Visible && dashboard.Enabled && controller.SigningIn && gateway.BrowserLogins == 0 &&
+                    await dashboard.CoreWebView2.ExecuteScriptAsync("document.getElementById('fixture-login').dataset.editing === 'yes'") == "true");
+            }
+            await HermesSignInDriver.CaptureAsync(dialog, dashboard, Path.Combine(root, "hermes-sign-in-retry.png"));
+            var header = dialog.Controls.OfType<ElementHost>().Select(host => host.Child).OfType<ProviderSignInHeader>().Single();
+            header.CloseButton.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        });
         await SignedOut();
-        check("A rejected link closes login and shows its retry reason on the launcher", view.Status.Text.Contains("Could not redeem"));
-        await Login(Link(gateway));
+        check("Dismissing the dashboard allows retry without granting access",
+            gateway.BrowserLogins == 0 && !controller.PickerReady && view.GatewayUrl.IsEnabled);
+        gateway.Mode = "normal";
+        await Login(async (dialog, token) =>
+        {
+            HermesSignInDriver.UseLink(dialog, "invalid link");
+            var feedback = HermesSignInDriver.Feedback(dialog);
+            await Until(() => feedback.IsVisible && feedback.Message.Text.Contains("Could not redeem"));
+            check("A rejected link keeps the selected Webapp available for another link", dialog.Visible && controller.SigningIn);
+            HermesSignInDriver.UseLink(dialog, Link(gateway));
+        });
         await Ready();
         check("First accessible empty profile can stage creation with its reported default",
             view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
@@ -120,11 +161,26 @@ internal static partial class LauncherChecks
         SetUrl(gateway.Url);
         await SignedOut();
         gateway.Mode = "login-error";
-        await Login(null);
-        await SignedOut();
-        check("The Webapp's HTTP login error closes its window and offers retry", view.Status.Text.Contains("503") && view.GatewayUrl.IsEnabled);
-        gateway.Mode = "normal";
-        await Login(null);
+        await Login(async (dialog, token) =>
+        {
+            var feedback = HermesSignInDriver.Feedback(dialog);
+            await Until(() => feedback.IsVisible && feedback.Message.Text.Contains("503"));
+            check("A dashboard load failure offers a reload in the same window", dialog.Visible && feedback.Retry.IsEnabled);
+            gateway.Mode = "access-denied";
+            Invoke(feedback.Retry);
+            var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
+            await Until(() => feedback.Message.Text.Contains("denied access"));
+            await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            dashboard.CoreWebView2.Navigate(new Uri(gateway.Url, "gamefox-signin-complete").AbsoluteUri);
+            await Until(() => feedback.Message.Text.Contains("could not confirm") && dashboard.Enabled);
+            check("A return to the callback without a session stays in the same sign-in window",
+                dialog.Visible && controller.SigningIn && gateway.BrowserLogins == 0);
+            gateway.Mode = "normal";
+            Invoke(feedback.Retry);
+            dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
+        });
         await Ready();
         check("The dashboard login closes and refreshes the same endpoint", gateway.BrowserLogins == 1 && gateway.Count("prompt.submit") == 0);
 
@@ -175,7 +231,7 @@ internal static partial class LauncherChecks
         Logout();
         await SignedOut();
         check("Sign Out after Disconnect clears the WebView login and retains the destination", store.Load().ConversationId == created && !view.NewChat.IsEnabled);
-        await Login(null);
+        await Login();
         await Ready();
         Profile("beta");
         await Until(() => controller.PickerReady && controller.PickerScope.AgentId == "beta");
@@ -231,11 +287,13 @@ internal static partial class LauncherChecks
         await Disconnect();
         Toggle(view.NewChat);
         other.Mode = "lost-create";
+        await Until(() => view.NewChat.IsChecked == true && view.Primary.IsEnabled);
         Invoke(view.Primary);
         await Until(() => controller.PickerReady && view.Status.Text.Contains("not confirmed"));
         check("A lost creation receipt offers recovery without silently retrying", view.NewChat.IsChecked == false && other.Count("session.create") == 2);
         other.Mode = "partial-create";
         Toggle(view.NewChat);
+        await Until(() => view.NewChat.IsChecked == true && view.Primary.IsEnabled);
         Invoke(view.Primary);
         await Until(() => controller.PickerReady && view.Status.Text.Contains("Reported ID: local-"));
         check("An incomplete creation receipt retains its candidate ID for recovery and sends no handshake",

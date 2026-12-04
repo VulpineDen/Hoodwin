@@ -61,7 +61,7 @@ internal sealed partial class SetupController
                     await (_pickerLoad = LoadPickerAsync(_pickerProvider!, channel, PickerScope));
                 return;
             }
-            bool completed = channel is HermesChannel hermes ? await hermes.SignInAsync() : channel.ShowSignIn();
+            bool completed = channel is HermesChannel hermes ? await hermes.SignInAsync() : await channel.ShowSignInAsync();
             if (channel != _pickerChannel) return;
             if (!completed && channel is HermesChannel) PickerSignInCancelled = true;
             if (_pickerProvider is not ChatGptProvider) SigningIn = false;
@@ -119,6 +119,7 @@ internal sealed partial class SetupController
         var selected = providers.Resolve(scope);
         if (_pickerProvider != null && (_pickerProvider != selected || PickerFailed || PickerBusy || selected is CodexProvider or HermesProvider or OpenClawProvider)) await ReleasePickerChannelAsync();
         await _pickerClose;
+        if (selected is ChatGptProvider) await _chatGptLogoutRelease;
         if (revision != _pickerRevision || !CanOpenChatPicker || PickerBusy) return;
         _pickerProvider = selected;
         _pickerScope = scope;
@@ -359,8 +360,16 @@ internal sealed partial class SetupController
 
     Task ReleasePickerChannelAsync()
     {
+        if (_pickerChannel == null && _pickerProvider == null) return _pickerClose;
+        var channel = DetachPickerChannel();
+        if (channel != null) _pickerClose = ReleasePickerAsync(channel, _pickerLoad);
+        Changed?.Invoke();
+        return _pickerClose;
+    }
+
+    IDestinationChannel? DetachPickerChannel()
+    {
         var channel = _pickerChannel;
-        if (channel == null && _pickerProvider == null) return _pickerClose;
         CancelCodexLogin();
         if (channel is OpenClawChannel or HermesChannel) channel.HideSignIn();
         _pickerChannel = null;
@@ -371,9 +380,7 @@ internal sealed partial class SetupController
         PickerAgents = [];
         PickerChats = [];
         PickerMessage = "";
-        if (channel != null) _pickerClose = ReleasePickerAsync(channel, _pickerLoad);
-        Changed?.Invoke();
-        return _pickerClose;
+        return channel;
     }
 
     async Task ReleasePickerAsync(IDestinationChannel channel, Task load)

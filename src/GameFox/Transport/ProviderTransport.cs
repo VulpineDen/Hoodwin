@@ -46,6 +46,7 @@ internal interface IDestinationChannel : IDisposable
     Task ReleaseAsync(CancellationToken token);
     // True when the sign-in flow has finished and the caller can recheck authorization.
     bool ShowSignIn();
+    Task<bool> ShowSignInAsync() => Task.FromResult(ShowSignIn());
     bool SignInVisible => true;
     void HideSignIn();
 }

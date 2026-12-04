@@ -892,6 +892,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 if (Environment.TickCount64 >= deadline) throw new IOException("The current operation is still stopping. Please retry Exit.");
                 await Task.Delay(OperationDrainPollIntervalMs);
             }
+            await _chatGptLogoutRelease;
             if (conversation != null)
             {
                 Set(State, "Saving local history before Exit…");

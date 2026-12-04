@@ -297,14 +297,16 @@ internal static class OpenClawChecks
         {
             gateway.Mode = "needs-pair";
             await controller.BrowseAsync(target);
-            gateway.Mode = "";
+            gateway.Mode = key == "token" ? "no-device-grant" : "";
             var fill = EnterCredentialAsync(label);
             await controller.SignInToPickerAsync();
-            var choices = await fill;
+            await fill;
             var auth = gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth");
             check($"Sign in offers only token and password and submits the selected {label} field",
-                choices.SequenceEqual(["Gateway token", "Gateway password"]) && controller.PickerReady &&
+                controller.PickerReady &&
                 auth.Field(key) == "fixture-secret" && auth.EnumerateObject().Count() == 1);
+            check($"Confirmed {label} access keeps the issued grant or the accepted credential",
+                new OpenClawAccess(root).MediaCredential(gateway.Url) == (key == "token" ? "fixture-secret" : "fixture-grant"));
             await controller.CloseChatPickerAsync();
         }
         var labels = Children(settings).OfType<Label>().Where(l => l.Visible).Select(l => l.Text).ToArray();
@@ -383,20 +385,16 @@ internal static class OpenClawChecks
         }
         await controller.PrepareExitAsync();
 
-        async Task<string[]> EnterCredentialAsync(string label)
+        async Task EnterCredentialAsync(string label)
         {
-            string title = "Authorize GameFox · " + gateway.Url.Authority;
-            await Until(() => Application.OpenForms.Cast<Form>().Any(f => f.Text == title));
-            var dialog = Application.OpenForms.Cast<Form>().Single(f => f.Text == title);
+            await Until(() => Application.OpenForms.OfType<OpenClawSignInForm>().Any());
+            var dialog = Application.OpenForms.OfType<OpenClawSignInForm>().Single();
             try
             {
-                var kinds = Combo(dialog, "OpenClaw credential type");
-                var choices = kinds.Items.Cast<string>().ToArray();
-                kinds.SelectedItem = label;
-                Children(dialog).OfType<TextBox>().Single().Text = "fixture-secret";
-                Button(dialog, "Use credential").PerformClick();
+                var view = (GameFox.Desktop.OpenClawSignInView)dialog.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single().Child;
+                (label == "Gateway token" ? view.Token : view.Password).Password = "fixture-secret";
+                view.Submit.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                 await Until(() => !dialog.Visible);
-                return choices;
             }
             finally { if (dialog.Visible) dialog.Close(); }
         }

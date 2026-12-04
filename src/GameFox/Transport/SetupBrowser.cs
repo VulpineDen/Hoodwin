@@ -2,10 +2,11 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser, IIdleBrowser
+internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser, IIdleBrowser
 {
     private const int NoWebViewErrorCode = -1;
-    private static readonly Size s_signInWindowSize = new(1100, 800);
+    private const string ChatGptLoginUrl = "https://chatgpt.com/auth/login";
+    private static readonly Size PreferredSignInWindowSizeDip = new(1100, 800);
     private static readonly Size s_minimumSignInWindowSize = new(800, 600);
     private WebView2 _web;
     private readonly BrowserProfile _profile;
@@ -19,6 +20,7 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
     private int _generation;
     private readonly StartupTiming _timing;
     private bool _authenticationVisible;
+    private bool _openLoginFromGuestHome;
     private bool _shuttingDown;
     private string? _navigationError;
     private bool _signInNavigationBlocked;
@@ -32,13 +34,6 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
     internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
     internal WebView2 BrowserControl => _web;
 
-    public async Task ClearSiteDataAsync(CancellationToken token)
-    {
-        await InitializeAsync(token);
-        await _web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllSite);
-        await ReleaseAsync(token);
-    }
-
     public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
         : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
 
@@ -47,13 +42,12 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         _timing = startupTiming ?? new();
         _configure = configure;
         _web = browserControl ?? new WebView2();
-        _web.Dock = DockStyle.Fill;
         _profile = profile;
-        Text = "GameFox — manual ChatGPT sign-in";
-        Size = s_signInWindowSize;
+        Text = "GameFox — ChatGPT sign in";
+        Size = PreferredSignInWindowSizeDip;
         MinimumSize = s_minimumSignInWindowSize;
         ShowInTaskbar = false;
-        Controls.Add(_web);
+        AttachBrowserControl(_web);
         FormClosing += (_, e) => {
             if (!_shuttingDown && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSignIn(); }
         };
@@ -109,10 +103,11 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
             _signInNavigationBlocked = false;
             _navigationError = null; _navigationErrorCode = null;
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-                (!_authenticationVisible && uri.Host != "chatgpt.com")) {
+                (_signingOut ? !IsLogoutOrigin(uri) : !_authenticationVisible && uri.Host != "chatgpt.com")) {
                 e.Cancel = true;
                 _signInNavigationBlocked = true;
-                _navigationError = "Sign-in navigation requires the manual sign-in window.";
+                _navigationError = _signingOut ? "ChatGPT sign-out left the expected website." :
+                    "Sign-in navigation requires the manual sign-in window.";
                 _navigationErrorCode = NoWebViewErrorCode;
             }
         };
@@ -197,8 +192,8 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         _web.Dispose();
         _browserLifetime.Dispose();
         _browserLifetime = new();
-        _web = new WebView2 { Dock = DockStyle.Fill };
-        Controls.Add(_web);
+        _web = new WebView2();
+        AttachBrowserControl(_web);
         _navigationError = null;
         _navigationErrorCode = null;
         _browserErrorCode = null;
@@ -265,7 +260,9 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         return result;
     }
 
-    public async Task NavigateAsync(string url, CancellationToken token)
+    public Task NavigateAsync(string url, CancellationToken token) => NavigateAsync(url, token, continueAtDomReady: false);
+
+    private async Task NavigateAsync(string url, CancellationToken token, bool continueAtDomReady)
     {
         CheckBrowser();
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(token, _browserLifetime.Token);
@@ -277,11 +274,15 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ulong? navigationId = null;
         void Started(object? sender, CoreWebView2NavigationStartingEventArgs e) => navigationId ??= e.NavigationId;
+        void DomReady(object? sender, CoreWebView2DOMContentLoadedEventArgs e) {
+            if (e.NavigationId == navigationId) completion.TrySetResult(true);
+        }
         void Finished(object? sender, CoreWebView2NavigationCompletedEventArgs e) {
             if (e.NavigationId == navigationId) completion.TrySetResult(e.IsSuccess);
         }
         core.NavigationStarting += Started;
         core.NavigationCompleted += Finished;
+        if (continueAtDomReady) core.DOMContentLoaded += DomReady;
         try {
             core.Navigate(url);
             if (!await completion.Task.WaitAsync(token)) {
@@ -289,18 +290,37 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
                 if (!_signInNavigationBlocked)
                     throw new IOException(_navigationError ?? "Page load failed.");
             }
-            _timing.Mark("navigation_complete");
+            _timing.Mark(continueAtDomReady ? "navigation_ready" : "navigation_complete");
         } catch (OperationCanceledException) {
             if (!NeedsRecovery && !_shuttingDown) core.Stop();
             throw;
         } finally {
-            try { core.NavigationStarting -= Started; core.NavigationCompleted -= Finished; }
+            try {
+                core.NavigationStarting -= Started;
+                core.NavigationCompleted -= Finished;
+                if (continueAtDomReady) core.DOMContentLoaded -= DomReady;
+            }
             catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
         }
     }
 
     public Task<PageSnapshot> ReadAsync(CancellationToken token) => ReadPageAsync(false, token);
-    public Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadPageAsync(true, token);
+    public async Task<PageSnapshot> ReadMetadataAsync(CancellationToken token)
+    {
+        var navigation = _latestNavigationId;
+        var snapshot = await ReadPageAsync(true, token);
+        if (!_openLoginFromGuestHome || navigation != _latestNavigationId) return snapshot;
+        if (snapshot.Path == "/" && snapshot.State is ("verification" or "loading")) return snapshot;
+
+        _openLoginFromGuestHome = false;
+        if (snapshot.Path == "/" && snapshot.State == "signIn" && !snapshot.SignInFormVisible &&
+            _web.Source?.GetLeftPart(UriPartial.Path) == "https://chatgpt.com/")
+        {
+            // Navigate once per explicit request, including when a verification page finishes on the guest home.
+            _web.CoreWebView2.Navigate(ChatGptLoginUrl);
+        }
+        return snapshot;
+    }
 
     async Task<PageSnapshot> ReadPageAsync(bool metadataOnly, CancellationToken token)
     {
@@ -314,20 +334,36 @@ internal sealed partial class SetupBrowser : GameFoxForm, ISetupBrowser, IServic
         return snapshot;
     }
 
-    public void ShowSignIn()
+    public void ShowSignIn() => ShowBrowserWindow("https://chatgpt.com/");
+
+    public async Task ShowSignInFormAsync()
+    {
+        if (ShowBrowserWindow(ChatGptLoginUrl) || _web.Source?.GetLeftPart(UriPartial.Path) != "https://chatgpt.com/") return;
+        _openLoginFromGuestHome = true;
+        await ReadMetadataAsync(_browserLifetime.Token);
+    }
+
+    bool ShowBrowserWindow(string restartUrl)
     {
         CheckBrowser();
         bool reload = _navigationError != null || !Uri.TryCreate(_web.CoreWebView2.Source, UriKind.Absolute, out var current) || current.Scheme != "https";
         _authenticationVisible = true; _signInNavigationBlocked = false; _navigationError = null; _navigationErrorCode = null;
-        ShowInTaskbar = true; Show(); WindowState = FormWindowState.Normal; Activate();
+        PresentSignInWindow();
         // Preserve an already loaded sign-in or verification page for the user.
-        if (reload) _web.CoreWebView2.Navigate("https://chatgpt.com/");
+        if (reload) _web.CoreWebView2.Navigate(restartUrl);
+        return reload;
     }
     public void HideSignIn()
     {
+        if (!_authenticationVisible) return;
+        var caller = ActiveForm == this ? Owner : null;
         _authenticationVisible = false;
+        _openLoginFromGuestHome = false;
+        HideSignInHeader();
         Hide();
         ShowInTaskbar = false;
+        Owner = null;
+        if (caller is { Visible: true, IsDisposed: false }) caller.Activate();
     }
 
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,

@@ -19,12 +19,13 @@
     <InternalsVisibleTo Include="GameFox.Tests" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <EmbeddedResource Include="Assets/fox-image-placeholder.png" />
+    <EmbeddedResource Include="Assets/openclaw-sign-in-mascot.png" />
     <EmbeddedResource Include="Assets/provider-*.png" />
     <EmbeddedResource Include="$(ApplicationIcon);Assets/fox-header-main.png;Assets/fox-header-preferences.png;Assets/fox-face.png" />
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js"
+    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js;Transport/Scripts/SignOut.js"
                       LogicalName="GameFox.%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">

@@ -33,7 +33,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     static HashSet<string> Strings(JsonElement value) => Items(value).Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToHashSet();
     public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
 
-    async Task<bool> ConnectAsync(ProviderScope scope, CancellationToken token, bool explicitSignIn = false)
+    async Task<bool> ConnectAsync(ProviderScope scope, CancellationToken token, bool explicitSignIn = false, OpenClawCredential? supplied = null)
     {
         var target = OpenClawAccess.Endpoint(scope.AccountOrEndpoint) ?? throw new IOException("Enter a valid Gateway WebSocket URL.");
         if (endpoint == target && rpc is { Closed: false } && !authRequired) return true;
@@ -51,7 +51,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
                 AccessMessage = "Signed out of this Gateway. Choose Sign in to authorize GameFox.";
                 return false;
             }
-            var hello = await socket.CallAsync("connect", access.Connect(target, challenge), token);
+            var hello = await socket.CallAsync("connect", access.Connect(target, challenge, supplied), token);
             if (hello.Field("type") != "hello-ok" || hello.Number("protocol") != OpenClawAccess.Protocol)
                 throw new IOException("This endpoint does not support OpenClaw Gateway protocol v4.");
             var auth = hello.Member("auth");
@@ -78,6 +78,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
                 attachments.Number("maxImageBytes") ?? ImageHydrationLimitBytes), 0, ImageHydrationLimitBytes);
             token.ThrowIfCancellationRequested();
             if (auth.Field("deviceToken") is { Length: > 0 } grant) access.SaveCredential(target, "deviceToken", grant);
+            else if (supplied != null) access.SaveCredential(target, supplied.Kind, supplied.Value);
             if (explicitSignIn) access.CompleteSignIn(target);
             authRequired = invalidated = false;
             socket.Event += ObserveLifecycle;
@@ -89,7 +90,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
             CloseSocket();
             authRequired = true;
             PairingPending = ex.PairingPending;
-            AccessMessage = PairingPending ? "Pairing pending. Approve the GameFox device in OpenClaw, then retry." :
+            AccessMessage = PairingPending ? "Pairing pending. Approve the GameFox device in OpenClaw, then select Sign in again." :
                 "OpenClaw Gateway access denied. Use Sign in to enter a Gateway token or password. " + ex.Message;
             return false;
         }
@@ -244,19 +245,20 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     public bool ShowSignIn()
     {
         if (endpoint == null || Scope is not { } scope) return false;
-        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token, explicitSignIn: true));
-        form.ShowDialog();
-        return form.Result();
+        using var form = CreateSignInForm(scope, endpoint);
+        return form.RunAsync(modal: true).GetAwaiter().GetResult();
     }
     OpenClawSignInForm? login;
     internal async Task<bool> SignInAsync()
     {
         if (endpoint == null || Scope is not { } scope || login != null) return false;
-        using var form = new OpenClawSignInForm(endpoint, access, this, token => ConnectAsync(scope, token, explicitSignIn: true));
+        using var form = CreateSignInForm(scope, endpoint);
         login = form;
         try { return await form.RunAsync(); }
         finally { login = null; }
     }
+    OpenClawSignInForm CreateSignInForm(ProviderScope scope, Uri target) => new(target, access.RequiresSignIn(target), this,
+        (credential, token) => ConnectAsync(scope, token, explicitSignIn: true, supplied: credential));
     public void HideSignIn() => login?.Close();
     void CloseSocket()
     {

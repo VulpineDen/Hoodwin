@@ -10,6 +10,7 @@ internal static class RuntimeAssets
             ("ChatAdapter.js", BrowserScripts.Chat),
             ("InspectPage.js", BrowserScripts.InspectPage),
             ("SetupAdapter.js", BrowserScripts.Setup),
+            ("SignOut.js", BrowserScripts.SignOut),
             ("ServiceAdapter.js", BrowserScripts.Service)
         ];
         var projectDirectory = Path.Combine(sourceRoot, "src", "GameFox");

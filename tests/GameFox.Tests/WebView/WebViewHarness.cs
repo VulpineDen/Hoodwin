@@ -103,15 +103,27 @@ internal sealed class WebViewHarness : Form
         var profile = new BrowserProfile(Path.Combine(folder, "profile"));
         SetupBrowser? visibleHost = null;
         var signedIn = false;
+        const string loginUrl = "https://chatgpt.com/auth/login";
+        const string guestPage = """
+            <button data-testid="login-button" onclick="window.loginClicks++">Log in</button>
+            <div role="dialog" id="cookie-consent"><form><button type="button">Cookie preferences</button></form></div>
+            <script>window.loginClicks=0;</script>
+            """;
+        const string loginPage = """
+            <form id="login"><input type="email">
+              <button type="button" onclick="window.selectedMethod='external'">External provider</button>
+              <button type="button" onclick="window.selectedMethod='email'">Continue with email</button>
+            </form><script>window.selectedMethod=null;</script>
+            """;
         void MapLoginPages(CoreWebView2 core)
         {
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, args) =>
             {
                 var address = new Uri(args.Request.Uri);
-                var html = address.Host == "auth.openai.com" ? "<div role='alert'>This fixture sign-in expired.</div>" : signedIn ?
-                    "<button data-testid='accounts-profile-button'>Account</button><form><div id='prompt-textarea' contenteditable='true'></div></form>" :
-                    "<button data-testid='login-button'>Sign in</button>";
+                var html = address.Host == "auth.openai.com" ? "<div role='alert'>This fixture sign-in expired.</div>" :
+                    address.AbsoluteUri == loginUrl ? loginPage : signedIn ?
+                    "<button data-testid='accounts-profile-button'>Account</button><form><div id='prompt-textarea' contenteditable='true'></div></form>" : guestPage;
                 args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(html)),
                     200, "OK", "Content-Type: text/html; charset=utf-8");
             };
@@ -121,20 +133,96 @@ internal sealed class WebViewHarness : Form
             manageLifecycle: true, picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await controller.StartAsync(browseOnly: true);
+        var pickerControl = visibleHost!.BrowserControl;
+        var core = pickerControl.CoreWebView2;
+        async Task WaitForLoginFormAsync()
+        {
+            var currentCore = visibleHost!.BrowserControl.CoreWebView2;
+            while (currentCore.Source != loginUrl || await currentCore.ExecuteScriptAsync("!!document.querySelector('form#login')") != "true")
+                await Task.Delay(20, timeout.Token);
+        }
+        await core.ExecuteScriptAsync("document.body.insertAdjacentHTML('beforeend', '<form id=started><input type=email></form>')");
+        await visibleHost.ShowSignInFormAsync();
+        results.Check("an in-progress form on the home URL is preserved",
+            await core.ExecuteScriptAsync("!!document.querySelector('#started') && window.loginClicks === 0") == "true");
+        visibleHost.HideSignIn();
+        await core.ExecuteScriptAsync("document.querySelector('#started').remove()");
+        await core.ExecuteScriptAsync("document.body.insertAdjacentHTML('afterbegin', '<div id=challenge-running>Verify</div>')");
+        await visibleHost.ShowSignInFormAsync();
+        results.Check("opening a verification page preserves it and leaves the login action alone",
+            await core.ExecuteScriptAsync("!!document.querySelector('#challenge-running') && window.loginClicks === 0") == "true");
+        await core.ExecuteScriptAsync("document.querySelector('#challenge-running').remove()");
+        await visibleHost.ReadMetadataAsync(timeout.Token);
+        await WaitForLoginFormAsync();
+        results.Check("completed verification opens the official login URL without another sign-in gesture", core.Source == loginUrl);
+        visibleHost.HideSignIn();
+        await visibleHost.NavigateAsync("https://chatgpt.com/", timeout.Token);
         await controller.SignInToPickerAsync();
-        results.Check("launcher login opens its actual isolated WebView", controller.SigningIn && visibleHost!.Visible);
-        await visibleHost!.NavigateAsync("https://auth.openai.com/auth/error", timeout.Token);
+        await WaitForLoginFormAsync();
+        results.Check("one launcher action opens the exact login URL from the guest page with a cookie dialog",
+            controller.SigningIn && visibleHost.Visible && pickerControl == visibleHost.BrowserControl &&
+            await core.ExecuteScriptAsync("document.querySelectorAll('#login button').length === 2 && window.selectedMethod === null") == "true");
+        await core.ExecuteScriptAsync("window.fixtureFormInProgress = true");
+        var headerHost = visibleHost.Controls.OfType<System.Windows.Forms.Integration.ElementHost>().Single();
+        var header = (GameFox.Desktop.ProviderSignInHeader)headerHost.Child;
+        results.Check("the GameFox header identifies the current site above the usable browser",
+            headerHost.Visible && header.Site.Text == "chatgpt.com" && headerHost.Bottom <= pickerControl.Top &&
+            pickerControl.Bottom == visibleHost.ClientSize.Height && pickerControl.Height > headerHost.Height);
+        await RecordWebAuthnCapabilitiesAsync(pickerControl.CoreWebView2, timeout.Token);
+        header.CloseButton.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        await controller.MonitorAsync();
+        results.Check("closing from the header dismisses sign-in and permits retry",
+            !visibleHost.Visible && !controller.SigningIn && controller.PickerSignInCancelled);
+        results.Check("dismissing the header restores the hidden browser viewport",
+            pickerControl.Bounds == visibleHost.ClientRectangle);
+        await controller.SignInToPickerAsync();
+        results.Check("reopening an in-progress login keeps the existing form and leaves its methods untouched",
+            await core.ExecuteScriptAsync("window.fixtureFormInProgress === true && window.selectedMethod === null") == "true");
+        await visibleHost.NavigateAsync("https://auth.openai.com/auth/error?fixture=private", timeout.Token);
+        results.Check("the shell displays the new site without its path or query", header.Site.Text == "auth.openai.com");
         await controller.MonitorAsync();
         results.Check("a provider-reported error closes the authentication window and retains the reason",
             !visibleHost.Visible && controller.PickerFailed && controller.PickerMessage == "This fixture sign-in expired.");
         await controller.OpenChatPickerAsync();
         await controller.SignInToPickerAsync();
+        await WaitForLoginFormAsync();
         signedIn = true;
         await visibleHost.NavigateAsync("https://chatgpt.com/", timeout.Token);
         await controller.MonitorAsync();
         results.Check("login retry closes the authenticated WebView and enables an empty conversation list",
             !visibleHost.Visible && controller.PickerReady && !controller.SigningIn && controller.PickerChats.Count == 0);
         await controller.PrepareExitAsync();
+    }
+
+    async Task RecordWebAuthnCapabilitiesAsync(CoreWebView2 core, CancellationToken token)
+    {
+        // A locally served HTTPS fixture can check advertised support without requesting any credentials.
+        var received = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            if (args.Source == core.Source) received.TrySetResult(JsonSerializer.Deserialize<JsonElement>(args.WebMessageAsJson));
+        }
+        core.WebMessageReceived += OnMessage;
+        try
+        {
+            await core.ExecuteScriptAsync("""
+                void (async () => {
+                    const key = window.PublicKeyCredential;
+                    const available = async method => {
+                        try { return await key?.[method]?.() ?? null; } catch { return null; }
+                    };
+                    chrome.webview.postMessage({
+                        webAuthn: typeof key === 'function' && typeof navigator.credentials?.get === 'function',
+                        platformAuthenticator: await available('isUserVerifyingPlatformAuthenticatorAvailable'),
+                        conditionalMediation: await available('isConditionalMediationAvailable')
+                    });
+                })()
+                """);
+            var capabilities = await received.Task.WaitAsync(token);
+            results.Add(new { name = "Capabilities reported by the isolated sign-in WebView on this machine",
+                pass = true, runtime = core.Environment.BrowserVersionString, capabilities });
+        }
+        finally { core.WebMessageReceived -= OnMessage; }
     }
     async Task HiddenBrowserCheck() {
         var fixture = Path.Combine(root, "hidden-fixture");
@@ -518,6 +606,7 @@ internal sealed class WebViewHarness : Form
                 return;
             case "webview-idle":
                 await IdleLifecycleCheck();
+                await SignOutNavigationChecks.RunAsync(root, results.Check);
                 return;
         }
         var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(root,"selftest-profile"));
@@ -585,21 +674,64 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
     async Task IdleLifecycleCheck()
     {
         void Check(string name, bool pass) { results.Add(new { name = "idle browser: " + name, pass }); if (!pass) throw new Exception(name); }
-        var fixture = Path.Combine(root, "idle-fixture"); Directory.CreateDirectory(fixture);
-        File.WriteAllText(Path.Combine(fixture, "index.html"), "<!doctype html><html><body><button data-testid='accounts-profile-button'>Account</button><div id='prompt-textarea' contenteditable='true'></div></body></html>");
+        const string signedInPage = """
+            <button data-testid="accounts-profile-button" aria-controls="profile-menu" onpointerdown="document.getElementById('profile-menu').hidden=false">Account</button>
+            <main><div id="profile-menu" hidden><button onclick="location.assign('/confirm')">Log out</button></div></main>
+            <div id="prompt-textarea" contenteditable="true"></div>
+            """;
+        const string confirmation = """
+            <div role="dialog"><h2>Log out of ChatGPT?</h2><button onclick="history.back()">Cancel</button>
+            <button onclick="location.assign('/end-current')">Log out</button></div>
+            """;
+        const string guestPage = "<button data-testid='login-button'>Log in</button>";
+        bool serverSignedIn = true, rejectLogout = true, confirmLogout = true;
+        bool multipleAccounts = true, missingMenu = false, verification = false, showedLogoutWindow = false;
+        int currentLogouts = 0, globalLogouts = 0, homeRequests = 0, directRequests = 0;
         using var host = new SetupBrowser(Path.Combine(root, "idle-selftest-profile"), configure: core => {
-            core.SetVirtualHostNameToFolderMapping("chatgpt.com", fixture, CoreWebView2HostResourceAccessKind.DenyCors);
-            // Reject all other requests, including incidental site/background resources.
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
-            core.WebResourceRequested += (_, e) => { if (new Uri(e.Request.Uri).Host != "chatgpt.com") e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Offline only", ""); };
+            core.WebResourceRequested += (_, e) => {
+                var uri = new Uri(e.Request.Uri);
+                var html = "";
+                if (uri.Host == "chatgpt.com")
+                {
+                    switch (uri.AbsolutePath)
+                    {
+                        case "/":
+                            homeRequests++;
+                            html = verification ? "<title>Just a moment</title>" : !serverSignedIn ? guestPage :
+                                missingMenu ? "<button data-testid='profile-button'>Profile</button>" :
+                                confirmLogout ? signedInPage : signedInPage.Replace("/confirm", "/end-current");
+                            break;
+                        case "/auth/logout":
+                            directRequests++;
+                            html = "<main>" + confirmation + "</main>";
+                            break;
+                        case "/confirm":
+                            html = multipleAccounts ? confirmation.Replace("Cancel</button>",
+                                "Cancel</button><button onclick=\"location.assign('/end-all')\">Log out of all accounts</button>") : confirmation;
+                            break;
+                        case "/end-all": globalLogouts++; break;
+                        case "/end-current":
+                            currentLogouts++;
+                            serverSignedIn = rejectLogout;
+                            // Even the rejected attempt renders a guest home until a fresh navigation.
+                            html = guestPage + "<script>history.replaceState(null,'','/')</script>";
+                            break;
+                    }
+                }
+                e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(html)),
+                    html.Length == 0 ? 404 : 200, html.Length == 0 ? "Offline fixture" : "OK",
+                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+            };
         });
         int failures = 0; host.Failed += () => failures++;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         for (int cycle = 0; cycle < 2; cycle++) {
             await host.InitializeAsync(timeout.Token);
-            await host.NavigateAsync("https://chatgpt.com/index.html", timeout.Token);
+            await host.NavigateAsync("https://chatgpt.com/", timeout.Token);
             var page = await host.ReadAsync(timeout.Token);
-            Check("cycle " + cycle + " initializes hidden host and recognizes local composer", !host.Visible && page.State == "signedIn");
+            Check("cycle " + cycle + " initializes hidden host and recognizes site session state",
+                !host.Visible && page.State == (serverSignedIn ? "signedIn" : "signIn"));
             var old = host.BrowserControl;
             if (cycle == 0)
             {
@@ -607,19 +739,19 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                 var cookie = cookies.CreateCookie("fixture", "present", "chatgpt.com", "/");
                 cookie.Expires = DateTime.UtcNow.AddHours(1);
                 cookies.AddOrUpdateCookie(cookie);
-                await old.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('login','present')");
+                await old.CoreWebView2.ExecuteScriptAsync("localStorage.setItem('preference','present')");
                 using var peer = host.CreateSibling();
                 await peer.InitializeAsync(timeout.Token);
-                await peer.NavigateAsync("https://chatgpt.com/index.html", timeout.Token);
+                await peer.NavigateAsync("https://chatgpt.com/", timeout.Token);
                 var peerCore = peer.BrowserControl.CoreWebView2;
                 Check("picker and connection share the synthetic cookie", (await peerCore.CookieManager.GetCookiesAsync("https://chatgpt.com")).Any(c => c.Name == "fixture"));
-                Check("picker and connection share the synthetic local storage", await peerCore.ExecuteScriptAsync("localStorage.getItem('login')==='present'") == "true");
+                Check("picker and connection share the synthetic local storage", await peerCore.ExecuteScriptAsync("localStorage.getItem('preference')==='present'") == "true");
                 await peer.ReleaseAsync(timeout.Token);
             }
             else
             {
-                Check("sign-out clears the synthetic cookie on reopen", !(await old.CoreWebView2.CookieManager.GetCookiesAsync("https://chatgpt.com")).Any(c => c.Name == "fixture"));
-                Check("sign-out clears local storage on reopen", await old.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('login')===null") == "true");
+                Check("site logout preserves the preference cookie on reopen", (await old.CoreWebView2.CookieManager.GetCookiesAsync("https://chatgpt.com")).Any(c => c.Name == "fixture"));
+                Check("site logout preserves local storage on reopen", await old.CoreWebView2.ExecuteScriptAsync("localStorage.getItem('preference')==='present'") == "true");
             }
             var process = System.Diagnostics.Process.GetProcessById((int)old.CoreWebView2.BrowserProcessId);
             _ = process.Handle;
@@ -630,8 +762,80 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
             } finally { process.Dispose(); }
             if (cycle == 0)
             {
-                var provider = new ChatGptProvider(host, host, host.CreateSibling);
-                await provider.ForgetSignInAsync(timeout.Token);
+                SetupBrowser NewLogoutBrowser()
+                {
+                    var logout = host.CreateSibling();
+                    logout.VisibleChanged += (_, _) => showedLogoutWindow |= logout.Visible;
+                    return logout;
+                }
+                var provider = new ChatGptProvider(host, host, NewLogoutBrowser);
+                var elapsed = new Dictionary<string, long>();
+                async Task ColdSignOutAsync(string? sample = null)
+                {
+                    using var channel = provider.OpenPicker();
+                    var total = System.Diagnostics.Stopwatch.StartNew();
+                    try { await channel.SignOutAsync(timeout.Token); }
+                    finally
+                    {
+                        var siteMs = total.ElapsedMilliseconds;
+                        await channel.ReleaseAsync(timeout.Token);
+                        if (sample != null)
+                        {
+                            elapsed[sample + "SiteMs"] = siteMs;
+                            elapsed[sample + "ReleaseMs"] = total.ElapsedMilliseconds - siteMs;
+                            elapsed[sample + "Ms"] = total.ElapsedMilliseconds;
+                        }
+                    }
+                }
+                try { await ColdSignOutAsync(); throw new Exception("Account choice reported success."); }
+                catch (IOException ex) when (ex.Message.Contains("account choice"))
+                { Check("account choice returns to the launcher without showing the site or ending any session",
+                    !showedLogoutWindow && serverSignedIn && currentLogouts == 0 && globalLogouts == 0); }
+
+                multipleAccounts = false;
+                try { await ColdSignOutAsync(); throw new Exception("A transient guest page reported success."); }
+                catch (IOException ex) when (ex.Message.Contains("still shows a signed-in account"))
+                { Check("fresh home detects a rejected logout", serverSignedIn && currentLogouts == 1); }
+
+                rejectLogout = false;
+                var timer = new System.Diagnostics.Stopwatch();
+                using (var warm = NewLogoutBrowser())
+                {
+                    await warm.InitializeAsync(timeout.Token);
+                    await warm.NavigateAsync("https://chatgpt.com/", timeout.Token);
+                    var originalControl = warm.BrowserControl;
+                    var initialHomes = homeRequests;
+                    timer.Restart();
+                    await warm.SignOutAsync(timeout.Token);
+                    elapsed["warmSiteLogoutMs"] = timer.ElapsedMilliseconds;
+                    Check("a warm picker uses the same WebView and only reloads home to verify",
+                        warm.BrowserControl == originalControl && homeRequests == initialHomes + 1);
+                    timer.Restart();
+                    await warm.ReleaseAsync(timeout.Token);
+                    elapsed["warmReleaseMs"] = timer.ElapsedMilliseconds;
+                }
+                await ColdSignOutAsync();
+                Check("retry ends only the current session and repeating an expired logout is harmless",
+                    !serverSignedIn && currentLogouts == 2 && globalLogouts == 0);
+
+                serverSignedIn = true;
+                confirmLogout = false;
+                await ColdSignOutAsync("coldLogout");
+                Check("a site without a confirmation step signs out through its menu in one request",
+                    !serverSignedIn && currentLogouts == 3 && globalLogouts == 0);
+
+                serverSignedIn = true;
+                missingMenu = true;
+                await ColdSignOutAsync("coldMissingMenu");
+                File.WriteAllText(Path.Combine(root, "sign-out-timings.json"),
+                    JsonSerializer.Serialize(elapsed, new JsonSerializerOptions { WriteIndented = true }));
+                Check("a missing menu reaches the logout page once without exposing the signed-in home",
+                    !serverSignedIn && directRequests == 1 && currentLogouts == 4 && !showedLogoutWindow);
+                verification = true;
+                try { await ColdSignOutAsync(); throw new Exception("Verification reported success."); }
+                catch (IOException ex) when (ex.Message.Contains("verification"))
+                { Check("verification gives a specific error and never opens a window", !showedLogoutWindow && globalLogouts == 0); }
+                verification = false;
             }
         }
     }

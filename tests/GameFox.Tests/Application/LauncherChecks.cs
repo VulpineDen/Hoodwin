@@ -333,7 +333,7 @@ internal static partial class LauncherChecks
         png.Save(output);
     }
 
-    sealed class LoginBrowser : ISetupBrowser
+    sealed class LoginBrowser : ISetupBrowser, IIdleBrowser
     {
         public string State = "signIn";
         public string? Error;
@@ -346,7 +346,9 @@ internal static partial class LauncherChecks
         public TaskCompletionSource? Delay;
         public int SignOutCalls;
         public Func<Task>? BeforeSignOut;
-        public async Task ClearSiteDataAsync(CancellationToken token)
+        public TaskCompletionSource? ReleaseGate;
+        public Task ReleaseAsync(CancellationToken token) => ReleaseGate?.Task.WaitAsync(token) ?? Task.CompletedTask;
+        public async Task SignOutAsync(CancellationToken token)
         {
             SignOutCalls++;
             if (BeforeSignOut != null) await BeforeSignOut();

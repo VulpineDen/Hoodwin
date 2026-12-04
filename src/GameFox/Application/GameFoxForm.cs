@@ -8,6 +8,21 @@ internal class GameFoxForm : Form
 
     public GameFoxForm() => Icon = ApplicationIcon;
 
+    protected void PositionOver(Form? owner, Size preferredSizeDip, Size minimumSizeDip)
+    {
+        var work = Screen.FromControl(owner ?? this).WorkingArea;
+        var dpi = owner?.DeviceDpi ?? DeviceDpi;
+        Size Fit(Size dip) => new(Math.Min(work.Width, (int)Math.Round((double)dip.Width * dpi / DesignDpi)),
+            Math.Min(work.Height, (int)Math.Round((double)dip.Height * dpi / DesignDpi)));
+        StartPosition = FormStartPosition.Manual;
+        WindowState = FormWindowState.Normal;
+        MinimumSize = Fit(minimumSizeDip);
+        var size = Fit(preferredSizeDip);
+        var anchor = owner?.Bounds ?? work;
+        Bounds = new Rectangle(Math.Clamp(anchor.Left + (anchor.Width - size.Width) / 2, work.Left, work.Right - size.Width),
+            Math.Clamp(anchor.Top + (anchor.Height - size.Height) / 2, work.Top, work.Bottom - size.Height), size.Width, size.Height);
+    }
+
     protected void UseDarkTitleBar()
     {
         const int ImmersiveDarkMode = 20;

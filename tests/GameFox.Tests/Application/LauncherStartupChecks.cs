@@ -398,21 +398,19 @@ internal static partial class LauncherChecks
             else if (id == HermesProvider.Id)
             {
                 var dialog = Application.OpenForms.Cast<Form>().Single(f => f.Text.StartsWith("Sign in to Hermes"));
-                var fields = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
-                fields.OfType<TextBox>().Single().Text = new Uri(hermes.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri;
-                fields.OfType<Button>().Single(b => b.Text == "Use launch link").PerformClick();
+                HermesSignInDriver.UseLink(dialog, new Uri(hermes.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri);
             }
             else
             {
                 var dialog = Application.OpenForms.OfType<OpenClawSignInForm>().Single();
-                var fields = dialog.Controls.OfType<FlowLayoutPanel>().Single().Controls;
-                var retry = fields.OfType<Button>().Single(b => b.Text == "Retry");
-                retry.PerformClick();
-                await Until(() => retry.Enabled);
+                var fields = (OpenClawSignInView)dialog.Controls.OfType<ElementHost>().Single().Child;
+                var previousChecks = claw.Count("connect");
+                Invoke(fields.Submit);
+                await Until(() => claw.Count("connect") == previousChecks + 1 && fields.Submit.IsEnabled);
                 check("Pending device pairing remains actionable without an error dialog or notification",
                     dialog.Visible && auth.Errors.Count == 0 && auth.Notifications == 0 && Handshakes(id) == before);
                 claw.Mode = "";
-                retry.PerformClick();
+                Invoke(fields.Submit);
             }
             await starting;
             check($"{id} authorization resumes the original startup intent despite a preference change",

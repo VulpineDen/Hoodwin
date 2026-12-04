@@ -1,6 +1,7 @@
 internal sealed partial class SetupController
 {
     internal bool SigningOut { get; private set; }
+    Task _chatGptLogoutRelease = Task.CompletedTask;
 
     internal bool CanSignOut(ITransportProvider? selected, ProviderScope? scope)
     {
@@ -22,13 +23,17 @@ internal sealed partial class SetupController
         try
         {
             Changed?.Invoke();
+            if (selected is ChatGptProvider) Timing.Mark("chatgpt_logout_requested");
             if (disconnect) await DisconnectForSignOutAsync();
-            await CloseChatPickerAsync();
-            switch (selected)
+            if (selected is ChatGptProvider web) await SignOutChatGptAsync(web);
+            else
             {
-                case ChatGptProvider web: await web.ForgetSignInAsync(_lifetime.Token); break;
-                case HermesProvider hermes: await hermes.ForgetSignInAsync(new Uri(scope.AccountOrEndpoint)); break;
-                case OpenClawProvider claw: claw.Channel.Access.ForgetSignIn(new Uri(scope.AccountOrEndpoint)); break;
+                await CloseChatPickerAsync();
+                switch (selected)
+                {
+                    case HermesProvider hermes: await hermes.ForgetSignInAsync(new Uri(scope.AccountOrEndpoint)); break;
+                    case OpenClawProvider claw: claw.Channel.Access.ForgetSignIn(new Uri(scope.AccountOrEndpoint)); break;
+                }
             }
 
             if (_launcherOwnsSelection)
@@ -60,6 +65,48 @@ internal sealed partial class SetupController
             }
         }
         finally { SigningOut = false; Changed?.Invoke(); }
+    }
+
+    async Task SignOutChatGptAsync(ChatGptProvider web)
+    {
+        ChatGptProvider.Channel picker;
+        var load = Task.CompletedTask;
+        if (_pickerProvider == web && _pickerChannel is ChatGptProvider.Channel existing)
+        {
+            PickerOpen = false;
+            _pickerRevision++;
+            load = _pickerLoad;
+            DetachPickerChannel();
+            picker = existing;
+        }
+        else
+        {
+            await CloseChatPickerAsync();
+            await _chatGptLogoutRelease;
+            picker = web.OpenPicker();
+        }
+        try
+        {
+            Changed?.Invoke();
+            await load;
+            await picker.SignOutAsync(_lifetime.Token);
+        }
+        finally
+        {
+            // The profile is still owned until release finishes. Its next use and app exit wait for cleanup.
+            _chatGptLogoutRelease = ReleaseLogoutPickerAsync(picker);
+        }
+    }
+
+    async Task ReleaseLogoutPickerAsync(ChatGptProvider.Channel picker)
+    {
+        await Task.Yield();
+        try
+        {
+            using (picker) await picker.ReleaseAsync(_lifetime.Token);
+            Timing.Mark("chatgpt_logout_cleanup_finished");
+        }
+        catch (Exception) { Timing.Mark("chatgpt_logout_cleanup_failed"); }
     }
 
     async Task DisconnectForSignOutAsync()

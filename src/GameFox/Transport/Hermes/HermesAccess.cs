@@ -195,11 +195,17 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         }
     }
 
-    internal async Task<ClientWebSocket> DialAsync(Uri endpoint, CancellationToken token, bool explicitSignIn = false)
+    internal async Task<string> RequestSocketTicketAsync(Uri endpoint, CancellationToken token)
     {
         var reply = await ReadAsync(endpoint, HttpMethod.Post, "api/webapp/socket-ticket?socket=gateway", token);
         if (reply.Field("ticket") is not { Length: > 0 } ticket || !ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
             throw new IOException("Hermes did not issue a Webapp socket ticket.");
+        return ticket;
+    }
+
+    internal async Task<ClientWebSocket> DialAsync(Uri endpoint, CancellationToken token, bool explicitSignIn = false)
+    {
+        var ticket = await RequestSocketTicketAsync(endpoint, token);
         if (!explicitSignIn && File.Exists(SignedOutPath(endpoint))) throw new HermesSignInRequired();
         var socket = new ClientWebSocket();
         try
@@ -265,104 +271,10 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             }
             catch (HermesSignInRequired) { /* Continue with the Webapp login. */ }
         }
-        using var window = new GameFoxForm { Text = "Sign in to Hermes · " + endpoint.Authority, StartPosition = FormStartPosition.CenterParent };
-        const int SignInWidth = 860, SignInHeight = 620;
-        window.ClientSize = new(SignInWidth, SignInHeight);
-        using var lifetime = new CancellationTokenSource();
-        var instructions = new Label { AutoSize = true, Text = "Paste the one-use link from hermes webapp --no-open for this address." };
-        var link = new TextBox { Dock = DockStyle.Top, UseSystemPasswordChar = true, AccessibleName = "Hermes launch link" };
-        var redeem = new Button { Text = "Use launch link", AutoSize = true };
-        var web = new Button { Text = "Open Webapp sign-in", AutoSize = true };
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown };
-        const int LaunchFieldWidth = 600;
-        link.Width = LaunchFieldWidth;
-        if (endpoint.IsLoopback) panel.Controls.AddRange([instructions, link, redeem]);
-        panel.Controls.Add(new Label { AutoSize = true, Text = "Use Webapp sign-in if this Gateway requires a dashboard login." });
-        panel.Controls.Add(web);
-        window.Controls.Add(panel);
-        WebView2? view = null;
-        string? failure = null;
-        bool finishing = false;
-        var finish = new Uri(endpoint, "gamefox-signin-complete");
-        void CompleteSignIn(string? error = null)
-        {
-            if (lifetime.IsCancellationRequested || finishing) return;
-            finishing = true;
-            failure = error;
-            window.BeginInvoke(() => { if (!window.IsDisposed) window.Close(); });
-        }
-        void Navigating(object? sender, CoreWebView2NavigationStartingEventArgs args)
-        {
-            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri)) return;
-            if (uri.GetLeftPart(UriPartial.Authority) == endpoint.GetLeftPart(UriPartial.Authority) &&
-                System.Web.HttpUtility.ParseQueryString(uri.Query)["error"] is { Length: > 0 })
-            {
-                args.Cancel = true;
-                CompleteSignIn("Hermes Webapp reported a sign-in error. Choose Sign in to try again.");
-                return;
-            }
-            if (uri.GetLeftPart(UriPartial.Path).TrimEnd('/') == finish.AbsoluteUri ||
-                uri.GetLeftPart(UriPartial.Path).TrimEnd('/') == endpoint.AbsoluteUri.TrimEnd('/'))
-            {
-                args.Cancel = true;
-                CompleteSignIn();
-            }
-        }
-        web.Click += async (_, _) =>
-        {
-            web.Enabled = false;
-            try
-            {
-                view = NewBrowser(endpoint);
-                window.Controls.Add(view);
-                view.BringToFront();
-                await view.EnsureCoreWebView2Async();
-                if (lifetime.IsCancellationRequested) return;
-                view.CoreWebView2.NavigationStarting += Navigating;
-                view.CoreWebView2.NavigationCompleted += (_, args) =>
-                {
-                    if (!args.IsSuccess || args.HttpStatusCode >= (int)HttpStatusCode.BadRequest)
-                        CompleteSignIn(args.HttpStatusCode >= (int)HttpStatusCode.BadRequest
-                            ? $"Hermes Webapp sign-in returned HTTP {args.HttpStatusCode}."
-                            : "Could not load the Hermes sign-in page. " + args.WebErrorStatus);
-                };
-                var authApi = new Uri(endpoint, "api/auth/");
-                var authPage = new Uri(endpoint, "auth/");
-                view.CoreWebView2.WebResourceResponseReceived += (_, args) =>
-                {
-                    if (args.Response.StatusCode >= (int)HttpStatusCode.BadRequest && args.Request.Method == "POST" &&
-                        Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) && (authApi.IsBaseOf(uri) || authPage.IsBaseOf(uri)))
-                        CompleteSignIn($"Hermes Webapp sign-in returned HTTP {args.Response.StatusCode}.");
-                };
-                view.CoreWebView2.Navigate(new Uri(endpoint, "login?next=" + Uri.EscapeDataString(finish.AbsolutePath)).AbsoluteUri);
-            }
-            catch (Exception) when (lifetime.IsCancellationRequested) { }
-            catch (Exception) { CompleteSignIn("Could not open the Hermes sign-in window."); }
-        };
-        redeem.Click += async (_, _) =>
-        {
-            redeem.Enabled = false;
-            try { await RedeemAsync(endpoint, link.Text.Trim(), lifetime.Token); CompleteSignIn(); }
-            catch (Exception) when (lifetime.IsCancellationRequested) { }
-            catch (Exception) { CompleteSignIn("Could not redeem the link. Request a fresh one for this Webapp."); }
-        };
-        window.FormClosing += (_, _) =>
-        {
-            lifetime.Cancel();
-            if (view?.CoreWebView2 != null) view.CoreWebView2.NavigationStarting -= Navigating;
-        };
-        if (modal) window.ShowDialog();
-        else
-        {
-            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            window.FormClosed += (_, _) => closed.TrySetResult();
-            window.Show(Form.ActiveForm);
-            using var registration = token.Register(window.Close);
-            await closed.Task;
-        }
-        if (failure != null) throw new IOException(failure);
-        if (finishing && File.Exists(SignedOutPath(endpoint))) File.Delete(SignedOutPath(endpoint));
-        return finishing;
+        using var window = new HermesSignInForm(endpoint, NewBrowser(endpoint), this);
+        bool completed = await window.RunAsync(modal, token);
+        if (completed && File.Exists(SignedOutPath(endpoint))) File.Delete(SignedOutPath(endpoint));
+        return completed;
     }
 
     public void Dispose() => http.Dispose();
