@@ -35,17 +35,17 @@
             <GroupBox Header="Application">
               <StackPanel>
                 <CheckBox x:Name="OverlayEnabled" Content="Enable overlay and hotkeys" AutomationProperties.Name="Enable overlay and hotkeys"/>
-                <TextBlock Text="Enable the in-game overlay and its keyboard shortcuts." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Enable the in-game overlay and its keyboard shortcuts." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="Experimental" Content="Coloured emoji" AutomationProperties.Name="Coloured emoji"/>
-                <TextBlock Text="Show coloured emoji in drafts, chat history and response popups." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Show coloured emoji in drafts, chat history and response popups." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="MinimizeReady" Content="Automatically minimize to tray" AutomationProperties.Name="Automatically minimize to tray"/>
-                <TextBlock Text="Hide the main window and show a ready notification when the background handshake starts." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Hide the main window and show a ready notification when the background handshake starts." Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="GeneralMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
             <GroupBox Header="Connection">
               <StackPanel>
-                <DockPanel>
+                <DockPanel Margin="0,4">
                   <Grid DockPanel.Dock="Right" Width="96" VerticalAlignment="Center">
                     <TextBox x:Name="TimeoutInput" Padding="9,3,23,3" AutomationProperties.Name="Handshake timeout in seconds"/>
                     <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,1,3,1">
@@ -53,13 +53,12 @@
                       <Button x:Name="DecreaseTimeout" Content="▾" Padding="3,0" MinHeight="0" Height="14" FontSize="10" Focusable="False" AutomationProperties.Name="Decrease timeout"/>
                     </StackPanel>
                   </Grid>
-                  <StackPanel Margin="0,0,12,0">
-                    <Label Content="Handshake timeout" Target="{Binding ElementName=TimeoutInput}" Padding="0" Foreground="{StaticResource Ink}"/>
-                    <TextBlock x:Name="TimeoutHint" Style="{StaticResource Help}"/>
-                  </StackPanel>
+                  <Label Content="Handshake timeout" Target="{Binding ElementName=TimeoutInput}" Padding="0,2,8,2" VerticalAlignment="Center" Foreground="{StaticResource Ink}"/>
                 </DockPanel>
+                <TextBlock x:Name="TimeoutHint" Style="{StaticResource SettingHint}"/>
                 <TextBlock x:Name="TimeoutMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
                 <CheckBox x:Name="CompressImages" Content="Compress images before sending" AutomationProperties.Name="Compress images before sending"/>
+                <TextBlock Text="Reduce the file size of screenshots and pasted images before sending them." Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="CompressionMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
@@ -74,51 +73,60 @@
             <GroupBox Header="Chat and capture">
               <StackPanel>
                 <CheckBox x:Name="AutoScroll" Content="Auto-scroll" AutomationProperties.Name="Auto-scroll"/>
-                <TextBlock Text="Follow new messages and responses in chat." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Follow new messages and responses in chat." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="AnimatePopup" Content="Animate response popup" AutomationProperties.Name="Animate response popup"/>
+                <TextBlock Text="Add gentle motion to the popup as a reply arrives and after it finishes." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="CtrlEnterToSend" Content="Use Ctrl+Enter to send" AutomationProperties.Name="Use Ctrl+Enter to send"/>
-                <TextBlock Text="When enabled, Enter inserts a new line in chat." Margin="27,0,0,5" Style="{StaticResource Help}"/>
-                <CheckBox x:Name="TranslucentMessages" Content="Translucent message backgrounds" AutomationProperties.Name="Translucent message backgrounds"
-                          ToolTip="Match the backgrounds of messages and the input field to the chat window's transparency."/>
+                <TextBlock Text="When enabled, Enter inserts a new line in chat." Style="{StaticResource IndentedSettingHint}"/>
+                <CheckBox x:Name="TranslucentMessages" Content="Translucent message backgrounds" AutomationProperties.Name="Translucent message backgrounds"/>
+                <TextBlock Text="Match the message backgrounds and input field to the chat window's transparency." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="HidePrefix" Content="Hide game prefix in chat" AutomationProperties.Name="Hide game prefix in chat"/>
+                <TextBlock Text="Hide the game prefix in your chat history while still sending it to the assistant." Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="Hdr" Content="HDR correction" AutomationProperties.Name="HDR correction"/>
-                <TextBlock Text="Use the same correction as the capture preview." Margin="27,0,0,5" Style="{StaticResource Help}"/>
-                <DockPanel Margin="27,4,0,6">
+                <TextBlock Text="Apply HDR tone correction to game screenshots and their previews." Style="{StaticResource IndentedSettingHint}"/>
+                <DockPanel Margin="27,4,0,4">
                   <ComboBox x:Name="PopupPosition" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Response popup position"/>
                   <Label Content="Response popup position" Target="{Binding ElementName=PopupPosition}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
+                <TextBlock Text="Choose where the response popup appears along the bottom of the game window." Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="OverlayMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
             <GroupBox Header="Shortcuts and behavior">
               <StackPanel>
-                <DockPanel Margin="0,3">
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="AttachKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Attach to game"/>
                   <Label Content="Attach to game" Target="{Binding ElementName=AttachKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock Text="Attach the overlay to the game in the foreground." Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="ChatKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Toggle chat"/>
                   <Label Content="Toggle chat" Target="{Binding ElementName=ChatKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock Text="Open or close chat over the attached game." Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="CaptureKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Screenshot preview"/>
                   <Label Content="Screenshot preview" Target="{Binding ElementName=CaptureKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock Text="Capture the game window and preview the screenshot." Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="RegionKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Region selection"/>
                   <Label Content="Region selection" Target="{Binding ElementName=RegionKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
+                <TextBlock Text="Select part of the game window to capture and preview." Style="{StaticResource SettingHint}"/>
                 <TextBlock Text="Use four different combinations, such as Ctrl+Alt+F8 or Ctrl+Shift+G." Style="{StaticResource Help}" Margin="0,3"/>
                 <CheckBox x:Name="EscapeGame" Content="Send Escape to the game when opening chat" AutomationProperties.Name="Send Escape to the game when opening chat"/>
-                <DockPanel Margin="0,3">
+                <TextBlock Text="GameFox sends Escape to the attached game before chat takes keyboard focus." Style="{StaticResource IndentedSettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="Dim" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="Region dimming (%)"/>
                   <Label Content="Region dimming (%)" Target="{Binding ElementName=Dim}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock x:Name="DimmingHint" Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="Duration" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="Response notification (seconds)"/>
                   <Label Content="Response notification (seconds)" Target="{Binding ElementName=Duration}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <TextBlock x:Name="OverlayLimits" Style="{StaticResource Help}"/>
+                <TextBlock x:Name="DurationHint" Style="{StaticResource SettingHint}"/>
                 <TextBlock x:Name="OverlayResult" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock x:Name="GameStatus" Style="{StaticResource Help}" Margin="0,7,0,0"/>
               </StackPanel>
@@ -133,31 +141,33 @@
             <TextBlock Text="Manage the local chat feed and its memory limits." Style="{StaticResource Help}"/>
             <GroupBox Header="Memory and history limits">
               <StackPanel>
-                <DockPanel Margin="0,3">
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="TextBudget" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="Text history (MiB)"/>
                   <Label Content="Text history (MiB)" Target="{Binding ElementName=TextBudget}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock x:Name="TextBudgetHint" Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="ImageBudget" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="Image cache (MiB)"/>
                   <Label Content="Image cache (MiB)" Target="{Binding ElementName=ImageBudget}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock x:Name="ImageBudgetHint" Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="Depth" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="History depth (turns)"/>
                   <Label Content="History depth (turns)" Target="{Binding ElementName=Depth}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <DockPanel Margin="0,3">
+                <TextBlock x:Name="DepthHint" Style="{StaticResource SettingHint}"/>
+                <DockPanel Margin="0,4">
                   <TextBox x:Name="Preload" Width="96" DockPanel.Dock="Right" AutomationProperties.Name="Initial chat load (turns)"/>
                   <Label Content="Initial chat load (turns)" Target="{Binding ElementName=Preload}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
-                <TextBlock x:Name="MemoryLimits" Style="{StaticResource Help}" Margin="0,4"/>
-                <TextBlock Text="Reducing history depth permanently removes older turns and their images. Initial load controls how many turns appear when chat opens." Style="{StaticResource Help}" Margin="0,3"/>
+                <TextBlock x:Name="PreloadHint" Style="{StaticResource SettingHint}"/>
                 <TextBlock x:Name="MemoryResult" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
             <GroupBox Header="Saved history">
               <StackPanel>
                 <CheckBox x:Name="SaveHistory" Content="Save and restore chat history on this computer" AutomationProperties.Name="Save and restore chat history on this computer"/>
-                <TextBlock Text="Keep new exchanges from all games and conversations across restarts. Turning this off keeps previously saved turns." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Keep new exchanges from all games and conversations across restarts. Turning this off keeps previously saved turns." Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="ArchiveSize" Style="{StaticResource Help}" Margin="0,5"/>
                 <WrapPanel>
                   <Button x:Name="RefreshSize" Content="Refresh size" Margin="0,3,7,3"/>
@@ -187,7 +197,7 @@
             <GroupBox Header="Diagnostics">
               <StackPanel>
                 <CheckBox x:Name="Timing" Content="Enable connection timing diagnostics" AutomationProperties.Name="Enable connection timing diagnostics"/>
-                <TextBlock Text="Record connection phases and timings in a bounded local log. Message text, chat identifiers, images and credentials are excluded." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <TextBlock Text="Record connection phases and timings in a bounded local log. Message text, chat identifiers, images and credentials are excluded." Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="TimingStatus" Style="{StaticResource Help}" Margin="0,6,0,0"/>
                 <TextBlock x:Name="DebugMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>

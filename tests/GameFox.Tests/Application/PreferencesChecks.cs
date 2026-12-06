@@ -59,6 +59,7 @@ internal static partial class LauncherChecks
             Toggle(run.View.NewChat);
             check("Returning from new-chat staging restores the previous prepared conversation", Equals(run.View.Conversation.SelectedItem, prepared));
             await CheckPreferenceTabsAsync(run, form, view, store, directory, check);
+            CheckSettingHints(form, view, directory, check);
             view.MemoryTab.IsSelected = true;
             view.UpdateLayout();
             view.Preload.Focus();
@@ -132,6 +133,55 @@ internal static partial class LauncherChecks
         check("Restart restores the disabled image compression preference", restored.CompressImages.IsChecked == false);
         check("Restart restores opaque chat message backgrounds", restored.TranslucentMessages.IsChecked == false);
         await restarted.Controller.PrepareExitAsync();
+    }
+
+    static void CheckSettingHints(PreferencesForm form, PreferencesView view, string directory, Action<string, bool> check)
+    {
+        var originalSize = form.Size;
+        form.Width = form.MinimumSize.Width;
+        (C.TabItem Tab, C.ScrollViewer Scroll, int Count)[] pages = [
+            (view.GeneralTab, view.GeneralScroll, 5), (view.OverlayTab, view.OverlayScroll, 14),
+            (view.MemoryTab, view.MemoryScroll, 5), (view.DebugTab, view.DebugScroll, 1)];
+        foreach (var (tab, scroll, count) in pages)
+        {
+            tab.IsSelected = true;
+            scroll.ScrollToTop();
+            view.UpdateLayout();
+            var options = Visuals<FrameworkElement>(scroll).Where(element =>
+                element is C.CheckBox || element is C.Label { Target: not null }).ToList();
+            check($"{tab.Header} exposes all {count} settings", options.Count == count);
+            foreach (var option in options)
+            {
+                var row = option is C.CheckBox ? option : (FrameworkElement)option.Parent;
+                var rows = (C.Panel)row.Parent;
+                var hint = rows.Children.Cast<UIElement>().Skip(rows.Children.IndexOf(row) + 1).FirstOrDefault() as C.TextBlock;
+                hint?.BringIntoView();
+                view.UpdateLayout();
+                var label = option is C.CheckBox box ? box.Template.FindName("Caption", box) as FrameworkElement : option;
+                if (option == view.SaveHistory)
+                    check("The complete saved-history label wraps at the minimum Preferences width",
+                        label is C.TextBlock caption && caption.Text == (string)view.SaveHistory.Content &&
+                        caption.ActualHeight > caption.FontSize * 2);
+                var viewport = Visuals<C.ScrollContentPresenter>(scroll).First();
+                bool fits = false;
+                if (hint != null && label != null)
+                {
+                    var bounds = hint.TransformToAncestor(viewport).TransformBounds(new Rect(hint.RenderSize));
+                    var visible = new Rect(viewport.RenderSize);
+                    visible.Inflate(1, 1);
+                    fits = visible.Contains(bounds) && Math.Abs(label.TranslatePoint(new(), viewport).X - bounds.Left) <= 1;
+                }
+                check($"{tab.Header} / {((C.ContentControl)option).Content} has visible, aligned, wrapping help outside keyboard traversal",
+                    fits && hint is { IsVisible: true, Focusable: false, TextWrapping: TextWrapping.Wrap, Text.Length: > 0 });
+            }
+            scroll.ScrollToBottom();
+            view.UpdateLayout();
+            Capture(view, directory, $"preferences-{tab.Header}-narrow-bottom");
+            scroll.ScrollToTop();
+            view.UpdateLayout();
+            Capture(view, directory, $"preferences-{tab.Header}-narrow");
+        }
+        form.Size = originalSize;
     }
 
     static async Task CheckTimeoutInputAsync(StartupRun run, SettingsStore store, Action<string, bool> check)
@@ -397,7 +447,7 @@ internal static partial class LauncherChecks
         check("Exchanging two hotkeys saves both when the second edit makes them distinct", store.Load().AttachHotkey.ToString() == "Ctrl+Alt+F9" &&
             store.Load().ChatHotkey.ToString() == "Ctrl+Alt+F8" && view.OverlayResult.Text == "");
         Edit(view.Duration, "200");
-        await ClickPreferenceAsync(form, view.OverlayLimits);
+        await ClickPreferenceAsync(form, view.DurationHint);
         check("Clicking help text commits a shortcut and the bounded notification duration", store.Load().ChatHotkey.ToString() == "Ctrl+Shift+G" &&
             store.Load().ResponseNotificationSeconds == 120 && view.Duration.Text == "120" && !view.Duration.IsKeyboardFocused);
         Toggle(view.EscapeGame);
@@ -450,7 +500,7 @@ internal static partial class LauncherChecks
             check($"Numeric paste accepts only ASCII digits ({pasted})", args.CommandCancelled == (pasted != "77"));
         }
         Edit(view.Depth, "1");
-        var help = view.MemoryLimits.PointToScreen(new System.Windows.Point(2, 2));
+        var help = view.DepthHint.PointToScreen(new System.Windows.Point(2, 2));
         await ClickPreferencePointAsync(form, new((int)help.X, (int)help.Y), wheel: true);
         await Until(() => !user.HistoryBusy && user.History.Count == 1);
         check("Scrolling the page commits the finished edit and trims only the synthetic feed",

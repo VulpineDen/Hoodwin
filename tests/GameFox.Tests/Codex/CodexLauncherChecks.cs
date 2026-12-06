@@ -46,6 +46,7 @@ internal static partial class LauncherChecks
             await controller.StartAsync(browseOnly: true);
             view.Provider.SelectedIndex = 1;
             await Until(() => controller.PickerFailed && view.BrowseCli.IsVisible && view.BrowseCli.IsEnabled);
+            check("Codex card reports the failed access check", view.CardState.Text == "Access check failed");
             check("Codex launcher offers executable selection before authorization", !view.Conversation.IsEnabled &&
                 !view.CodexModels.IsEnabled && !view.NewChat.IsEnabled && LauncherFits(view, view));
             await controller.SelectExecutableAsync(executable + ".missing", true);
@@ -59,6 +60,7 @@ internal static partial class LauncherChecks
             Hold("account");
             var oldCheck = controller.SelectExecutableAsync(executable, true);
             await Entered("account");
+            check("Codex card shows the pending access check", view.CardState.Text == "Checking access…");
             view.Provider.SelectedIndex = 0;
             Release("account");
             await oldCheck;
@@ -68,6 +70,7 @@ internal static partial class LauncherChecks
             Mode("signed-out");
             view.Provider.SelectedIndex = 1;
             await Until(() => controller.PickerUsesCodex && controller.PickerSignInRequired);
+            check("Codex card requests authentication for a signed-out CLI", view.CardState.Text == "Authentication required");
             check("Codex launcher distinguishes signed-out CLI from a missing executable", view.CodexVersion.Text == "Codex CLI 0.171.0-fixture" &&
                 view.Primary.Content.Equals("Sign in") && view.Status.Text.Contains("local Codex") &&
                 !view.CodexAgent.IsEnabled && !view.AnotherFolder.IsEnabled);
@@ -77,6 +80,7 @@ internal static partial class LauncherChecks
             Invoke(view.Primary);
             await Entered("login");
             await controller.SignInToPickerAsync();
+            check("Codex card follows external sign-in progress", view.CardState.Text == "Signing in…");
             check("One external login locks the launcher and has one GameFox progress window", Locked() &&
                 !view.Primary.IsEnabled && view.Primary.Content.Equals("Sign in") && window.OwnedForms.Length == 1 && Count("login") == 1);
             window.OwnedForms.Single().Close();
@@ -120,6 +124,8 @@ internal static partial class LauncherChecks
                 store.Load().ConversationId == null && Count("turn/start") == 0);
             Capture(view, root, "ready");
             window.Size = window.MinimumSize;
+            check("Codex card shows Signed in alongside the CLI version and workspace",
+                view.CardState.Text == "Signed in" && view.CodexVersion.IsVisible && view.CodexWorkspace.IsVisible);
             check("Codex ready page fits at the native minimum size without a window scrollbar", LauncherFits(view, view));
             var agentPresenter = (System.Windows.Controls.ContentPresenter)view.CodexAgent.Template.FindName("Selected", view.CodexAgent);
             check("Collapsed agent field renders the publisher's local agent name",
@@ -131,11 +137,13 @@ internal static partial class LauncherChecks
             Hold("handshake");
             Invoke(view.Primary);
             await Entered("handshake");
+            check("Codex card waits for the handshake identity", view.CardState.Text == "Connecting");
             check("Handshake locks all Codex settings and shows Cancel after access verification",
                 Locked() && view.Primary.Content.Equals("Cancel") && controller.CanAttach && view.CodexModels.SelectedItem is CodexModel { Name: "fixture-vision" });
             Release("handshake");
             await Until(() => view.Primary.Content.Equals("Disconnect"));
             Capture(view, root, "connected");
+            check("Codex card shows the handshake name", view.CardState.Text == "Assistant · Fixture Codex");
             check("Connected Codex and its startup preference fit together", LauncherFits(view, view));
             check("Sign Out is disabled while Codex is connected", !view.SignOutItem.IsEnabled);
             await controller.SetChatModelAsync(new("text-model", "low"));
@@ -149,6 +157,7 @@ internal static partial class LauncherChecks
                 view.Primary.IsEnabled && view.Status.Text == "Ready to connect" && view.Signal.Fill == System.Windows.Media.Brushes.LightGreen &&
                 view.Conversation.SelectedItem is ChatChoice { Id: existing } && !controller.CanAttach);
             check("Sign Out stays disabled after Codex Disconnect", !view.SignOutItem.IsEnabled);
+            check("Codex Disconnect clears the assistant name", view.CardState.Text == "Signed in");
 
             var starts = Count("thread/start");
             var turns = Count("turn/start");
@@ -237,6 +246,7 @@ internal static partial class LauncherChecks
             Invoke(view.Primary);
             await Until(() => view.Primary.Content.Equals("Disconnect"));
             check("Confirmed custom creation connects one named thread with one introduction and one handshake",
+                view.CardState.Text == "Assistant · Fixture Text" &&
                 store.Load().ConversationId is { } created && created != existing && store.Load().WorkingDirectory == custom &&
                 view.Conversation.SelectedItem is ChatChoice active && active.Id == created && active.Title == ServiceCoordinator.SuggestedTitle &&
                 controller.ChatModelChoice == new CodexModelChoice("text-model", "low") &&

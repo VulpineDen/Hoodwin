@@ -324,7 +324,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             CardTitle.Text = signedIn ? name + " account" : "Connect your " + name + " account";
             CardBody.Text = signedIn ? (connected ? "This account is connected to the selected conversation." : "Choose an existing conversation or prepare a new chat for GameFox.") :
                 "Sign in to access your existing conversations and create a new chat for GameFox.";
-            CardState.Text = connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
+            CardState.Text = IsGateway && gatewayScope == null ? "Access not checked" :
+                connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
                 controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
                 controller.PickerFailed ? "Access check failed" : "Checking access…";
             RenderCodexCard(ready, signedIn, edit, draft);

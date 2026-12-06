@@ -37,6 +37,7 @@ internal static partial class LauncherChecks
         await Until(() => window.MinimumSize.Width > 0);
         window.Size = new System.Drawing.Size(390, 400);
         Capture(view, root, "signed-out");
+        check("ChatGPT card requests authentication", view.CardState.Text == "Authentication required");
         check("launcher: the native minimum keeps the entire signed-out page visible", window.Size == window.MinimumSize &&
             LauncherFits(view, view) && (window.Height == Screen.FromControl(window).WorkingArea.Height ||
             view.Page.ActualHeight <= view.ActualHeight + 1));
@@ -68,6 +69,7 @@ internal static partial class LauncherChecks
         }
         Invoke(view.Primary);
         await Until(() => controller.SigningIn);
+        check("ChatGPT card follows sign-in progress", view.CardState.Text == "Signing in…");
         check("launcher: authentication keeps its label, locks provider selection and opens one WebView", !view.Provider.IsEnabled &&
             !view.Primary.IsEnabled && view.Primary.Content.Equals("Sign in") && login.OpenCount == 1 && login.SignInVisible);
         login.Error = string.Join(" ", Enumerable.Repeat("The sign-in page failed to load. Reopen the local sign-in window to try again.", 8));
@@ -87,6 +89,7 @@ internal static partial class LauncherChecks
         check("launcher: successful sign-in with empty sidebar enables remembered chat, URL and new chat", !login.SignInVisible &&
             view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Saved } && view.NewChat.IsEnabled && view.Primary.IsEnabled);
         Capture(view, root, "ready");
+        check("ChatGPT card confirms access before connecting", view.CardState.Text == "Signed in");
         OverlayPaletteChecks.CompareLauncherFill(view.Primary, check);
         var readySignal = view.Signal.Fill;
         var actionFill = view.Primary.Background;
@@ -157,6 +160,7 @@ internal static partial class LauncherChecks
         connection.HandshakeGate = new();
         Invoke(view.Primary);
         await Until(() => services.Pending?.Kind == "connection");
+        check("ChatGPT card waits for the handshake identity", view.CardState.Text == "Connecting");
         check("launcher: confirmed conversation allows Attach with main window open and handshake delayed", window.Visible && controller.CanAttach);
         var attach = controller.AttachAsync(processes.Process);
         await Until(() => controller.CanSend);
@@ -173,6 +177,7 @@ internal static partial class LauncherChecks
         Invoke(view.Primary);
         await Until(() => view.Primary.Content.Equals("Disconnect"));
         Capture(view, root, "connected");
+        check("ChatGPT card shows the verified chat name", view.CardState.Text == "Assistant · Fixture");
         check("launcher: Disconnect uses the FOX IT! orange gradient, border and white text",
             view.Primary.Background == actionFill && view.Primary.BorderBrush == actionBorder &&
             actionFill is LinearGradientBrush gradient && gradient.GradientStops.Select(stop => stop.Color)
@@ -245,6 +250,7 @@ internal static partial class LauncherChecks
         login.Delay.SetResult();
         await slow;
         await Until(() => controller.PickerUsesHermes && controller.PickerReady);
+        check("Switching from ChatGPT to Hermes shows the new provider's access", view.CardState.Text == "Signed in");
         check("launcher: late signed-out response cannot disable authorized Hermes selection", view.NewChat.IsEnabled && !controller.PickerSignInRequired);
         view.Provider.SelectedIndex = 0;
         await Until(() => controller.PickerSignInRequired);
@@ -307,12 +313,17 @@ internal static partial class LauncherChecks
         viewport.UpdateLayout();
         var bounds = new Rect(viewport.RenderSize);
         bounds.Inflate(1, 1); // Allow layout rounding at fractional scale.
-        FrameworkElement[] controls = [view.Page, view.Gear, view.Provider, view.CodexAgent, view.CodexModels, view.CodexEfforts,
+        FrameworkElement[] controls = [view.Page, view.Gear, view.Provider, view.CardState, view.CodexVersion, view.CodexAgent, view.CodexModels, view.CodexEfforts,
             view.CodexWorkspace, view.BrowseCli, view.GatewayUrl, view.TestGateway, view.GatewayAgents, view.GatewayLevels,
             view.Conversation, view.NewChat, view.AnotherFolder, view.Status, view.Recovery, view.Primary, view.Startup];
-        return controls.Where(element => element.IsVisible).All(element => element.ActualWidth > 0 && element.ActualHeight > 0 &&
-            bounds.Contains(element.TransformToAncestor(viewport).TransformBounds(new Rect(element.RenderSize)))) &&
-            !Visuals<System.Windows.Controls.Primitives.ScrollBar>(view).Any(bar => bar.IsVisible);
+        foreach (var element in controls.Where(element => element.IsVisible))
+        {
+            var actual = element.TransformToAncestor(viewport).TransformBounds(new Rect(element.RenderSize));
+            if (actual.Width > 0 && actual.Height > 0 && bounds.Contains(actual)) continue;
+            Console.Error.WriteLine($"{element.Name} at {actual} falls outside launcher bounds {bounds}.");
+            return false;
+        }
+        return view.CardState.IsVisible && !Visuals<System.Windows.Controls.Primitives.ScrollBar>(view).Any(bar => bar.IsVisible);
     }
 
     static IEnumerable<T> Visuals<T>(DependencyObject root) where T : DependencyObject

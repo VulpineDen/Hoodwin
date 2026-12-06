@@ -52,6 +52,7 @@ internal static partial class LauncherChecks
             try
             {
                 check("Hermes sign-in locks the launcher and retains Sign in", Locked() && Equals(view.Primary.Content, "Sign in") && !view.Primary.IsEnabled);
+                check("Hermes card follows dashboard sign-in", view.CardState.Text == "Signing in…");
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                 if (gateway.Mode != "login-error")
                 {
@@ -100,16 +101,19 @@ internal static partial class LauncherChecks
             view.GatewayCard.IsVisible && view.GatewayUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("reachable") &&
             view.TestGateway.IsEnabled && !view.GatewayAgents.IsEnabled && !view.NewChat.IsEnabled && !signOut.IsEnabled);
         view.GatewayUrl.Text = "http://remote.invalid/";
+        check("An edited Hermes address has no access result", view.CardState.Text == "Access not checked");
         Invoke(view.TestGateway);
         await Until(() => view.Status.Text.Contains("require HTTPS"));
         check("An invalid URL has its own recovery with no login or old selection", !view.Primary.IsEnabled && !view.Conversation.IsEnabled);
         SetUrl(new Uri("http://127.0.0.1:1/"));
         await Until(() => controller.PickerFailed && view.Status.Text.Contains("Could not reach"));
+        check("Hermes card reports an unreachable address", view.CardState.Text == "Access check failed");
         check("An unreachable gateway keeps Test and URL editable", view.TestGateway.IsEnabled && view.GatewayUrl.IsEnabled && !view.Primary.IsEnabled);
 
         var old = Hold(other, "profiles.list");
         SetUrl(other.Url);
         await old.entered;
+        check("Hermes Test shows a pending access check", view.CardState.Text == "Checking access…");
         SetUrl(gateway.Url);
         old.release();
         await SignedOut();
@@ -213,6 +217,7 @@ internal static partial class LauncherChecks
         var handshake = Hold(gateway, "prompt.submit");
         Invoke(view.Primary);
         await handshake.entered;
+        check("Hermes card waits for the handshake identity", view.CardState.Text == "Connecting");
         check("Retry handshakes the created chat and permits Attach after verified access", Locked() && controller.CanAttach && gateway.Count("session.create") == 1);
         handshake.release();
         await Connected();
@@ -221,7 +226,9 @@ internal static partial class LauncherChecks
             view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && Equals(view.GatewayLevels.SelectedItem, "low") &&
             view.Conversation.SelectedItem is ChatChoice c && c.Id == created && view.Primary.Background is LinearGradientBrush && LauncherFits(view, view));
         Capture(view, root, "connected");
+        check("Hermes card shows the selected chat's verified name", view.CardState.Text == "Assistant · Fixture Hermes");
         await Disconnect();
+        check("Hermes Disconnect clears the assistant name", view.CardState.Text == "Signed in");
         check("Disconnect retains login, selection and editing with green Ready to connect", view.TestGateway.IsEnabled && view.GatewayAgents.IsEnabled &&
             view.Primary.IsEnabled && signOut.IsEnabled && view.Signal.Fill == Brushes.LightGreen && view.Status.Text == "Ready to connect");
         view.GatewayUrl.Focus();
@@ -231,6 +238,7 @@ internal static partial class LauncherChecks
         Logout();
         await SignedOut();
         check("Sign Out after Disconnect clears the WebView login and retains the destination", store.Load().ConversationId == created && !view.NewChat.IsEnabled);
+        check("Hermes Sign Out returns the card to authentication", view.CardState.Text == "Authentication required");
         await Login();
         await Ready();
         Profile("beta");
@@ -242,8 +250,15 @@ internal static partial class LauncherChecks
         check("Staging a new chat shows its profile default independently of the selected chat", Equals(view.GatewayLevels.SelectedItem, "Profile default (high)"));
         Toggle(view.NewChat);
         check("Leaving new-chat mode restores the existing chat's staged effort", Equals(view.GatewayLevels.SelectedItem, "high") && gateway.Count("config.set") == 0);
+        check("Selecting a different Hermes profile and chat shows only its access state", view.CardState.Text == "Signed in");
+        gateway.AssistantNames[("beta", "gui")] = "Nova";
+        var secondHandshake = Hold(gateway, "prompt.submit");
         Invoke(view.Primary);
+        await secondHandshake.entered;
+        check("The new Hermes chat hides the previous name during its handshake", view.CardState.Text == "Connecting");
+        secondHandshake.release();
         await Connected();
+        check("The new Hermes chat shows its own handshake name", view.CardState.Text == "Assistant · Nova");
         check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
             gateway.Level("beta", "gui") == "high" && store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
         Logout();

@@ -23,6 +23,13 @@
     <Setter Property="Foreground" Value="{StaticResource Muted}"/>
     <Setter Property="FontSize" Value="13"/>
   </Style>
+  <Style x:Key="SettingHint" TargetType="TextBlock" BasedOn="{StaticResource Help}">
+    <Setter Property="Margin" Value="0,0,0,5"/>
+  </Style>
+  <Style x:Key="IndentedSettingHint" TargetType="TextBlock" BasedOn="{StaticResource SettingHint}">
+    <!-- Align with the checkbox caption after its mark and gap. -->
+    <Setter Property="Margin" Value="27,0,0,5"/>
+  </Style>
   <Style x:Key="Feedback" TargetType="TextBlock" BasedOn="{StaticResource Help}">
     <Setter Property="Foreground" Value="#FFD399"/>
     <Setter Property="Margin" Value="0,7,0,0"/>
@@ -77,7 +84,8 @@
             <Path x:Name="Tick" Data="M 0 4 L 4 8 L 11 0" Stroke="White" StrokeThickness="1.8"
                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden"/>
           </Border>
-          <ContentPresenter x:Name="Caption" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <TextBlock x:Name="Caption" Text="{TemplateBinding Content}" TextWrapping="Wrap"
+                     VerticalAlignment="Center" IsHitTestVisible="False"/>
         </DockPanel>
         <ControlTemplate.Triggers>
           <Trigger Property="IsChecked" Value="True">

@@ -19,6 +19,7 @@ internal sealed class HermesFixture : IDisposable
     readonly Dictionary<(string Profile, string Session), string> efforts = [];
     readonly Dictionary<(string Profile, string Session), string> sessions = [];
     public readonly Dictionary<(string Profile, string Session), string> Titles = [];
+    public readonly Dictionary<(string Profile, string Session), string> AssistantNames = [];
     public Func<string, string, object, Task> PublishOnResumedSocket = null!;
     public readonly List<(string Method, JsonElement Args)> Requests = [];
     public readonly List<byte[]> Uploads = [];
@@ -315,7 +316,8 @@ internal sealed class HermesFixture : IDisposable
                     if (!service && Mode == "unsequenced")
                         await Write(new { jsonrpc = "2.0", method = "event", @params = new { type = "message.delta", session_id = sid,
                             admission_id = admission, authority_epoch = 19, execution_generation = 4, payload = new { text = "unsequenced" } } });
-                    var answer = service && Mode != "bad-handshake" ? $"GAMEFOX_OK {submission}\nGAMEFOX_NAME \"Fixture Hermes\"" :
+                    var name = AssistantNames.GetValueOrDefault((profile, sid), "Fixture Hermes");
+                    var answer = service && Mode != "bad-handshake" ? $"GAMEFOX_OK {submission}\nGAMEFOX_NAME {JsonSerializer.Serialize(name)}" :
                         intro ? "OK" : Mode == "stream-only" ? "" : MediaAnswer ?? "Owned answer";
                     await Event("message.complete", new { text = answer, status = "complete", outcome = "completed", admission_id = admission,
                         persisted_turn = new { submission_id = submission } }, sid, admission, 4); break;

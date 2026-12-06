@@ -19,8 +19,12 @@ public partial class PreferencesView : W.UserControl
         InitializeComponent();
         Fox.Source = LauncherView.Artwork("fox-header-preferences");
         TimeoutHint.Text = $"Maximum time to wait for the next handshake ({HandshakeLimits.MinSeconds}–{HandshakeLimits.MaxSeconds} seconds).";
-        OverlayLimits.Text = $"Dimming: {RegionSelection.MinDimmingPercent}–{RegionSelection.MaxDimmingPercent}%. Notification: {ResponseNotification.MinSeconds}–{ResponseNotification.MaxSeconds} seconds after completion.";
-        MemoryLimits.Text = $"Text: {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB. Images: {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB. History depth and initial load: {HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} turns.";
+        DimmingHint.Text = $"Darken the area outside your selection, from {RegionSelection.MinDimmingPercent}% (clear) to {RegionSelection.MaxDimmingPercent}% (black).";
+        DurationHint.Text = $"Keep the response popup visible for {ResponseNotification.MinSeconds}–{ResponseNotification.MaxSeconds} seconds after the reply finishes.";
+        TextBudgetHint.Text = $"Limit the memory used for chat history text to {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB.";
+        ImageBudgetHint.Text = $"Limit the memory used for cached chat images to {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB.";
+        DepthHint.Text = $"Keep {HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} completed turns. Lowering this limit permanently removes turns beyond it and their images.";
+        PreloadHint.Text = $"Choose how many recent turns to load when chat opens ({HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} turns).";
 
         ConnectEditors();
         CloseButton.Click += (_, _) => close();

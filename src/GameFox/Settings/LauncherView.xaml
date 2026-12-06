@@ -14,7 +14,8 @@
     </ResourceDictionary>
   </UserControl.Resources>
   <Viewbox Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Top">
-    <Border x:Name="Page" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
+    <!-- Let the Viewbox scale the page before the header or paired fields collapse. -->
+    <Border x:Name="Page" MinWidth="400" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
     <Grid Margin="22,10,22,18">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -88,12 +89,10 @@
       </StackPanel>
       <Border Grid.Row="2" MinHeight="140" Background="{StaticResource Surface}" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="10" Padding="15,12">
         <Grid>
-        <Grid x:Name="AccountCard"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid x:Name="AccountCard"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
           <TextBlock x:Name="CardTitle" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"/>
-          <TextBlock Grid.Row="1" x:Name="CardBody" Margin="0,10,0,12" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
-          <Border Grid.Row="2" BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
-            <TextBlock x:Name="CardState" Foreground="{StaticResource Orange}" FontSize="13" TextWrapping="Wrap"/>
-          </Border>
+          <TextBlock Grid.Row="1" x:Name="CardBody" Margin="0,10,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
         </Grid>
         <StackPanel x:Name="GatewayCard" Visibility="Collapsed">
           <TextBlock x:Name="GatewayUrlLabel" Text="Server URL" Margin="0,0,0,4"/>
@@ -161,6 +160,9 @@
             </StackPanel>
           </Border>
         </StackPanel>
+        <Border Grid.Row="1" Margin="0,12,0,0" BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,8,0,0">
+          <TextBlock x:Name="CardState" Foreground="{StaticResource Orange}" FontSize="13" TextWrapping="Wrap"/>
+        </Border>
         </Grid>
       </Border>
       <StackPanel Grid.Row="3" Margin="0,12,0,10">

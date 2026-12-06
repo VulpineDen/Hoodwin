@@ -65,21 +65,26 @@ internal static partial class LauncherChecks
         view.Provider.SelectedIndex = 1;
         await SignedOut();
         check("OpenClaw automatically tests its remembered endpoint and displays the official icon and gateway card",
+            view.CardState.Text == "Authentication required" &&
             view.Provider.SelectedItem is ProviderRow { Name: "OpenClaw", Icon.PixelWidth: > 0 } &&
             view.GatewayCard.IsVisible && view.GatewayUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("access denied") &&
             !view.NewChat.IsEnabled && !view.GatewayAgents.IsEnabled && gateway.Count("connect") == 1);
         foreach (var address in new[] { "https://localhost/", "ws://remote.invalid/" })
         {
-            SetUrl(address);
+            view.GatewayUrl.Text = address;
+            check("An edited OpenClaw address has no access result", view.CardState.Text == "Access not checked");
+            Invoke(view.TestGateway);
             await Until(() => view.Status.Text.Contains("require wss"));
             check("Test rejects " + address + " locally", gateway.Count("connect") == 1 && !view.Primary.IsEnabled);
         }
         SetUrl("ws://127.0.0.1:1/");
         await Until(() => controller.PickerFailed && view.Status.Text.Contains("Could not reach"));
+        check("OpenClaw card reports an unreachable address", view.CardState.Text == "Access check failed");
         check("An unreachable Gateway leaves the address and Test available", view.GatewayUrl.IsEnabled && view.TestGateway.IsEnabled);
         var old = Hold(other, "agents.list");
         SetUrl(other.Url.AbsoluteUri);
         await old.Entered;
+        check("OpenClaw Test shows a pending access check", view.CardState.Text == "Checking access…");
         SetUrl(gateway.Url.AbsoluteUri);
         old.Release();
         await SignedOut();
@@ -89,6 +94,7 @@ internal static partial class LauncherChecks
         window.Location = new Point(work.Left + 21, work.Top + 19);
         var login = await Login();
         var fields = Fields(login);
+        check("OpenClaw card follows sign-in progress", view.CardState.Text == "Signing in…");
         check("Sign-in is centered on the off-center launcher and shows the Gateway and mascot",
             login.Owner == window && Math.Abs(login.Left + login.Width / 2 - window.Left - window.Width / 2) <= 1 &&
             Math.Abs(login.Top + login.Height / 2 - window.Top - window.Height / 2) <= 1 &&
@@ -188,7 +194,9 @@ internal static partial class LauncherChecks
             Equals(view.GatewayLevels.SelectedItem, "session-only") && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "beta" } &&
             gateway.Count("sessions.patch") == 1 && gateway.Count("chat.send") == 1 && store.Load().OpenClawSessionId == "physical-b" && LauncherFits(view, view));
         Capture(view, root, "connected");
+        check("OpenClaw card shows the verified session name", view.CardState.Text == "Assistant · Fixture Claw");
         await Disconnect();
+        check("OpenClaw Disconnect clears the assistant name", view.CardState.Text == "Signed in");
         check("Disconnect restores its exact session and green readiness", view.Status.Text == "Ready to connect" &&
             view.Signal.Fill == System.Windows.Media.Brushes.LightGreen && view.Primary.IsEnabled && view.TestGateway.IsEnabled && gateway.ReturningDevices > 0);
         view.GatewayUrl.Focus();
@@ -205,6 +213,7 @@ internal static partial class LauncherChecks
         gateway.Mode = "read-only";
         await Retest();
         check("Read-only access has a distinct permission status and no connect or create action",
+            view.CardState.Text == "Signed in" &&
             view.Status.Text.Contains("read-only") && view.Conversation.IsEnabled && view.NewChat.IsChecked == false && !view.Primary.IsEnabled &&
             !view.NewChat.IsEnabled && !view.GatewayLevels.IsEnabled && view.TestGateway.IsEnabled);
         gateway.Mode = "session-writer";
@@ -257,11 +266,13 @@ internal static partial class LauncherChecks
         var handshake = Hold(gateway, "chat.send");
         Invoke(view.Primary);
         await handshake.Entered;
+        check("OpenClaw card waits for the handshake identity", view.CardState.Text == "Connecting");
         check("The handshake for the confirmed session permits Cancel and Attach", Equals(view.Primary.Content, "Cancel") && controller.CanAttach && Locked());
         Invoke(view.Primary);
         await Ready();
         handshake.Release();
         check("Handshake cancellation returns ready without another session or a connected status", !controller.CanAttach &&
+            view.CardState.Text == "Signed in" &&
             view.Status.Text == "Ready to connect" && view.Primary.IsEnabled && gateway.Count("sessions.create") == 1);
         Invoke(view.Primary);
         await Connected();
@@ -315,6 +326,7 @@ internal static partial class LauncherChecks
         foreach (var factor in new[] { 1.25, 1.5, 2.0 })
         {
             view.LayoutTransform = new ScaleTransform(factor, factor);
+            if (factor == 2.0) Capture(scaled, root, "minimum-error-scaled");
             check($"OpenClaw controls and error remain visible at {factor:P0}", LauncherFits(view, scaled));
         }
         gateway.Mode = "normal";
