@@ -14,6 +14,7 @@ internal sealed class ComposerText : C.RichTextBox
         "Experimental", typeof(bool), typeof(ComposerText), new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
     bool changing, composing;
     readonly Action<string> copy;
+    internal Func<System.Windows.IDataObject, bool>? PasteImage { get; set; }
     public ComposerText(Action<string>? copy = null)
     {
         this.copy = copy ?? System.Windows.Clipboard.SetText;
@@ -96,6 +97,7 @@ internal sealed class ComposerText : C.RichTextBox
     void OnPaste(object sender, DataObjectPastingEventArgs e)
     {
         e.CancelCommand();
+        if (!e.IsDragDrop && PasteImage?.Invoke(e.SourceDataObject) == true) return;
         if (e.DataObject.GetDataPresent(System.Windows.DataFormats.UnicodeText) &&
             e.DataObject.GetData(System.Windows.DataFormats.UnicodeText) is string value) InsertPlainText(value);
     }

@@ -184,24 +184,23 @@ internal sealed class UserConversation : IDisposable
         if (Buffer.Notice is { } storageError) throw new IOException(storageError);
         OrdinaryTurnException? failure = null;
         ResponseContent? latest = null;
+        bool observing = true;
         void Publish(ResponseContent response)
         {
-            if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+            if (!observing || observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+            latest = response;
             var images = response.Images.Select(image => Buffer.Images.Receive(turn,
                 image.PublicSource == null ? image : new ReceivedImage(image.Id, "loading"))).ToArray();
-            if (!turn.ApplyResponse(response, images)) return;
+            if (!turn.ApplyResponse(response, images, observeActivity: session == _sessionRevision)) return;
             Changed?.Invoke();
             _ = Buffer.TrimAsync();
         }
         try {
             await _browser.SendUserAsync(request, update => {
-                if (observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+                if (!observing || observation.IsCancellationRequested || Pending?.Id != request.Id) return;
                 Save(update);
                 if (update.MessageId != null && !turn.Submitted) { turn.Submitted = true; Changed?.Invoke(); }
-            }, response => {
-                latest = response;
-                Publish(response);
-            }, observation.Token, async mediaToken => {
+            }, Publish, observation.Token, async mediaToken => {
                 if (latest == null || Pending?.Id != request.Id) return;
                 // Generation has finished. Each queued image now has its own deadline.
                 observation.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -213,6 +212,7 @@ internal sealed class UserConversation : IDisposable
         {
             failure = new(turn.Submitted ? OrdinaryTurnFailure.ReplyInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed);
         }
+        finally { observing = false; turn.ClearActivity(); }
         token.ThrowIfCancellationRequested();
         if (failure != null) SettleInterruptedImages(turn);
         Save(null); turn.Complete = true;
@@ -252,6 +252,7 @@ internal sealed class UserConversation : IDisposable
         Save(null);
         if (History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
         {
+            turn.ClearActivity();
             if (changingDestination && (request.MayHaveSent || turn.Submitted))
             {
                 SettleInterruptedImages(turn);
@@ -366,7 +367,7 @@ internal sealed class UserConversation : IDisposable
     {
         _sessionRevision++;
         var pending = History.FirstOrDefault(t => t.Id == Pending?.Id);
-        if (pending != null) pending.DiscardOnComplete = true;
+        if (pending != null) { pending.DiscardOnComplete = true; pending.ClearActivity(); }
         return ArchiveOperationAsync(async () => {
             await SaveCompletedAsync();
             await ReleaseSessionAsync(pending);

@@ -23,8 +23,13 @@ internal static class Stage3SelfTest
         Check("explicit attachment verifies game context", controller.GameReady && browser.Services == 2);
         await controller.AttachAsync(source.Process);
         Check("explicit repeat attachment refreshes the game handshake", browser.Services == 3);
-        Check("composer mapping is Enter/Shift+Enter newline and Ctrl+Enter send", !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None) &&
-            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Shift) && ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control));
+        Check("composer sends on Enter by default and on Ctrl+Enter when selected",
+            ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, false) &&
+            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control, false) &&
+            ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control, true) &&
+            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, true) &&
+            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Shift, true) &&
+            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Shift, false));
         Check("default hotkeys distinct and ESC disabled", controller.Settings.AttachHotkey != controller.Settings.ChatHotkey && !controller.Settings.SendEscapeToGame);
         controller.SetHotkeys(HotkeySpec.Parse("Ctrl+Shift+G"), HotkeySpec.Parse("Alt+F9"), false);
         Check("hotkey settings persist", store.Load().AttachHotkey == new HotkeySpec(6, (int)Keys.G));
@@ -142,6 +147,8 @@ internal static class Stage3SelfTest
         public int Discards;
         public TaskCompletionSource<bool> Release = new();
         public TaskCompletionSource<bool>? UploadReady;
+        public TaskCompletionSource<bool>? FirstReplyReady;
+        public Action<ResponseContent>? LastProgress;
         public TaskCompletionSource<bool>? PageReady;
         string path = "/c/" + Chat;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -164,6 +171,12 @@ internal static class Stage3SelfTest
             if (!request.MayHaveSent) Sends++;
             if (Uncertain) { checkpoint(request with { MayHaveSent = true, BaselineIds = [] }); throw new IOException("Simulated uncertain submission"); }
             checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "user" + Sends, BaselineIds = [] });
+            LastProgress = progress;
+            if (FirstReplyReady != null)
+            {
+                progress(new("", []) { Activity = new(AgentActivity.Thinking) });
+                await FirstReplyReady.Task.WaitAsync(token);
+            }
             progress("First increment");
             if (Interrupt) throw new IOException("Simulated interruption");
             if (Pause) await Release.Task.WaitAsync(token);

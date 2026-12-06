@@ -87,6 +87,7 @@ internal static partial class LauncherChecks
         check("launcher: successful sign-in with empty sidebar enables remembered chat, URL and new chat", !login.SignInVisible &&
             view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Saved } && view.NewChat.IsEnabled && view.Primary.IsEnabled);
         Capture(view, root, "ready");
+        OverlayPaletteChecks.CompareLauncherFill(view.Primary, check);
         var readySignal = view.Signal.Fill;
         var actionFill = view.Primary.Background;
         var actionBorder = view.Primary.BorderBrush;

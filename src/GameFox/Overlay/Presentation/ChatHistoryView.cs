@@ -1,13 +1,14 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using ListBox = System.Windows.Controls.ListBox;
 using Control = System.Windows.Controls.Control;
 using Button = System.Windows.Controls.Button;
 using Brushes = System.Windows.Media.Brushes;
-using Color = System.Windows.Media.Color;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
+using Point = System.Windows.Point;
 
 // Pixel virtualization limits content to viewport neighbors; a visible-content anchor stabilizes layout changes.
 internal sealed class ChatHistoryView : ListBox
@@ -86,6 +87,23 @@ internal sealed class ChatHistoryView : ListBox
     internal bool NeedsInitialPresentation => initialTail;
     public event Action<string>? CopyFailed;
     public event Action<ChatTurn, ResponseImage>? ImageOpenRequested;
+    internal event Action? MessageLayoutChanged;
+    void InvalidateMessageBackgrounds() => MessageLayoutChanged?.Invoke();
+
+    internal void DrawMessageBackgrounds(DrawingContext context, FrameworkElement backdrop)
+    {
+        if (!IsVisible || realized.Count == 0) return;
+        var scroll = FindScroll(this);
+        if (scroll?.Template.FindName("PART_ScrollContentPresenter", scroll) is not ScrollContentPresenter viewport) return;
+        var clip = new Rect(viewport.TranslatePoint(new Point(), backdrop), viewport.RenderSize);
+        context.PushClip(new RectangleGeometry(clip));
+        foreach (var row in realized) {
+            if (!row.IsVisible || !row.IsDescendantOf(viewport)) continue;
+            var origin = row.TranslatePoint(new Point(), backdrop);
+            if (clip.IntersectsWith(new Rect(origin, row.RenderSize))) row.DrawMessageBackgrounds(context, origin);
+        }
+        context.Pop();
+    }
     public void SetImageViewing(bool value)
     {
         viewingImage = value;
@@ -96,8 +114,11 @@ internal sealed class ChatHistoryView : ListBox
     {
         const double cachePagesEachSide = 0.5;
         this.controller = controller;
+        Resources.MergedDictionaries.Add(new ResourceDictionary {
+            Source = new Uri("/GameFox;component/Settings/ScrollBarStyles.xaml", UriKind.Relative)
+        });
         Background = Brushes.Transparent; BorderThickness = new(0); Padding = new(0);
-        Foreground = Brushes.White; HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        Foreground = OverlayChrome.Text; HorizontalContentAlignment = HorizontalAlignment.Stretch;
         Focusable = false;
         SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
         SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
@@ -113,12 +134,13 @@ internal sealed class ChatHistoryView : ListBox
         style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
         style.Setters.Add(new Setter(Control.FocusableProperty, false));
-        // Chat rows have no selection chrome; the user's blue remains reserved for his text.
+        // Text controls own selection inside each history row.
         var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
         style.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate(typeof(ListBoxItem)) { VisualTree = presenter }));
         ItemContainerStyle = style;
         AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => {
             if (!ReferenceEquals(e.OriginalSource, FindScroll(this))) return;
+            InvalidateMessageBackgrounds();
             if (!anchoring && !following && !layoutChanged && e.VerticalChange != 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0)
                 captureReadingAnchor = true;
             if (WantsTail && (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)) QueueTail();
@@ -163,6 +185,7 @@ internal sealed class ChatHistoryView : ListBox
         if (element is ListBoxItem container && item is ChatTurn turn) {
             if (!recycling.Remove(turn, out var view)) {
                 view = new TurnView(controller, turn, CanLoadPage, _measurements.GetValue(turn, static _ => new()));
+                view.MessageLayoutChanged += InvalidateMessageBackgrounds;
                 view.HoldTextPresentation = HoldingTextPresentation;
                 view.LayoutChanging += () => layoutChanged = true;
                 view.TextInteractionChanged += () => { if (HasTextInteraction) initialTail = false; else QueueTail(); QueueDeferredPages(); };
@@ -170,12 +193,14 @@ internal sealed class ChatHistoryView : ListBox
                 view.ImageOpenRequested += (selectedTurn, image) => ImageOpenRequested?.Invoke(selectedTurn, image);
             }
             realized.Add(view); container.Content = view;
+            InvalidateMessageBackgrounds();
         }
     }
     protected override void ClearContainerForItemOverride(DependencyObject element, object item)
     {
         if (element is ListBoxItem container && container.Content is TurnView view && item is ChatTurn turn) {
             realized.Remove(view); recycling[turn] = view; container.Content = null;
+            InvalidateMessageBackgrounds();
             // Pixel virtualization may reassign a still-visible item during the same
             // layout pass. Preserve its document through that container handover only.
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {
@@ -393,12 +418,12 @@ internal sealed class ChatHistoryView : ListBox
 internal sealed class TurnView : StackPanel, IDisposable
 {
     internal sealed class Measurement { public double Height { get; set; } }
-    static readonly Thickness QuestionMargin = new(0, 2, 12, 8);
-    static readonly Thickness AnswerHeadingMargin = new(0, 0, 12, 6);
-    static readonly Thickness AnswerMargin = new(0, 0, 12, 14);
-    static readonly Thickness QuestionHeadingMargin = new(0, 14, 0, 0);
-
-    static readonly Color QuestionColor = Color.FromRgb(152, 204, 255);
+    static readonly Thickness MessageHeadingMargin = new(10, 12, 10, 2);
+    static readonly Thickness MessageTextMargin = new(5, 0, 10, 6);
+    static readonly Thickness MessageImagesMargin = new(10, 0, 10, 0);
+    const double MessageGapDip = 5, MessageCornerRadiusDip = 6;
+    double agentMessageTop, messagesBottom;
+    internal event Action? MessageLayoutChanged;
 
     const int MaxImageHeightDip = 300;
 
@@ -427,11 +452,11 @@ internal sealed class TurnView : StackPanel, IDisposable
         MinHeight = 0;
     }
     internal void EndTextPresentation() { HoldTextPresentation = false; if (!IsVisible) Release(); }
-    readonly SelectableHistoryText question = new() { Margin = QuestionMargin, Foreground = new SolidColorBrush(QuestionColor) };
-    readonly TextBlock userLabel = new() { Margin = QuestionHeadingMargin };
+    readonly SelectableHistoryText question = new() { Margin = MessageTextMargin };
+    readonly TextBlock userLabel = new() { Foreground = OverlayChrome.Text, Margin = MessageHeadingMargin };
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold,
-        Foreground = new SolidColorBrush(OverlayChrome.AssistantColor), Margin = AnswerHeadingMargin };
-    readonly RichResponseText answer = new() { Margin = AnswerMargin };
+        Foreground = OverlayChrome.Text, Margin = MessageHeadingMargin };
+    readonly RichResponseText answer = new() { Margin = MessageTextMargin };
     public bool HasTextInteraction => question.Interacting || answer.Interacting;
     public bool HasOpenTextMenu => question.ContextMenu.IsOpen || answer.ContextMenu.IsOpen;
     public bool HasPendingLayout => HasPendingContent || Children.Count == 0;
@@ -441,7 +466,8 @@ internal sealed class TurnView : StackPanel, IDisposable
     public event Action? LayoutChanging;
     public event Action<string>? CopyFailed;
     public event Action<ChatTurn, ResponseImage>? ImageOpenRequested;
-    readonly ResponseImagesView sent = new(MaxImageHeightDip), received = new(MaxImageHeightDip);
+    readonly ResponseImagesView sent = new(MaxImageHeightDip) { Margin = MessageImagesMargin };
+    readonly ResponseImagesView received = new(MaxImageHeightDip) { Margin = MessageImagesMargin };
     public TurnView(SetupController controller, ChatTurn turn, Func<TurnView, bool> canLoad, Measurement measurement)
     {
         this.controller = controller; this.turn = turn; this.canLoad = canLoad; _measurement = measurement;
@@ -465,6 +491,31 @@ internal sealed class TurnView : StackPanel, IDisposable
         Unloaded += (_, _) => ReleaseWhenDetached();
         IsVisibleChanged += (_, _) => { if (IsVisible) Refresh(); else ReleaseWhenDetached(); };
     }
+    protected override System.Windows.Size ArrangeOverride(System.Windows.Size arrangeSize)
+    {
+        var size = base.ArrangeOverride(arrangeSize);
+        // The text and media stay direct children so reading anchors can track them independently.
+        bool hasMessages = Children.Contains(label);
+        double split = hasMessages ? LayoutInformation.GetLayoutSlot(label).Top : 0;
+        double bottom = hasMessages ? LayoutInformation.GetLayoutSlot(received).Bottom : 0;
+        if (split != agentMessageTop || bottom != messagesBottom || size.Width != RenderSize.Width) {
+            agentMessageTop = split;
+            messagesBottom = bottom;
+            MessageLayoutChanged?.Invoke();
+        }
+        return size;
+    }
+    internal void DrawMessageBackgrounds(DrawingContext context, Point origin)
+    {
+        DrawMessage(0, agentMessageTop, OverlayChrome.PlayerMessageBackground);
+        DrawMessage(agentMessageTop, messagesBottom, OverlayChrome.AgentMessageBackground);
+        void DrawMessage(double top, double bottom, System.Windows.Media.Brush background)
+        {
+            double height = bottom - top - MessageGapDip;
+            if (height > 0) context.DrawRoundedRectangle(background, null,
+                new Rect(origin.X, origin.Y + top + MessageGapDip, RenderSize.Width, height), MessageCornerRadiusDip, MessageCornerRadiusDip);
+        }
+    }
     public async void Refresh()
     {
         const int minLoadingRowHeightDip = 48;
@@ -477,7 +528,7 @@ internal sealed class TurnView : StackPanel, IDisposable
         if (!turn.TextResident) {
             restoreBeforePaint = false;
             MinHeight = Math.Max(minLoadingRowHeightDip, _measurement.Height);
-            Children.Clear(); Children.Add(new TextBlock { Text = "Loading local history…", Foreground = Brushes.LightSteelBlue });
+            Children.Clear(); Children.Add(new TextBlock { Text = "Loading local history…", Foreground = OverlayChrome.SecondaryText });
             // WPF may briefly realize the oldest placeholders before initial tail
             // placement. Only the tail's realized neighborhood should trigger IO.
             if (turn.ArchiveSource != null && !canLoad(this)) return;
@@ -500,7 +551,6 @@ internal sealed class TurnView : StackPanel, IDisposable
         // Reuse the visual row during streaming. Rebuilding it would cancel every image request.
         if (Children.Count == 0 || !Children.Contains(question)) {
             Children.Clear();
-            userLabel.Foreground = question.Foreground;
             Children.Add(userLabel);
             Children.Add(question); Children.Add(sent); Children.Add(label); Children.Add(answer); Children.Add(received);
         }
@@ -518,7 +568,9 @@ internal sealed class TurnView : StackPanel, IDisposable
         }
         userLabel.Text = turn.Failure != null ? "YOU · Failed" : "YOU";
         label.Text = turn.Failure != null && turn.Response.Length > 0 ? turn.FailureText :
-            turn.Failure != null ? "GameFox" : turn.AgentName ?? controller.AgentName;
+            turn.Failure != null ? "GameFox" :
+            !turn.GenerationComplete && controller.Busy && conversation.Pending?.Id == turn.Id &&
+                (turn.Response.Length > 0 || turn.ResponseImages.Length > 0) ? controller.WaitingText(turn) : turn.AgentName ?? controller.AgentName;
         answer.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)), turn.ResponseMarkdown && turn.Response.Length > 0);
         // Completed local pages have no streaming debounce to preserve. Establish
         // their rich height in the realization pass, before WPF anchors this row.

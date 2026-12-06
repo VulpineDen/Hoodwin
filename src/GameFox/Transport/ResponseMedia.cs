@@ -14,7 +14,15 @@ internal sealed class ResponseMedia
             ? media.EnumerateArray().Select(ReadImage).ToArray() : [];
         var text = result.TryGetProperty("text", out var content) ? content.GetString() ?? "" : "";
         var markdown = result.TryGetProperty("contentFormat", out var format) && format.GetString() == "markdown";
-        return new(text, current, complete, markdown);
+        // The page samples its current indicator on every poll. Losing that indicator
+        // may clear it, without retiring writing inferred from a new answer fragment.
+        const string indicator = "web-indicator";
+        var activity = result.Field("activity") switch {
+            "thinking" => AgentActivity.Thinking, "analysis" => AgentActivity.Analyzing,
+            "search" => AgentActivity.SearchingWeb, "image" => AgentActivity.GeneratingImage,
+            _ => AgentActivity.Waiting
+        };
+        return new(text, current, complete, markdown) { Activity = new(activity, indicator) };
     }
 
     ReceivedImage ReadImage(JsonElement item)

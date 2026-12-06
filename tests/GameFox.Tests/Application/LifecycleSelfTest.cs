@@ -59,7 +59,7 @@ internal static class LifecycleSelfTest
             await Wait(() => f.Controller.CanSend);
             var scope = f.Controller.InteractionChat!;
             using var pixels = new Bitmap(8, 8); using var bytes = new MemoryStream(); pixels.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
-            var data = new DataObject(); data.SetData("PNG", false, new MemoryStream(bytes.ToArray()));
+            var data = new System.Windows.DataObject(); data.SetData("PNG", new MemoryStream(bytes.ToArray()), false);
             var chatWindow = new ChatOverlay(f.Controller, () => data);
             try {
             const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -491,7 +491,7 @@ internal static class LifecycleSelfTest
             composer.AppendText("Early question");
             check("Attach confirmation permits immediate focused chat input during the handshake",
                 !composer.IsReadOnly && f.Conversation.Draft == "Early question" && f.Conversation.History.Count == 0 &&
-                f.Gameplay.UserCalls == 0 && VisualText(chat).Any(s => s.Contains("Enter inserts a newline")));
+                f.Gameplay.UserCalls == 0 && VisualText(chat).Any(s => s.Contains("Shift+Enter inserts a newline")));
             send.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             composer.AppendText("Independent draft");
             await chat.SendComposerAsync();

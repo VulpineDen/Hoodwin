@@ -10,6 +10,7 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
     readonly TaskCompletionSource<string> finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly List<JsonElement> early = [];
     readonly StringBuilder text = new();
+    string publishedText = "";
     long earlyBytes;
     string? admission, replayEpoch;
     long? authorityEpoch, generation, lastSequence;
@@ -114,6 +115,29 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
                 p.Flag("steering") && (p.Field("admission_id") == admission || owned && p.Number("execution_generation") == generation))) { Ambiguous(); return; }
         if (!owned) return;
         if (type is "session.steer" or "session.redirect" or "message.corrected") { Ambiguous(); return; }
+        if (type is "reasoning.delta" or "tool.start" or "tool.complete")
+        {
+            if (request.Kind != "user" || !started || cancelRequested || update == null ||
+                frame.Number("seq") == null || string.IsNullOrEmpty(frame.Field("replay_epoch")) ||
+                frame.Number("authority_epoch") != authorityEpoch || frame.Number("execution_generation") != generation) return;
+            ActivitySignal? signal = null;
+            if (type == "reasoning.delta" && !string.IsNullOrWhiteSpace(payload.Field("text")))
+                signal = new(AgentActivity.Thinking);
+            else if (payload.Field("tool_id") is { Length: > 0 } id)
+            {
+                var activity = payload.Field("name") switch {
+                    "web_search" => AgentActivity.SearchingWeb,
+                    "image_generate" => AgentActivity.GeneratingImage,
+                    "write_file" or "patch" => AgentActivity.EditingFiles,
+                    "terminal" => AgentActivity.RunningCommand,
+                    _ => AgentActivity.Waiting
+                };
+                if (type == "tool.complete") signal = ActivitySignal.End(id);
+                else if (type == "tool.start") signal = new(activity, activity == AgentActivity.Waiting ? null : id);
+            }
+            if (signal != null) update(new(publishedText, [], Markdown: true) { Activity = signal });
+            return;
+        }
         if (type is not ("message.start" or "message.delta" or "message.complete")) return;
         if (frame.Number("seq") == null || string.IsNullOrEmpty(frame.Field("replay_epoch")) ||
             frame.Number("authority_epoch") != authorityEpoch || frame.Number("execution_generation") is not long current ||
@@ -123,7 +147,12 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
         if (!started) { Ambiguous(); return; }
         if (type == "message.delta")
         {
-            if (payload.Field("text") is { } delta) { text.Append(delta); if (!cancelRequested) update?.Invoke(new(text.ToString(), [], Markdown: true)); }
+            if (payload.Field("text") is { } delta)
+            {
+                text.Append(delta);
+                publishedText = text.ToString();
+                if (!cancelRequested) update?.Invoke(new(publishedText, [], Markdown: true));
+            }
             else if (payload.Member("text").ValueKind == JsonValueKind.Null) text.Clear();
             return;
         }

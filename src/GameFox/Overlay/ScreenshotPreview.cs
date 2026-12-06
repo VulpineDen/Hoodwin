@@ -10,25 +10,25 @@ internal sealed class ScreenshotPreview : W.Window
 {
     static readonly W.Thickness CorrectionOptionMargin = new(0, 0, 18, 0);
     static readonly W.Thickness LoadingTextMargin = new(16);
-    static readonly W.Thickness HeaderMargin = new(0, 0, 0, 12);
     static readonly W.Thickness MetadataMargin = new(0, 12, 0, 14);
     const int MetadataFontSizeDip = 12;
-    const int HeadingFontSizeDip = 23;
 
-    static readonly M.Color BackgroundColor = M.Color.FromArgb(242, 17, 23, 34);
-    static readonly M.Color OutlineColor = M.Color.FromRgb(83, 108, 140);
+    static readonly M.Color ImageMatteColor = M.Color.FromRgb(33, 35, 40);
     static readonly W.Thickness AttachButtonPadding = new W.Thickness(22, 8, 22, 8);
 
-    internal const int PanelWidthDip = 760;
-    internal const int PanelHeightDip = 650;
+    const int InitialWidthDip = 760;
+    const int InitialHeightDip = 650;
+    const double CompactLayoutWidthDip = 360;
+    const double CompactLayoutHeightDip = 260;
     const double BytesPerMiB = 1024d * 1024;
+    static readonly double FrameScale = 1 / Math.Sqrt(2);
 
     readonly C.Image image = new() { Stretch = M.Stretch.Uniform };
-    readonly C.TextBlock status = new() { TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Right, FontSize = MetadataFontSizeDip, VerticalAlignment = W.VerticalAlignment.Center };
+    readonly C.TextBlock status = new() { Foreground = OverlayChrome.SecondaryText, TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Right, FontSize = MetadataFontSizeDip, VerticalAlignment = W.VerticalAlignment.Center };
     readonly C.Button attach = new() { Content = "Attach to chat · Enter", Padding = AttachButtonPadding, HorizontalAlignment = W.HorizontalAlignment.Center };
     readonly C.Button cancel = new() { Content = "Cancel · Esc", Padding = OverlayChrome.CompactButtonPadding };
-    readonly C.CheckBox correction = new() { Content = "HDR correction", Foreground = M.Brushes.White, VerticalAlignment = W.VerticalAlignment.Center, Margin = CorrectionOptionMargin };
-    readonly C.TextBlock heading = new() { Text = "Screenshot preview", FontSize = HeadingFontSizeDip, FontWeight = W.FontWeights.SemiBold };
+    readonly C.CheckBox correction = new() { Content = "HDR correction", VerticalAlignment = W.VerticalAlignment.Center, Margin = CorrectionOptionMargin };
+    readonly C.ContentPresenter heading = new() { Content = "Screenshot preview" };
     readonly C.TextBlock loading = new() { TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Center, Margin = LoadingTextMargin };
     readonly C.Button retry = new() { Content = "Retry image", HorizontalAlignment = W.HorizontalAlignment.Center };
     readonly C.StackPanel pending = new() { VerticalAlignment = W.VerticalAlignment.Center, Visibility = W.Visibility.Collapsed };
@@ -41,30 +41,35 @@ internal sealed class ScreenshotPreview : W.Window
     IntPtr focusOrigin;
     int presentationVersion;
     TimeSpan? preparedFrame;
+    Rectangle? placement;
     string imageSummary = "";
     public IntPtr Handle => new WindowInteropHelper(this).Handle;
-    public event Action? AttachRequested;
+    internal Action? BeforeNativeReveal { get; set; }
+    internal Func<bool>? MayFocusAfterPresentation { get; set; }
+    public event Action<bool>? AttachRequested;
     public event Action? CancelRequested;
     public event Action<bool>? CorrectionRequested;
     public ScreenshotPreview()
     {
         const int minImageFrameHeightDip = 40;
-        Title = "GameFox screenshot"; Width = PanelWidthDip; Height = PanelHeightDip;
+        Title = "GameFox screenshot"; Width = InitialWidthDip; Height = InitialHeightDip;
         WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
-        AllowsTransparency = true; Background = M.Brushes.Transparent; Topmost = true; ShowInTaskbar = false;
+        AllowsTransparency = true; Background = M.Brushes.Transparent; ShowInTaskbar = false;
         SourceInitialized += (_, _) => Native.ExcludeFromTaskSwitcher(Handle);
-        Foreground = M.Brushes.White; FontFamily = new M.FontFamily("Segoe UI"); FontSize = OverlayChrome.DialogFontSizeDip;
-        Resources.Add(typeof(C.Button), OverlayChrome.CreateButtonStyle());
+        Foreground = OverlayChrome.Text; FontFamily = new M.FontFamily("Segoe UI"); FontSize = OverlayChrome.DialogFontSizeDip;
+        Resources.MergedDictionaries.Add(OverlayChrome.ControlStyles());
+        cancel.Style = (W.Style)FindResource("OverlayDismissButton");
+        heading.ContentTemplate = (W.DataTemplate)FindResource("OverlayHeaderTitle");
         var root = new C.Grid { Margin = OverlayChrome.DialogInset };
         foreach (var h in new[] { W.GridLength.Auto, new W.GridLength(1, W.GridUnitType.Star), W.GridLength.Auto, W.GridLength.Auto }) root.RowDefinitions.Add(new() { Height = h });
-        var header = new C.DockPanel { Margin = HeaderMargin };
+        var header = new C.DockPanel { Margin = OverlayChrome.HeaderMargin };
         cancel.Click += (_, _) => CancelRequested?.Invoke(); C.DockPanel.SetDock(cancel, C.Dock.Right); header.Children.Add(cancel);
         header.Children.Add(heading); root.Children.Add(header);
         var imageArea = new C.Grid(); imageArea.Children.Add(image);
         pending.Children.Add(new C.Image { Source = HistoryImageSlot.Placeholder, Width = HistoryImageSlot.PlaceholderSizeDip, Height = HistoryImageSlot.PlaceholderSizeDip, Stretch = M.Stretch.Uniform });
         pending.Children.Add(loading); pending.Children.Add(retry); imageArea.Children.Add(pending);
         retry.Click += (_, _) => imageLease?.Retry();
-        var imageFrame = new C.Border { Background = M.Brushes.Black, Child = imageArea, MinHeight = minImageFrameHeightDip };
+        var imageFrame = new C.Border { Background = new M.SolidColorBrush(ImageMatteColor), Child = imageArea, MinHeight = minImageFrameHeightDip };
         C.Grid.SetRow(imageFrame, 1); root.Children.Add(imageFrame);
         var technical = new C.Grid { Margin = MetadataMargin };
         technical.ColumnDefinitions.Add(new() { Width = W.GridLength.Auto });
@@ -72,13 +77,23 @@ internal sealed class ScreenshotPreview : W.Window
         correction.Click += (_, _) => { if (!updatingCorrection) CorrectionRequested?.Invoke(correction.IsChecked == true); };
         technical.Children.Add(correction); C.Grid.SetColumn(status, 1); technical.Children.Add(status);
         C.Grid.SetRow(technical, 2); root.Children.Add(technical);
-        attach.Click += (_, _) => AttachRequested?.Invoke(); C.Grid.SetRow(attach, 3); root.Children.Add(attach);
-        Content = new C.Border { CornerRadius = OverlayChrome.DialogCorners, Background = new M.SolidColorBrush(BackgroundColor),
-            BorderBrush = new M.SolidColorBrush(OutlineColor), BorderThickness = OverlayChrome.PanelBorderThickness, Child = root };
+        attach.Click += (_, _) => AttachRequested?.Invoke(false); C.Grid.SetRow(attach, 3); root.Children.Add(attach);
+        var layout = new C.Border { Child = root };
+        Content = new C.Border { CornerRadius = OverlayChrome.DialogCorners, Background = OverlayChrome.PanelBackground,
+            BorderBrush = OverlayChrome.PanelBorder, BorderThickness = OverlayChrome.PanelBorderThickness, Child = layout };
+        SizeChanged += (_, e) => {
+            double border = OverlayChrome.PanelBorderThickness.Left + OverlayChrome.PanelBorderThickness.Right;
+            double scale = Math.Min(1, Math.Min(Math.Max(1, e.NewSize.Width - border) / CompactLayoutWidthDip,
+                Math.Max(1, e.NewSize.Height - border) / CompactLayoutHeightDip));
+            layout.LayoutTransform = scale < 1 ? new M.ScaleTransform(scale, scale) : M.Transform.Identity;
+        };
+        DpiChanged += (_, _) => Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => {
+            if (IsVisible) ApplyPlacement(Handle);
+        }));
         PreviewKeyDown += (_, e) => {
             // Consume before transferring focus to another window.
             if (e.Key is not (I.Key.Enter or I.Key.Escape)) return;
-            e.Handled = true; HandleKey(e.Key, I.Keyboard.Modifiers, e.IsRepeat);
+            e.Handled = true; HandleKey(e.Key, e.KeyboardDevice.Modifiers, e.IsRepeat);
         };
         Closed += (_, _) => SetDraft(null);
         IsVisibleChanged += (_, _) => {
@@ -88,6 +103,33 @@ internal sealed class ScreenshotPreview : W.Window
         };
         System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(this);
     }
+
+    internal static Rectangle? Frame(Rectangle client)
+    {
+        if (client.Width <= 0 || client.Height <= 0) return null;
+        int width = Math.Max(1, (int)Math.Round(client.Width * FrameScale));
+        int height = Math.Max(1, (int)Math.Round(client.Height * FrameScale));
+        return new(client.Left + (client.Width - width) / 2, client.Top + (client.Height - height) / 2, width, height);
+    }
+
+    internal void ShowAt(Rectangle frame)
+    {
+        placement = frame;
+        Show();
+    }
+
+    internal void Place(Rectangle frame)
+    {
+        placement = frame;
+        ApplyPlacement(Handle);
+    }
+
+    void ApplyPlacement(IntPtr handle)
+    {
+        if (placement is not { } frame || Native.WindowBounds(handle) == frame) return;
+        Native.SetWindowPos(handle, IntPtr.Zero, frame.X, frame.Y, frame.Width, frame.Height, Native.NoActivate | Native.NoZOrder);
+    }
+
     public new void Show()
     {
         if (IsVisible || ViewingHistory && image.Source == null) return;
@@ -96,7 +138,10 @@ internal sealed class ScreenshotPreview : W.Window
         var handle = new WindowInteropHelper(this).EnsureHandle();
         Native.ClipUntilPresented(handle, "image preview");
         preparingNativeShow = true; preparedFrame = null; presentationVersion++;
-        base.Show(); UpdateLayout();
+        ApplyPlacement(handle);
+        base.Show();
+        ApplyPlacement(handle);
+        UpdateLayout();
         M.CompositionTarget.Rendering += PrepareNativeFrame;
     }
     void PrepareNativeFrame(object? sender, EventArgs e)
@@ -108,12 +153,16 @@ internal sealed class ScreenshotPreview : W.Window
         int version = presentationVersion;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {
             if (version != presentationVersion || !IsVisible) return;
+            ApplyPlacement(Handle);
+            BeforeNativeReveal?.Invoke();
+            if (version != presentationVersion || !IsVisible) return;
             Native.RemovePresentationClip(Handle, redraw: true);
             preparingNativeShow = false;
             if (focusAfterPresentation) {
                 focusAfterPresentation = false;
                 var foreground = Native.GetForegroundWindow();
-                if (foreground == focusOrigin || foreground == Handle) FocusActions();
+                if ((foreground == focusOrigin || foreground == Handle) && MayFocusAfterPresentation?.Invoke() != false)
+                    FocusActions();
             }
         }));
     }
@@ -121,7 +170,7 @@ internal sealed class ScreenshotPreview : W.Window
     {
         if (key == I.Key.Escape) { if (!repeat) CancelRequested?.Invoke(); return true; }
         if (key != I.Key.Enter) return false;
-        if (!ViewingHistory && modifiers == I.ModifierKeys.None && !repeat && attach.IsEnabled) AttachRequested?.Invoke();
+        if (!ViewingHistory && modifiers == I.ModifierKeys.None && !repeat && attach.IsEnabled) AttachRequested?.Invoke(true);
         return true;
     }
     public void SetDraft(ScreenshotDraft? value)
@@ -156,7 +205,7 @@ internal sealed class ScreenshotPreview : W.Window
     void SetViewingMode(bool viewing)
     {
         Title = viewing ? "GameFox image" : "GameFox screenshot";
-        heading.Text = viewing ? "Image preview" : "Screenshot preview";
+        heading.Content = viewing ? "Image preview" : "Screenshot preview";
         cancel.Content = viewing ? "Close · Esc" : "Cancel · Esc";
         attach.Visibility = correction.Visibility = viewing ? W.Visibility.Collapsed : W.Visibility.Visible;
     }

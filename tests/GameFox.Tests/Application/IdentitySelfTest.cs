@@ -50,9 +50,11 @@ internal static class IdentitySelfTest
             toast.Present(user.History.Single(), false, "F9", 1920, 1080, controller.AgentName);
             Check("chat and popup display the name while preserving user labels and response text", Text(window).Contains("Nova") &&
                 Text(window).Contains("YOU") && Text(window).Contains("Line one\nLine two") && Text(toast).Contains("Nova · response complete") &&
-                Text(window).Contains(user.History.Single().Response) &&
-                LabelColor(window, "Nova") != LabelColor(window, "Line one\nLine two") &&
-                LabelColor(window, "Nova") == LabelColor(toast, "Nova · response complete"));
+                Text(window).Contains(user.History.Single().Response));
+            var foreground = M.Color.FromRgb(243, 244, 246);
+            Check("the agent name in both windows and the message text use the accepted light foreground",
+                LabelColor(window, "Nova") == foreground && LabelColor(window, "Line one\nLine two") == foreground &&
+                LabelColor(toast, "Nova · response complete") == foreground);
             browser.AgentName = "Астра Fox";
             await controller.ReconnectAsync();
             await controller.AttachAsync(processes.Process);

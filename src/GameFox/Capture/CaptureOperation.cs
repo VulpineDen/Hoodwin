@@ -1,5 +1,6 @@
 // One foreground capture, including the optional selection on its original source.
-internal sealed class CaptureOperation(AttachedWindow target, IGameProcesses processes, Func<bool> scopeIsCurrent, int maxImageBytes = ImageSelection.MaxBytes)
+internal sealed class CaptureOperation(AttachedWindow target, IGameProcesses processes, Func<bool> scopeIsCurrent,
+    int maxImageBytes = ImageSelection.MaxBytes, bool compress = true)
 {
     public RegionSelection? Selector { get; private set; }
     public bool Canceled { get; private set; }
@@ -25,7 +26,7 @@ internal sealed class CaptureOperation(AttachedWindow target, IGameProcesses pro
         var bounds = Native.ClientBounds(target.Handle) ?? throw new IOException("The game client is unavailable.");
         var source = await Task.Run(() => capture(target, processes));
         if (!Current) return null;
-        var image = await Task.Run(() => source.Render(correction, selection: region, maxBytes: maxImageBytes));
+        var image = await Task.Run(() => source.Render(correction, selection: region, maxBytes: maxImageBytes, compress: compress));
         if (!Current || Native.GetForegroundWindow() != target.Handle || Native.ClientBounds(target.Handle) != bounds) return null;
         diagnostic.Record("capture-succeeded");
 
@@ -51,7 +52,7 @@ internal sealed class CaptureOperation(AttachedWindow target, IGameProcesses pro
             if (selected is not { } crop || !Current || Native.ClientBounds(target.Handle) != bounds) return null;
             source = await Task.Run(() => source.Crop(crop));
             if (!Current) return null;
-            image = await Task.Run(() => source.Render(correction, maxBytes: maxImageBytes));
+            image = await Task.Run(() => source.Render(correction, maxBytes: maxImageBytes, compress: compress));
             if (!Current || Native.ClientBounds(target.Handle) != bounds) return null;
         }
         return new ScreenshotDraft(image, chat, target, source, correction);

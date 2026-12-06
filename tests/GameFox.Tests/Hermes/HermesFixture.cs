@@ -291,6 +291,15 @@ internal sealed class HermesFixture : IDisposable
                     if (!service && Mode == "unacknowledged") break;
                     await Event("message.complete", new { text = MediaAnswer == null ? "foreign" : "MEDIA:/foreign.png" }, sid, "someone-else", 3);
                     if (service || Mode != "queued") await Event("message.start", new { }, sid, admission, 4);
+                    if (body.EndsWith("] hello"))
+                    {
+                        await Event("tool.start", new { tool_id = "foreign", name = "terminal" }, sid, "other", 4);
+                        await Event("reasoning.delta", new { text = "private reasoning" }, sid, admission, 4);
+                        foreach (var tool in new[] { "web_search", "image_generate", "write_file", "terminal" })
+                            await Event("tool.start", new { tool_id = tool, name = tool }, sid, admission, 4);
+                        await Event("tool.complete", new { tool_id = "web_search", name = "web_search" }, sid, admission, 4);
+                        await Event("tool.complete", new { tool_id = "terminal", name = "terminal" }, sid, admission, 4);
+                    }
                     await Result(new { admission_id = admission, @ref = new { session_id = sid, profile_id = "/profiles/" + profile }, authority_epoch = 19,
                         execution_generation = (int?)null, status = "queued" });
                     if (!service && Mode == "queued") break;

@@ -53,6 +53,8 @@ internal static class ManualProbes
             "--chatgpt-picker" when args.Length == 3 => ChatGptPickerLiveCheck.RunAsync,
             "--chatgpt-sign-out" when args.Length == 3 => ChatGptSignOutLiveCheck.RunAsync,
             "--chatgpt-sign-out-state" when args.Length == 3 => ChatGptSessionStateProbe.RunAsync,
+            "--chatgpt-activity" when args.Length == 4 => (directory, check) =>
+                ChatGptActivityLiveCheck.RunAsync(directory, args[3], check),
             "--chatgpt-picker-restart" when args.Length == 4 => (directory, check) =>
                 ChatGptPickerLiveCheck.CheckRestartAsync(directory, args[3], check),
             "--chatgpt-reply-images" when args.Length == 4 => (directory, check) =>

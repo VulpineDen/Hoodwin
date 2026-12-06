@@ -82,7 +82,13 @@ internal static class HermesChecks
                 using var jpg = new MemoryStream();
                 bitmap.Save(png, System.Drawing.Imaging.ImageFormat.Png);
                 bitmap.Save(jpg, System.Drawing.Imaging.ImageFormat.Jpeg);
-                await controller.SendTextAsync("hello");
+                using (var trace = new TurnActivityTrace(feed))
+                {
+                    await controller.SendTextAsync("hello");
+                    Expect("Only owned Hermes reasoning, named tool and visible reply events reach the turn",
+                        trace.Settled(AgentActivity.Thinking, AgentActivity.SearchingWeb, AgentActivity.GeneratingImage,
+                            AgentActivity.EditingFiles, AgentActivity.RunningCommand, AgentActivity.Writing));
+                }
                 await controller.SendImageAsync(controller.InteractionChat!, "caption", new(png.ToArray(), "a.png", "image/png", "fixture"));
                 await controller.SendImageAsync(controller.InteractionChat!, "", new(jpg.ToArray(), "a.jpg", "image/jpeg", "fixture"));
                 var user = gateway.Requests.Where(r => r.Method == "prompt.submit" && r.Args.Field("text")!.StartsWith("[GameFox |")).Select(r => r.Args).ToArray();
@@ -176,9 +182,11 @@ internal static class HermesChecks
                     await Until(() => gateway.Count("prompt.submit") > before && (mode == "unacknowledged" ||
                         feed.Pending?.MessageId != null && (mode == "queued" || feed.History.Last().Response == "Owned")));
                     var owned = feed.Pending?.MessageId;
+                    if (mode == "queued") Expect("a queued Hermes admission stays waiting", feed.History.Last().Activity.Kind == AgentActivity.Waiting);
                     controller.CancelMessageOperation();
                     await send;
-                    Expect(mode + " cancellation targets only the proven admission", feed.History.Last().Failure != null &&
+                    Expect(mode + " cancellation clears activity and targets only the proven admission", feed.History.Last().Failure != null &&
+                        feed.History.Last().Activity.Kind == AgentActivity.Waiting &&
                         (mode == "unacknowledged" ? gateway.Count("prompt.cancel") == cancelled :
                         gateway.Count("prompt.cancel") == cancelled + 1 && gateway.Requests.Last(r => r.Method == "prompt.cancel").Args.Field("admission_id") == owned));
                 }

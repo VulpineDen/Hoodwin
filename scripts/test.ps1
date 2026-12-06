@@ -11,10 +11,10 @@ if (!$GameFoxRoot) { $GameFoxRoot = $runnerRoot }
 $testProject = Join-Path $runnerRoot 'tests/GameFox.Tests/GameFox.Tests.csproj'
 $headless = @('connection-failures', 'recovery-actions', 'runtime-assets', 'codex', 'hermes', 'openclaw')
 $catalog = @(
-    'layout', 'hdr', 'clipboard', 'preview', 'reconnect', 'connection-failures', 'lifecycle',
-    'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
+    'layout', 'hdr', 'clipboard', 'preview', 'preview-placement', 'reconnect', 'connection-failures', 'lifecycle',
+    'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render', 'send-shortcut',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
-    'attachment', 'region', 'capture', 'notification', 'setup', 'startup', 'preferences', 'gear', 'webview-recovery',
+    'attachment', 'region', 'capture', 'notification', 'notice-placement', 'overlay-palette', 'setup', 'startup', 'preferences', 'gear', 'webview-recovery',
     'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
     'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes', 'openclaw'
 )

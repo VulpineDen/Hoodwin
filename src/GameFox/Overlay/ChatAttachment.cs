@@ -8,15 +8,14 @@ internal sealed partial class ChatOverlay
     static readonly W.Thickness AttachmentPadding = new(8);
     static readonly W.CornerRadius AttachmentCorners = new(6);
 
-    static readonly M.Color AttachmentBackground = M.Color.FromRgb(37, 45, 60);
     static readonly W.Thickness AttachmentBottomSpacing = new W.Thickness(0, 0, 0, 8);
 
     const int AttachmentHeightDip = 80;
     const int AttachmentMaxWidthDip = 160;
 
-    readonly Func<IDataObject?> readClipboard;
+    readonly Func<W.IDataObject?> readClipboard;
     readonly C.Border attachmentPanel = new() { Visibility = W.Visibility.Collapsed, Margin = AttachmentBottomSpacing, Padding = AttachmentPadding,
-        Background = new M.SolidColorBrush(AttachmentBackground), CornerRadius = AttachmentCorners };
+        Background = OverlayChrome.Surface, CornerRadius = AttachmentCorners };
     readonly C.Image attachmentImage = new() { Height = AttachmentHeightDip, MaxWidth = AttachmentMaxWidthDip, Stretch = M.Stretch.Uniform, HorizontalAlignment = W.HorizontalAlignment.Left };
     readonly C.Button removeAttachment = new() { Content = "×", ToolTip = "Remove image", Padding = OverlayChrome.CompactButtonPadding, VerticalAlignment = W.VerticalAlignment.Center };
     readonly C.Button discardPreviousImage = new() { Content = "Discard previous image", Padding = OverlayChrome.CompactButtonPadding, Margin = AttachmentBottomSpacing,
@@ -31,6 +30,7 @@ internal sealed partial class ChatOverlay
 
     void InitializeAttachment(C.StackPanel parent)
     {
+        removeAttachment.Style = discardPreviousImage.Style = (W.Style)FindResource("OverlayDismissButton");
         var row = new C.DockPanel();
         C.DockPanel.SetDock(removeAttachment, C.Dock.Right); row.Children.Add(removeAttachment);
         row.Children.Add(attachmentImage); attachmentPanel.Child = row;
@@ -39,37 +39,50 @@ internal sealed partial class ChatOverlay
         discardPreviousImage.Click += async (_, _) => await DiscardPreviousImageAsync();
     }
     // Returning false leaves WPF's normal text paste completely untouched.
-    internal bool TryPasteImage(bool repeat = false)
+    internal bool TryPasteImage(bool repeat = false) => TryPasteImage(readClipboard, repeat);
+
+    bool TryPasteImage(Func<W.IDataObject?> source, bool repeat = false)
     {
         try {
-            var data = readClipboard();
+            var data = source();
             if (!ClipboardImage.ContainsImage(data)) return false;
             if (repeat || controller.PreparingComposerImage) return true;
             if (!controller.Settings.OverlayEnabled || controller.Games?.Current == null) {
                 attachmentNotice = "Attach a game before pasting an image."; Render(); return true;
             }
-            var pixels = ClipboardImage.ReadPixels(data!);
-            PasteOperation = PrepareAttachmentAsync(pixels);
+            PasteOperation = PrepareAttachmentAsync(data!);
         } catch (Exception ex) {
             attachmentNotice = "Could not paste the image. " + ex.Message; Render();
         }
         return true;
     }
-    async Task PrepareAttachmentAsync(Bitmap pixels)
+    async Task PrepareAttachmentAsync(W.IDataObject data)
     {
         int version = ++attachmentVersion;
         string? chat = controller.InteractionChat, session = controller.Games?.Current?.ContextKey;
         attachmentNotice = "Preparing image…";
         controller.SetPreparingComposerImage(true);
+        bool StillCurrent() => version == attachmentVersion && !attachmentClosed && chat == controller.InteractionChat &&
+            session == controller.Games?.Current?.ContextKey && controller.Settings.OverlayEnabled;
         try {
-            ImageSelection image;
-            using (pixels)
-            {
-                var budget = controller.DraftImageBudget;
-                image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard", budget));
+            const int maxClipboardReads = 3, retryDelayMs = 60;
+            for (int attempt = 1; StillCurrent(); attempt++) {
+                Bitmap pixels;
+                try { pixels = ClipboardImage.ReadPixels(data); }
+                catch (Exception ex) when (attempt < maxClipboardReads &&
+                    ex is ClipboardImage.UnavailableException or System.Runtime.InteropServices.ExternalException) {
+                    // Retry the same OLE data object selected by this paste, never reopen the clipboard.
+                    await Task.Delay(retryDelayMs);
+                    continue;
+                }
+                using (pixels) {
+                    var budget = controller.DraftImageBudget;
+                    bool compress = controller.Settings.CompressImagesBeforeSending;
+                    var image = await Task.Run(() => ScreenshotEncoding.Encode(pixels, "clipboard", budget, compress));
+                    if (StillCurrent()) SetAttachment(image, chat!, session!);
+                }
+                break;
             }
-            if (version != attachmentVersion || attachmentClosed || chat != controller.InteractionChat || session != controller.Games?.Current?.ContextKey || !controller.Settings.OverlayEnabled) return;
-            SetAttachment(image, chat!, session!);
         } catch (Exception ex) { if (version == attachmentVersion) attachmentNotice = "Could not paste the image. " + ex.Message; }
         finally { if (version == attachmentVersion) controller.SetPreparingComposerImage(false); if (!attachmentClosed) Render(); }
     }
@@ -87,11 +100,12 @@ internal sealed partial class ChatOverlay
         attachment = image; attachmentChat = chat; attachmentSession = session;
         attachmentImage.Source = thumbnail; attachmentNotice = "";
     }
-    internal bool AttachScreenshot(ImageSelection image, string chat, string session)
+    internal bool AttachScreenshot(ImageSelection image, string chat, string session, bool fromEnter = false)
     {
         if (attachmentClosed || !controller.Settings.OverlayEnabled || chat != controller.InteractionChat || session != controller.Games?.Current?.ContextKey) return false;
         // The preview already owns the selected encoding. Only its thumbnail is decoded.
         SetAttachment(image, chat, session);
+        if (fromEnter) suppressPreviewEnter = true;
         attachmentVersion++;
         controller.SetPreparingComposerImage(false);
         Render(); return true;
@@ -140,7 +154,7 @@ internal sealed partial class ChatOverlay
         attachmentPanel.Visibility = attachment == null ? W.Visibility.Collapsed : W.Visibility.Visible;
         removeAttachment.IsEnabled = !controller.PreparingComposerImage;
         send.IsEnabled = controller.CanSend;
-        send.Content = "Send  ·  Ctrl+Enter";
+        send.Content = controller.Settings.UseCtrlEnterToSend ? "Send  ·  Ctrl+Enter" : "Send  ·  Enter";
         var pending = controller.Conversation?.Pending;
         bool unsent = pending is { ImageName: not null, MayHaveSent: false };
         discardPreviousImage.Content = controller.HasQueuedMessage ? "Discard waiting message" : "Discard previous image";

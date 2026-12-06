@@ -26,7 +26,7 @@ internal static class ReopenLayoutSelfTest
         void Open() {
             // Exercise the F9 layout sequence without desktop foreground restrictions
             // making the owner's visibility guard hide the local fixture.
-            typeof(OverlayController).GetMethod("Position", flags)!.Invoke(owner, [chat, false]);
+            typeof(OverlayController).GetMethod("PositionChat", flags)!.Invoke(owner, null);
             chat.Show(); chat.FocusComposer();
         }
         game.Show(); Native.SetForegroundWindow(game.Handle);

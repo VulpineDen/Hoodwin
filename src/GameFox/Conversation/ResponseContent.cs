@@ -24,6 +24,7 @@ internal sealed record ReceivedImage(string Id, string State, byte[]? Bytes = nu
 }
 internal sealed record ResponseContent(string Text, ReceivedImage[] Images, bool GenerationComplete = false, bool Markdown = false)
 {
+    public ActivitySignal? Activity { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<ReceivedImage, CancellationToken, Task<ReceivedImage>>? ReadRenderedImage { get; init; }
     public static implicit operator ResponseContent(string text) => new(text, []);

@@ -19,9 +19,7 @@ internal class ReadOnlyMessageText : C.RichTextBox
     static readonly Thickness PreviousPageMargin = new(0, 0, 8, 6);
     static readonly Thickness NextPageMargin = new(8, 0, 0, 6);
 
-    static readonly Color SelectionColor = Color.FromRgb(62, 111, 158);
-    static readonly Color TableBorderColor = Color.FromRgb(83, 108, 140);
-    static readonly Color TableHeadingColor = Color.FromArgb(60, 120, 150, 180);
+    static readonly Color SelectionColor = Color.FromRgb(106, 113, 124);
     static readonly Color CodeBackgroundColor = Color.FromArgb(80, 0, 0, 0);
     const int ParagraphSpacingDip = 8;
 
@@ -58,7 +56,7 @@ internal class ReadOnlyMessageText : C.RichTextBox
         this.light = light; this.literal = literal;
         this.copy = copy ?? (value => System.Windows.Clipboard.SetText(value, System.Windows.TextDataFormat.UnicodeText));
         IsReadOnly = true; IsUndoEnabled = false; AllowDrop = false; IsDocumentEnabled = true;
-        BorderThickness = new(0); Padding = new(0); Background = Brushes.Transparent; Foreground = Brushes.White;
+        BorderThickness = new(0); Padding = new(0); Background = Brushes.Transparent; Foreground = OverlayChrome.Text;
         FontFamily = new("Segoe UI"); if (!literal) FontSize = bodyFontSizeDip; FocusVisualStyle = null;
         VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         HorizontalScrollBarVisibility = light || literal ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
@@ -236,8 +234,8 @@ internal class ReadOnlyMessageText : C.RichTextBox
                     var paragraph = Paragraph(c < rows[r].Length ? rows[r][c] : []); paragraph.Margin = new(0);
                     if (r == 0) foreach (var run in paragraph.Inlines.OfType<Run>()) run.FontWeight = FontWeights.SemiBold;
                     row.Cells.Add(new D.TableCell(paragraph) { Padding = new(tableCellInsetDip), BorderThickness = new(tableBorderDip),
-                        BorderBrush = new SolidColorBrush(TableBorderColor),
-                        Background = r == 0 ? new SolidColorBrush(TableHeadingColor) : Brushes.Transparent });
+                        BorderBrush = OverlayChrome.PanelBorder,
+                        Background = r == 0 ? OverlayChrome.Surface : Brushes.Transparent });
                 }
             }
             return table;
@@ -251,7 +249,7 @@ internal class ReadOnlyMessageText : C.RichTextBox
             foreach (var run in text.Inlines.OfType<Run>()) run.FontWeight = FontWeights.SemiBold;
             text.Margin = HeadingMargin;
         }
-        if (model.Kind == "rule") { text.BorderBrush = Brushes.SlateGray; text.BorderThickness = RuleBorder; text.LineHeight = ruleLineHeightDip; }
+        if (model.Kind == "rule") { text.BorderBrush = OverlayChrome.PanelBorder; text.BorderThickness = RuleBorder; text.LineHeight = ruleLineHeightDip; }
         if (model.Kind is "code" or "source") { text.Background = new SolidColorBrush(CodeBackgroundColor); text.Padding = new(codeBlockInsetDip); }
         return text;
     }

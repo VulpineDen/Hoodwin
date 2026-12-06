@@ -155,6 +155,15 @@ internal static class CodexFixtureServer
                         Reply(new { turn = new { id = turn } }); // Early notifications deliberately precede the response.
                         if (text == ServiceCoordinator.Introduction) { WaitAt("introduction"); End(turn, "completed"); break; }
                         WaitAt("handshake");
+                        if (text.EndsWith("] Question"))
+                        {
+                            Item("item/started", "foreign", new { type = "imageGeneration", id = "foreign" });
+                            Item("item/started", turn, new { type = "reasoning", id = "thought" });
+                            Item("item/started", turn, new { type = "webSearch", id = "search", action = new { type = "search" } });
+                            Item("item/completed", turn, new { type = "reasoning", id = "thought" });
+                            Item("item/started", turn, new { type = "fileChange", id = "edit" });
+                            Item("item/started", turn, new { type = "commandExecution", id = "command" });
+                        }
                         if (mode == "lost-reply") return 0;
                         if (mode == "hold") { active = turn; break; }
                         if (mode.StartsWith("media-"))

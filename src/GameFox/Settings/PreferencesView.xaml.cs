@@ -8,6 +8,7 @@ public partial class PreferencesView : W.UserControl
 {
     const int TimeoutStepSeconds = 1;
     readonly SetupController controller;
+    readonly Dictionary<ResponsePopupPosition, W.ComboBoxItem> popupPositions = new();
     bool released, rendering;
     bool archiveActionPending, measuring, measureAgain;
     int? measuredRevision;
@@ -43,11 +44,31 @@ public partial class PreferencesView : W.UserControl
         ConnectSwitch(OverlayEnabled, controller.SaveOverlayEnabled, GeneralMessage);
         ConnectSwitch(Experimental, value => controller.SetExperimentalTextRender(value), GeneralMessage);
         ConnectSwitch(MinimizeReady, controller.SetMinimizeToTrayWhenReady, GeneralMessage);
+        ConnectSwitch(CompressImages, controller.SetCompressImagesBeforeSending, CompressionMessage);
         ConnectSwitch(AutoScroll, controller.SetChatAutoScroll, OverlayMessage);
+        ConnectSwitch(AnimatePopup, controller.SetAnimateResponsePopup, OverlayMessage);
+        ConnectSwitch(CtrlEnterToSend, controller.SetUseCtrlEnterToSend, OverlayMessage);
+        ConnectSwitch(TranslucentMessages, controller.SetTranslucentMessageBackgrounds, OverlayMessage);
         ConnectSwitch(HidePrefix, controller.SetHideGamePrefix, OverlayMessage);
         ConnectSwitch(Hdr, controller.SetHdrCorrection, OverlayMessage);
         ConnectSwitch(Timing, controller.SetDebugTiming, DebugMessage);
         ConnectSwitch(EscapeGame, value => controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, value), OverlayMessage);
+        void AddPosition(ResponsePopupPosition position, string label)
+        {
+            var item = new W.ComboBoxItem { Content = label, Tag = position };
+            popupPositions.Add(position, item);
+            PopupPosition.Items.Add(item);
+        }
+        AddPosition(ResponsePopupPosition.BottomLeft, "Bottom left");
+        AddPosition(ResponsePopupPosition.BottomCenter, "Bottom center");
+        AddPosition(ResponsePopupPosition.BottomRight, "Bottom right");
+        PopupPosition.SelectionChanged += (_, e) =>
+        {
+            if (rendering || e.AddedItems.Count == 0 || e.AddedItems[0] is not W.ComboBoxItem { Tag: ResponsePopupPosition position }) return;
+            try { controller.SetResponsePopupPosition(position); OverlayMessage.Text = ""; }
+            catch (Exception ex) when (IsPreferenceError(ex)) { OverlayMessage.Text = "Could not save preference. " + ex.Message; }
+            Render();
+        };
         async void ChangeHistorySaving(object sender, RoutedEventArgs e)
         {
             if (!rendering) await RunArchiveActionAsync(
@@ -162,8 +183,13 @@ public partial class PreferencesView : W.UserControl
         Experimental.IsChecked = settings.ExperimentalTextRender;
         Experimental.IsEnabled = controller.CanChangeTextRender;
         MinimizeReady.IsChecked = settings.MinimizeToTrayWhenReady;
+        CompressImages.IsChecked = settings.CompressImagesBeforeSending;
         Hdr.IsChecked = settings.HdrCorrectionEnabled;
         AutoScroll.IsChecked = settings.ChatAutoScrollEnabled;
+        AnimatePopup.IsChecked = settings.AnimateResponsePopup;
+        CtrlEnterToSend.IsChecked = settings.UseCtrlEnterToSend;
+        TranslucentMessages.IsChecked = settings.TranslucentMessageBackgrounds;
+        PopupPosition.SelectedItem = popupPositions[settings.ResponsePopupPosition];
         HidePrefix.IsChecked = settings.HideGamePrefix;
         GameStatus.Text = controller.Games?.Status ?? "No target attached.";
         Timing.IsChecked = settings.DebugStartupTimingEnabled;

@@ -4,73 +4,14 @@
     Background="#212329" Foreground="#F3F4F6" FontFamily="Segoe UI" FontSize="15"
     UseLayoutRounding="True" SnapsToDevicePixels="True">
   <UserControl.Resources>
-    <SolidColorBrush x:Key="Surface" Color="#2D313A"/>
-    <SolidColorBrush x:Key="Edge" Color="#545962"/>
-    <SolidColorBrush x:Key="Muted" Color="#BDC1C9"/>
-    <SolidColorBrush x:Key="Orange" Color="#FF9D43"/>
-    <Style TargetType="Button">
-      <Setter Property="Foreground" Value="White"/>
-      <Setter Property="Background" Value="{StaticResource Surface}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Edge}"/>
-      <Setter Property="Padding" Value="10,4"/>
-      <Setter Property="Template">
-        <Setter.Value><ControlTemplate TargetType="Button">
-          <Border x:Name="Frame" Background="{TemplateBinding Background}" CornerRadius="8"
-                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Border>
-          <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#F3C492"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="White"/></Trigger>
-            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".78"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Frame" Property="Opacity" Value=".5"/></Trigger>
-          </ControlTemplate.Triggers>
-        </ControlTemplate></Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="ComboBoxItem">
-      <Setter Property="Foreground" Value="#F3F4F6"/>
-      <Setter Property="Padding" Value="10,6"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
-        <Border x:Name="Row" Background="Transparent" Padding="{TemplateBinding Padding}">
-          <ContentPresenter/>
-        </Border>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#424955"/></Trigger>
-          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#545B67"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
-    <Style TargetType="ComboBox">
-      <Setter Property="Foreground" Value="#F3F4F6"/>
-      <Setter Property="MinHeight" Value="37"/>
-      <Setter Property="MaxDropDownHeight" Value="250"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
-        <Grid>
-          <Border x:Name="Frame" CornerRadius="7" Background="{StaticResource Surface}"
-                  BorderThickness="1" BorderBrush="{StaticResource Edge}"/>
-          <Grid Margin="12,3"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/></Grid.ColumnDefinitions>
-            <ContentPresenter x:Name="Selected" Content="{TemplateBinding SelectionBoxItem}"
-                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
-            <Path Grid.Column="1" Data="M0,0 L5,5 10,0" Stroke="#D5D8DE" StrokeThickness="1.7" VerticalAlignment="Center"/>
-          </Grid>
-          <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
-          </ToggleButton>
-          <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
-            <Border MinWidth="{Binding ActualWidth, ElementName=Frame}" MaxWidth="{Binding ActualWidth, ElementName=Frame}"
-                    Background="{StaticResource Surface}" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="5"
-                    MaxHeight="{TemplateBinding MaxDropDownHeight}">
-              <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
-            </Border>
-          </Popup>
-        </Grid>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="White"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Selected" Property="Opacity" Value=".67"/></Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="LauncherButtonStyles.xaml"/>
+        <ResourceDictionary Source="ComboBoxStyles.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="Muted" Color="#BDC1C9"/>
+      <Style TargetType="Button" BasedOn="{StaticResource LauncherButton}"/>
+    </ResourceDictionary>
   </UserControl.Resources>
   <Viewbox Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Top">
     <Border x:Name="Page" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
@@ -261,11 +202,7 @@
           <Button x:Name="Stop" Content="Stop waiting" Margin="0,0,5,0"/>
           <Button x:Name="Discard" Content="Discard unsent attachment"/>
         </WrapPanel>
-        <Button x:Name="Primary" MinHeight="58" FontSize="25" FontWeight="Bold" BorderBrush="{StaticResource Orange}" Content="Sign in">
-          <Button.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-            <GradientStop Color="#FF9722"/><GradientStop Color="#FA7113" Offset="1"/>
-          </LinearGradientBrush></Button.Background>
-        </Button>
+        <Button x:Name="Primary" MinHeight="58" FontSize="25" FontWeight="Bold" Style="{StaticResource FoxItButton}" Content="Sign in"/>
       </StackPanel>
       <CheckBox x:Name="Startup" Grid.Row="5" Content="FOX IT! automatically on startup" Margin="3,12,0,0"
                 Foreground="#E1E3E8" VerticalContentAlignment="Center">

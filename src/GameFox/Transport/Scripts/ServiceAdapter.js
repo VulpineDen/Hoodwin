@@ -29,6 +29,10 @@
   const maxMessageDomNodes = 50_000;
   const maxMessageDomDepth = 64;
   const ordinary = p.kind === 'user';
+  const markdownRoot = '.markdown, [class^="MarkdownRoot-"], [class*=" MarkdownRoot-"]';
+  const imageBoard = '[data-testid="image-gen-loading-game-board"]';
+  const imageBusy = '[aria-busy]:not([aria-busy="false"])[aria-label^="Generating image" i]';
+  const activityNodes = '[data-response-starting], span[aria-live][data-markdown-copy], ' + imageBoard + ', ' + imageBusy;
   const image = ordinary && !!p.imageName;
   // Only this page's active native Send may establish a receipt. Saved journals,
   // caller-supplied baselines and known old IDs do not authorize history reads.
@@ -312,6 +316,7 @@
       catch { return {state:'image_resource'}; }
     }
     const {text, contentFormat} = projectText(answers);
+    const activity = ordinary && turn ? readActivity(turn, own, inAnswer) : null;
     const final = galleries.length ? galleries.every(gallery => {
       const scope = gallery.closest('[data-turn-key]') || gallery.closest('article');
       return scope && [...scope.querySelectorAll('.turn-action-controls button[aria-label="Copy image"]')]
@@ -319,13 +324,33 @@
     }) : answers.some(e => (e.closest('[data-turn-key]') || e.closest('article'))?.querySelector(
       '[data-testid="copy-turn-action-button"], .turn-action-controls button[aria-label="Copy"]'));
     const images = ordinary ? readImages(answers, own) : [];
-    const result = {state:'waiting', conversationId:route, messageId:key(own), responseStarted:!!text || !!images.length, ...(ordinary ? (p.structureOnly ? {textLength:text.length, images} : {text, contentFormat, images}) : {text})};
+    const result = {state:'waiting', conversationId:route, messageId:key(own), responseStarted:!!text || !!images.length, ...(ordinary ? (p.structureOnly ? {textLength:text.length, images} : {text, contentFormat, images, activity}) : {text})};
     // Require final actions for this answer, no active generation, and a request-specific acknowledgement.
     // Optional name metadata cannot stand in for the existing acknowledgement.
     const acknowledged = text.split(/\r?\n/).filter(line => !line.trimStart().startsWith('GAMEFOX_NAME'))
       .join('\n').includes('GAMEFOX_OK ' + p.id);
     if (route && (text || (ordinary && images.length)) && final && !stop) return {...result, state:ordinary || acknowledged ? 'complete' : 'error', reason:'unexpected_acknowledgement'};
     return result;
+  }
+
+  function readActivity(turn, own, inAnswer) {
+    let active = null;
+    for (const node of turn.querySelectorAll(activityNodes)) {
+      if (!inAnswer(node) || own.contains(node) || !visible(node) ||
+          node.closest(markdownRoot + ', [data-d-text-flow], pre, code, form, nav, aside, [hidden], [data-message-author-role="user"]') ||
+          (!document.hidden && getComputedStyle(node).visibility === 'hidden')) continue;
+      if (node.matches(imageBoard + ', ' + imageBusy)) return 'image';
+      if (node.matches('span[aria-live][data-markdown-copy]')) {
+        if (/^Analyzing[.…]*$/i.test(normalize(node.textContent))) return 'analysis';
+      } else {
+        // The animated header can contain both an accessible copy and a visible label.
+        const leaves = [...node.querySelectorAll('span')].filter(e => !e.childElementCount && visible(e));
+        const labels = (leaves.length ? leaves : [node]).map(e => normalize(e.innerText || e.textContent));
+        if (labels.some(s => /^Searching(?:\s|[.…]|$)/i.test(s))) active = 'search';
+        else if (!active && labels.some(s => /^Thinking(?:\s|[.…]|$)/i.test(s))) active = 'thinking';
+      }
+    }
+    return active;
   }
 
   function escapeMd(value) {
@@ -339,6 +364,7 @@
       if (node.nodeType === Node.TEXT_NODE) return escapeMd(node.textContent || '');
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
       const tag = node.tagName.toLowerCase();
+      if (ordinary && node.matches(activityNodes)) return '';
       if (['button','script','style','svg','img','input'].includes(tag) || node.matches('[aria-hidden="true"],[hidden],.sr-only')) return '';
       const children = () => [...node.childNodes].map(n => walk(n, depth + 1)).join('');
       if (tag === 'pre' || tag === 'code') {
@@ -388,16 +414,15 @@
   }
 
   function projectText(answers) {
-    const markdownSelector = '.markdown, [class^="MarkdownRoot-"], [class*=" MarkdownRoot-"]';
     // Project the associated answer DOM into Markdown; no website controls or HTML.
     let contentFormat = 'plain';
     const parts = [];
     const textPlain = answers.map(e => {
-      const blocks = [e, ...e.querySelectorAll(markdownSelector)].filter(b => b.matches(markdownSelector));
+      const blocks = [e, ...e.querySelectorAll(markdownRoot)].filter(b => b.matches(markdownRoot) && !(ordinary && b.closest(activityNodes)));
       const roots = blocks.filter(b => !blocks.some(parent => parent !== b && parent.contains(b)));
       if (roots.length) {
         return roots.map(b => {
-          const plain = plainText(b);
+          const plain = plainText(b, ordinary);
           if (ordinary && b.querySelector('p,strong,b,em,i,h1,h2,h3,h4,h5,h6,ul,ol,table,hr,pre,code,a,blockquote,[data-d-default-strong],[data-d-font-style],[data-d-weight]')) {
             try { parts.push({text:projectMarkdown(b), rich:true}); } catch { parts.push({text:plain, rich:false}); }
           } else parts.push({text:plain, rich:false});
@@ -409,7 +434,7 @@
       // Never remove matching words from the answer itself or mutate the live DOM.
       const labels = [...e.children].filter(child => child.matches('h1.sr-only,h2.sr-only,h3.sr-only,h4.sr-only,h5.sr-only,h6.sr-only'));
       const fallback = labels.length ? [...e.childNodes].filter(node => !labels.includes(node))
-        .map(node => node.nodeType === Node.TEXT_NODE ? node.textContent : plainText(node)).join('\n').trim() : plainText(e);
+        .map(node => node.nodeType === Node.TEXT_NODE ? node.textContent : plainText(node, ordinary)).join('\n').trim() : plainText(e, ordinary);
       parts.push({text:fallback, rich:false}); return fallback;
     }).join('\n\n');
     let text = textPlain;
@@ -463,6 +488,7 @@
     const seen = new Set();
     answers.forEach((answer, index) => {
       answer.querySelectorAll('img').forEach(img => {
+        if (img.closest(activityNodes)) return;
         if (img.closest('[data-message-author-role="user"], nav, [data-testid*="avatar"]') ||
             /^(?:(?:user|assistant) )?(?:avatar|profile (?:picture|photo)|favicon)$/i.test((img.alt || '').trim()) ||
             img.closest('[hidden]') || img.getAttribute('aria-hidden') === 'true') return;
@@ -565,9 +591,10 @@
     }
   }
 
-  function plainText(root) {
+  function plainText(root, stripActivity = false) {
+    if (stripActivity && root.closest(activityNodes)) return '';
     const rendered = root.innerText || '';
-    if (rendered || document.visibilityState !== 'hidden') return rendered;
+    if ((!stripActivity || !root.querySelector(activityNodes)) && (rendered || document.visibilityState !== 'hidden')) return rendered;
     // ChatGPT can hide the mounted transcript with an inherited visibility:hidden
     // while our WebView is hidden. innerText then loses even an already submitted
     // turn. Project only this message's DOM, retaining line boundaries and omitting
@@ -588,6 +615,7 @@
       if (node.nodeType === Node.TEXT_NODE) { append(node.textContent || ''); return; }
       if (node.nodeType !== Node.ELEMENT_NODE) return;
       const tag = node.tagName.toLowerCase();
+      if (stripActivity && node.matches(activityNodes)) return;
       if (['button','script','style','svg','img','input','textarea','select'].includes(tag) ||
           node.matches('[aria-hidden="true"],[hidden],.sr-only') || getComputedStyle(node).display === 'none') return;
       if (tag === 'br') { append('\n'); return; }

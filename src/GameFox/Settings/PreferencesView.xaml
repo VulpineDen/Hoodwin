@@ -36,8 +36,8 @@
               <StackPanel>
                 <CheckBox x:Name="OverlayEnabled" Content="Enable overlay and hotkeys" AutomationProperties.Name="Enable overlay and hotkeys"/>
                 <TextBlock Text="Enable the in-game overlay and its keyboard shortcuts." Margin="27,0,0,5" Style="{StaticResource Help}"/>
-                <CheckBox x:Name="Experimental" Content="Experimental Text Render" AutomationProperties.Name="Experimental Text Render"/>
-                <TextBlock Text="Use the experimental text renderer for in-game chat." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <CheckBox x:Name="Experimental" Content="Coloured emoji" AutomationProperties.Name="Coloured emoji"/>
+                <TextBlock Text="Show coloured emoji in drafts, chat history and response popups." Margin="27,0,0,5" Style="{StaticResource Help}"/>
                 <CheckBox x:Name="MinimizeReady" Content="Automatically minimize to tray" AutomationProperties.Name="Automatically minimize to tray"/>
                 <TextBlock Text="Hide the main window and show a ready notification when the background handshake starts." Margin="27,0,0,5" Style="{StaticResource Help}"/>
                 <TextBlock x:Name="GeneralMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
@@ -59,6 +59,8 @@
                   </StackPanel>
                 </DockPanel>
                 <TextBlock x:Name="TimeoutMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
+                <CheckBox x:Name="CompressImages" Content="Compress images before sending" AutomationProperties.Name="Compress images before sending"/>
+                <TextBlock x:Name="CompressionMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
           </StackPanel>
@@ -73,9 +75,18 @@
               <StackPanel>
                 <CheckBox x:Name="AutoScroll" Content="Auto-scroll" AutomationProperties.Name="Auto-scroll"/>
                 <TextBlock Text="Follow new messages and responses in chat." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <CheckBox x:Name="AnimatePopup" Content="Animate response popup" AutomationProperties.Name="Animate response popup"/>
+                <CheckBox x:Name="CtrlEnterToSend" Content="Use Ctrl+Enter to send" AutomationProperties.Name="Use Ctrl+Enter to send"/>
+                <TextBlock Text="When enabled, Enter inserts a new line in chat." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <CheckBox x:Name="TranslucentMessages" Content="Translucent message backgrounds" AutomationProperties.Name="Translucent message backgrounds"
+                          ToolTip="Match the backgrounds of messages and the input field to the chat window's transparency."/>
                 <CheckBox x:Name="HidePrefix" Content="Hide game prefix in chat" AutomationProperties.Name="Hide game prefix in chat"/>
                 <CheckBox x:Name="Hdr" Content="HDR correction" AutomationProperties.Name="HDR correction"/>
                 <TextBlock Text="Use the same correction as the capture preview." Margin="27,0,0,5" Style="{StaticResource Help}"/>
+                <DockPanel Margin="27,4,0,6">
+                  <ComboBox x:Name="PopupPosition" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Response popup position"/>
+                  <Label Content="Response popup position" Target="{Binding ElementName=PopupPosition}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
+                </DockPanel>
                 <TextBlock x:Name="OverlayMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>

@@ -50,9 +50,9 @@ internal static class RegionSelfTest
         using var owner = new OverlayController(controller, processes, _ => { }, (_, _) => new(image), Path.Combine(directory, "region-capture.jsonl"));
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         T? Field<T>(string name) => (T?)typeof(OverlayController).GetField(name, flags)!.GetValue(owner);
-        game.Show(); Native.SetForegroundWindow(game.Handle);
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, new AttachedWindow(game.Handle, processes.Process));
         if (Environment.GetCommandLineArgs().Contains("--wait-for-test-focus")) {
+            game.Show(); Native.SetForegroundWindow(game.Handle);
             // Optional explicit activation for desktops that deny background test
             // launches foreground access. This does not change product focus policy.
             await Task.Delay(500);
@@ -62,7 +62,7 @@ internal static class RegionSelfTest
                 await Task.Delay(50);
             }
             await Task.Delay(200);
-        }
+        } else await FixtureForeground.ShowAndActivateAsync(game);
         async Task<(Task task, RegionSelection selector)> Open()
         {
             Native.SetForegroundWindow(game.Handle);
@@ -100,6 +100,16 @@ internal static class RegionSelfTest
         var draft = Field<ScreenshotDraft>("screenshot");
         Check("selection hands cropped memory to existing preview without Send", draft?.Image.Source == "region" && Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
         typeof(OverlayController).GetMethod("CancelScreenshot", flags)!.Invoke(owner, null);
+        var moved = await Open();
+        var gameBounds = game.Bounds;
+        var timer = Field<System.Windows.Forms.Timer>("timer")!;
+        timer.Stop();
+        game.Left += 30;
+        try {
+            await moved.task.WaitAsync(TimeSpan.FromSeconds(2));
+            Check("moving the game cancels the frozen selection without polling or opening preview",
+                await moved.selector.Result == null && !moved.selector.IsVisible && !Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
+        } finally { game.Bounds = gameBounds; timer.Start(); }
         var off = await Open(); controller.SetOverlay(false); await off.task;
         Check("Overlay Off cancels selection and releases temporary image", await off.selector.Result == null && Field<CaptureOperation>("activeCapture") == null && Field<ScreenshotDraft>("screenshot") == null && !off.selector.IsVisible);
         controller.SetOverlay(true);

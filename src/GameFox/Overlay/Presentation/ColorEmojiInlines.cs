@@ -28,7 +28,7 @@ internal static class ColorEmojiInlines
             }
             Flush();
             // Emoji.Wpf treats every non-black Foreground as a solid tint shader.
-            // Opt out locally so the message's white/blue text cannot erase glyph colors.
+            // Opt out locally to preserve the glyph colors.
             var inline = new Emoji.Wpf.EmojiInline { Foreground = System.Windows.Media.Brushes.Black, Text = value };
             // Follow the actual paragraph metrics, including inherited user font and headings.
             BindingOperations.SetBinding(inline, TextElement.FontSizeProperty, new System.Windows.Data.Binding(nameof(Paragraph.FontSize)) { Source = paragraph });

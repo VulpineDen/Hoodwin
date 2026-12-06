@@ -556,6 +556,25 @@ internal sealed class WebViewHarness : Form
         UserCheck("active ownership remains on its original ID after later repeated text", (await Call("inspect", ordinary)).GetProperty("messageId").GetString() == "new-user");
         var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text, baselineIds = ordinary.baselineIds };
         UserCheck("active message ID cannot use a later answer", (await Call("inspect", anchored)).GetProperty("text").GetString() == "Partial\nresponse");
+        await Eval("document.querySelector('[data-turn-key=later]').insertAdjacentHTML('beforeend','<div data-testid=image-gen-loading-game-board>Game</div>')");
+        var media = new ResponseMedia();
+        var row = new ChatTurn("ordinary", id, ordinary.text) { AgentName = "Nova" };
+        async Task SampleActivity(string markup, AgentActivity expected, string expectedText = "")
+        {
+            await Eval("document.querySelector('[data-turn-key=current] [data-message-author-role=assistant]').innerHTML=" + JsonSerializer.Serialize(markup));
+            var sample = media.Read(await Call("inspect", anchored), false);
+            row.ApplyResponse(sample, []);
+            UserCheck("owned web activity " + expected + " preserves the answer body [" + expectedText + "]",
+                row.Activity.Kind == expected && row.Response == expectedText && sample.Images.Length == 0);
+        }
+        await SampleActivity("<span data-response-starting aria-live=polite><span aria-hidden=true>Thinking</span></span>", AgentActivity.Thinking);
+        await SampleActivity("<span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb);
+        await SampleActivity("<span data-response-starting>Searched the web</span><span aria-live=polite data-markdown-copy>Analyzing</span>", AgentActivity.Analyzing);
+        await SampleActivity("<span aria-live=polite data-markdown-copy>Analyzed</span>", AgentActivity.Waiting);
+        await SampleActivity("<div aria-busy=true aria-label='Generating image'>Generating image</div>", AgentActivity.GeneratingImage);
+        await SampleActivity("<div data-testid=image-gen-loading-game-board><img src=x>Creating image</div>", AgentActivity.GeneratingImage);
+        await SampleActivity("<div class=markdown>Thinking</div>", AgentActivity.Writing, "Thinking");
+        await SampleActivity("<div class=markdown>Thinking</div><span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb, "Thinking");
     }
     async Task ComparisonChecks() {
         const string chat = "12345678-1234-1234-1234-123456789abc";

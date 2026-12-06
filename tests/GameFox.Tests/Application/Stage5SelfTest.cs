@@ -29,6 +29,7 @@ internal static class Stage5SelfTest
             using var jpegStream = new MemoryStream(encoded.Bytes); using var decodedJpeg = new Bitmap(jpegStream);
             Check("large PNG falls back to genuine JPEG under limit at original resolution", encoded.Mime == "image/jpeg" && encoded.Name.EndsWith(".jpg") && encoded.Bytes.Length <= ImageSelection.MaxBytes &&
                 decodedJpeg.RawFormat.Guid == System.Drawing.Imaging.ImageFormat.Jpeg.Guid && decodedJpeg.Size == noisy.Size && !encoded.Resized);
+            ImageCompressionChecks.Run(noisy, Check);
         }
         using var bitmap = new Bitmap(640, 360);
         using (var graphics = Graphics.FromImage(bitmap)) { graphics.Clear(Color.MidnightBlue); graphics.FillRectangle(Brushes.CornflowerBlue, 40, 40, 180, 100); graphics.FillEllipse(Brushes.Orange, 340, 120, 180, 180); }
@@ -41,6 +42,7 @@ internal static class Stage5SelfTest
         var settingsPath = Path.Combine(directory, "stage5-settings.json");
         var store = new SettingsStore(settingsPath);
         File.WriteAllText(settingsPath, JsonSerializer.Serialize(new { ConversationId = Chat, AttachHotkey = new HotkeySpec(3, (int)Keys.F10), BlockGameInput = true }));
+        Check("older profiles enable optional compression by default", store.Load().CompressImagesBeforeSending);
         Check("old settings migrate without conflicting with an existing F10 binding", store.Load().ScreenshotHotkey == new HotkeySpec(3, (int)Keys.F11));
         store.Save(new() { ConversationId = Chat });
         using var controller = ControllerFixture.Create(browser, store,
@@ -140,9 +142,7 @@ internal static class Stage5SelfTest
         void Escape() => preview.RaiseEvent(new System.Windows.Input.KeyEventArgs(
             System.Windows.Input.Keyboard.PrimaryDevice, System.Windows.PresentationSource.FromVisual(preview), 0, System.Windows.Input.Key.Escape)
             { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
-        game.Show();
-        // Let WinForms finish showing the fixture before requesting foreground.
-        await Task.Delay(100); game.Activate(); Native.SetForegroundWindow(game.Handle);
+        await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process);
         Check($"synthetic target ready (valid={target.Valid(processes)}, visible={Native.IsWindowVisible(game.Handle)}, iconic={Native.IsIconic(game.Handle)}, foregroundPid={Native.ProcessId(Native.GetForegroundWindow())}, fixturePid={Environment.ProcessId})",
             target.Valid(processes) && Native.IsWindowVisible(game.Handle) && !Native.IsIconic(game.Handle) && Native.GetForegroundWindow() == game.Handle);
@@ -217,16 +217,17 @@ internal static class Stage5SelfTest
         firstDraft = Field<ScreenshotDraft>("screenshot"); int retainedCaptures = captures;
         await Open(); Check("repeat hotkey preserves the same screenshot", captures == retainedCaptures && ReferenceEquals(firstDraft, Field<ScreenshotDraft>("screenshot")));
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        Check("Alt+Tab hides preview without losing its draft", !preview.IsVisible && ReferenceEquals(firstDraft, Field<ScreenshotDraft>("screenshot")));
+        Check("background preview stays visible without losing its draft or intercepting the peer's input", preview.IsVisible && !shield.IsVisible && Native.GetForegroundWindow() == other.Handle && ReferenceEquals(firstDraft, Field<ScreenshotDraft>("screenshot")));
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("return restores preview without taking game focus or recapturing", preview.IsVisible && Native.GetForegroundWindow() == game.Handle && captures == retainedCaptures && ReferenceEquals(firstDraft, Field<ScreenshotDraft>("screenshot")));
         OutsideClick();
         Native.SetForegroundWindow(other.Handle); Call("TrackVisibility"); Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("outside click after restoration cancels preview without restoring it later", !preview.IsVisible && Field<ScreenshotDraft?>("screenshot") == null);
-        await Open(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
+        await Open(); Native.SetForegroundWindow(other.Handle); game.WindowState = FormWindowState.Minimized; Call("TrackVisibility");
         firstDraft = Field<ScreenshotDraft>("screenshot"); retainedCaptures = captures;
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target with { Handle = other.Handle }); Call("TrackVisibility");
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target);
+        game.WindowState = FormWindowState.Normal;
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("target change clears suspended preview restoration without losing its draft", !preview.IsVisible && ReferenceEquals(firstDraft, Field<ScreenshotDraft>("screenshot")));
         await Open(); controller.SetOverlay(false);
@@ -255,7 +256,7 @@ internal static class Stage5SelfTest
         browser.UploadReady.TrySetResult(true); await sending; browser.UploadReady = null;
         Check("shared upload completes exactly one send", !controller.Busy && browser.Sends == sends + 1 && conversation.Pending == null && conversation.History.Last().Complete);
         sends = browser.Sends;
-        await Open(); Call("AttachScreenshot"); browser.Uncertain = true;
+        await Open(); Call("AttachScreenshot", false); browser.Uncertain = true;
         await chat.SendComposerAsync(); owner.CloseChat();
         Check("uncertain screenshot remains locally owned until explicit Reconnect", !preview.IsVisible && Field<ScreenshotDraft?>("screenshot") == null && conversation.Pending?.MayHaveSent == true);
         browser.Uncertain = false; sends = browser.Sends; calls = browser.UserCalls; services = browser.Services;
@@ -265,7 +266,7 @@ internal static class Stage5SelfTest
         await controller.AttachAsync(processes.Process);
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target);
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
-        await Open(); Call("AttachScreenshot"); browser.Pause = true; browser.Release = new();
+        await Open(); Call("AttachScreenshot", false); browser.Pause = true; browser.Release = new();
         var streaming = chat.SendComposerAsync(); owner.CloseChat();
         for (int i = 0; i < 100 && !streaming.IsCompleted && conversation.History.LastOrDefault()?.Response != "First increment"; i++) await Task.Delay(10);
         Check("a newly captured image starts exactly one active stream after reattachment", controller.Busy && browser.Sends == sends + 1 && browser.UserCalls == calls + 1);
@@ -293,7 +294,7 @@ internal static class Stage5SelfTest
         var held = Field<ScreenshotDraft>("screenshot");
         Check("screenshot identity rejects another chat or target", !held.Matches("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", target) && !held.Matches(Chat, target with { Handle = other.Handle }));
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target with { Handle = other.Handle });
-        Call("AttachScreenshot"); Check("target change blocks a retained screenshot attachment", browser.Sends == sends && ReferenceEquals(held, Field<ScreenshotDraft>("screenshot")));
+        Call("AttachScreenshot", false); Check("target change blocks a retained screenshot attachment", browser.Sends == sends && ReferenceEquals(held, Field<ScreenshotDraft>("screenshot")));
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target); Call("TrackVisibility");
         // Render an independent small-display preview so the owner's timer cannot reposition it.
         var small = new ScreenshotPreview { Width = 560, Height = 420, ShowActivated = false };

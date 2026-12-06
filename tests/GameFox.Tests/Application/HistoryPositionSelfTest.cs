@@ -83,6 +83,30 @@ internal static class HistoryPositionSelfTest
             check("history position: upward scrolling does not oscillate during table hydration", visualDrift.Max() < 3);
             check("history position: table history remains virtualized", list.RealizedCount < 12);
             check("history position: assistant text is present from the first reopened frame without a blank interval", answersBeforeHide.Count > 0 && answersStable);
+            var placement = new ChatPlacementController(window, controller, () => (new Rectangle(-2000, 0, 900, 1300), 1d), () => { });
+            placement.Place();
+            var streaming = new ChatTurn("resizing-stream", chatId, "Stream while resizing") { Submitted = true };
+            user.Buffer.Add(streaming);
+            controller.SetChatAutoScroll(false);
+            var reading = user.History[20];
+            list.ReadTurn(reading); await Settle();
+            double ReadingY() => ((W.FrameworkElement)list.ItemContainerGenerator.ContainerFromItem(reading)).TranslatePoint(new(), list).Y;
+            var readingY = ReadingY();
+            placement.Begin(new(100, 100), resizing: true);
+            placement.Move(new(100, 232));
+            streaming.ApplyResponse("First fragment", []);
+            user.RefreshPresentation(); await Settle();
+            placement.End(false); await Settle();
+            check("history position: resizing during a stream keeps the visible reading turn at its previous screen position with Auto-scroll off",
+                Math.Abs(ReadingY() - readingY) < 3 && controller.Settings.ChatHeightDip == 792);
+            controller.SetChatAutoScroll(true); await Settle();
+            placement.Begin(new(100, 100), resizing: true);
+            placement.Move(new(100, 28));
+            streaming.ApplyResponse("First fragment\nSecond fragment", []);
+            user.RefreshPresentation(); await Settle();
+            placement.End(false); await Settle();
+            check("history position: resizing during a stream keeps the newest text in view with Auto-scroll on",
+                scroll.ScrollableHeight - scroll.VerticalOffset < 2 && controller.Settings.ChatHeightDip == 720);
         } finally { window.Close(); }
     }
     static async Task MouseSelection(Action<string, bool> check)

@@ -4,6 +4,17 @@ using System.Windows.Media.Imaging;
 internal static class Stage4SelfTest
 {
     const string Chat = "12345678-1234-1234-1234-123456789abc";
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern nint GetWindow(nint hwnd, uint command);
+
+    static bool Above(nint upper, nint lower)
+    {
+        const uint previousWindow = 3;
+        var seen = new HashSet<nint>();
+        for (nint window = GetWindow(lower, previousWindow); window != 0 && seen.Add(window); window = GetWindow(window, previousWindow))
+            if (window == upper) return true;
+        return false;
+    }
+
     public static async Task RunAsync(string directory, Action<string, bool> check, bool presentationOnly = false)
     {
         void Check(string name, bool pass) => check("stage 4: " + name, pass);
@@ -15,7 +26,17 @@ internal static class Stage4SelfTest
         ChatTurn? View() => state.Update(turns, selected, target, open, visible, 12, TimeSpan.FromSeconds(now));
         Check("service-only history never notifies", View() == null);
         var first = new ChatTurn("first", Chat, "Repeated question"); turns.Add(first);
-        Check("closing before first text tracks the waiting ordinary turn", View() == first && first.Response == "");
+        Check("closing chat during the wait keeps the response popup hidden", View() == null);
+        first.AgentName = "Sol";
+        first.ApplyResponse(new("", []) { Activity = new(AgentActivity.SearchingWeb, "search") }, []);
+        Check("confirmed pre-content activity uses the turn name and keeps the popup hidden",
+            first.ActivityText("Nova") == "Sol is searching the web…" && View() == null);
+        first.ApplyResponse(new("", []) { Activity = ActivitySignal.End("older-tool") }, []);
+        Check("an older tool completion preserves the current activity", first.Activity.Kind == AgentActivity.SearchingWeb);
+        first.Submitted = true; first.SentImage = new("sent", "ready"); first.Response = " \r\n";
+        Check("submission, outgoing media and whitespace do not reveal a response popup", View() == null);
+        first.Response = "Я";
+        Check("one visible character reveals the same waiting turn", View() == first);
         first.Response = "Line one\nLine two"; now = 600;
         Check("long pause in text does not start dismissal", View() == first);
         open = true;
@@ -34,14 +55,21 @@ internal static class Stage4SelfTest
         now = 620; visible = false; View(); visible = true;
         Check("off/on never resurrects expired response", View() == null);
         var second = new ChatTurn("second", Chat, "Repeated question"); turns.Add(second);
-        Check("identical consecutive question has its own notification identity", View() == second);
+        Check("an identical new question starts hidden", View() == null);
+        second.ResponseImages = [new("river", "loading")];
+        Check("image-only response stays hidden while the image is being generated", View() == null);
+        second.ResponseImages = [new("river", "ready")];
+        Check("the first received image reveals its own turn without a text caption", View() == second);
         now = 900;
         Check("old deadline cannot hide next streaming response", View() == second);
         second.Complete = true; View(); open = true; View(); open = false;
         Check("viewing completed response in chat consumes notification", View() == null);
-        var third = new ChatTurn("third", Chat, "Third"); turns.Add(third); View(); open = true; third.Complete = true; View(); open = false;
+        var third = new ChatTurn("third", Chat, "Third"); turns.Add(third); View();
+        third.ResponseImages = [new("map", "unavailable") { UnavailableReason = "View this image in the provider." }];
+        Check("a final image availability notice can be displayed on its own", View() == third);
+        open = true; third.Complete = true; View(); open = false;
         Check("completion in open chat is not replayed on close", View() == null);
-        var fourth = new ChatTurn("fourth", Chat, "Fourth"); turns.Add(fourth); View(); target = "game-b";
+        var fourth = new ChatTurn("fourth", Chat, "Fourth") { Response = "Partial answer" }; turns.Add(fourth); View(); target = "game-b";
         Check("target change drops unrelated notification without altering history", View() == null && turns.Count == 4);
         target = "game-a";
         Check("returning to prior target does not replay old turn", View() == null);
@@ -49,13 +77,20 @@ internal static class Stage4SelfTest
         Check("selected-chat round trip does not replay history", View() == null);
         target = null; View(); target = "game-a";
         Check("target exit and explicit reattachment do not resurrect old turn", View() == null);
+        var empty = new ChatTurn("empty", Chat, "Question"); turns.Add(empty); View();
+        empty.GenerationComplete = empty.Complete = true;
+        Check("completion alone never creates a popup", View() == null);
 
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "fixture-game") };
         var store = new SettingsStore(Path.Combine(directory, "stage4-settings.json"));
+        Check("new settings place the popup at bottom right", store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
+        Check("new settings animate response popups", store.Load().AnimateResponsePopup);
         // Existing settings without the new property must retain a valid default.
         File.WriteAllText(Path.Combine(directory, "stage4-settings.json"), "{\"ConversationId\":\"" + Chat + "\"}");
         Check("legacy settings default to twelve seconds", store.Load().ResponseNotificationSeconds == 12);
+        Check("upgraded profiles animate response popups", store.Load().AnimateResponsePopup);
+        Check("legacy settings place the popup at bottom right", store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
         var conversation = new UserConversation(browser, Path.Combine(directory, "stage4-user.json"));
         using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "stage4-service.json")),
@@ -89,6 +124,15 @@ internal static class Stage4SelfTest
             Check("real ordinary progress reaches closed-chat presentation", shown == conversation.History.Single() && shown.Response == "First increment");
             chat.Show(); Observe();
             Check("opening chat retains active receipt and draft", shown == null && controller.Busy && conversation.Draft.Contains("second line"));
+            var writingTurn = conversation.History.Single();
+            notification.Present(writingTurn, true, "F9", 1920, 1080, "Other agent");
+            notification.Show(); notification.UpdateLayout(); chat.UpdateLayout();
+            string writing = (writingTurn.AgentName ?? controller.AgentName) + " is writing…";
+            bool ShowsWriting(System.Windows.DependencyObject window) => MemorySelfTest.Visuals(window)
+                .OfType<System.Windows.Controls.TextBlock>().Any(label => label.Text == writing);
+            Check("the visible chat and popup share the turn's writing label and keep its answer",
+                ShowsWriting(chat) && ShowsWriting(notification) && writingTurn.Response == "First increment");
+            notification.Hide();
             chat.Hide(); Observe();
             controller.SetOverlay(false);
             Check("Off hides presentation while same operation continues", shown == null && controller.Busy && browser.Sends == 1);
@@ -98,7 +142,12 @@ internal static class Stage4SelfTest
             Check("completed response shares history without new send or handshake", shown?.Complete == true && browser.Sends == 1 && browser.Services == 2 && conversation.Draft.Contains("second line"));
 
             var foreground = Native.GetForegroundWindow();
-            notification.Present(shown!, false, "Ctrl+Alt+F9", 1920, 1080); notification.Show();
+            notification.Present(new ChatTurn("first-markdown", Chat, "Question") { Response = "Я", ResponseMarkdown = true },
+                true, "F9", 1920, 1080);
+            notification.Show(); notification.UpdateLayout();
+            Check("the first Markdown character is present on initial layout",
+                MemorySelfTest.Visuals(notification).OfType<RichResponseText>().Single().Text == "Я");
+            notification.Present(shown!, false, "Ctrl+Alt+F9", 1920, 1080);
             await Task.Delay(40); notification.UpdateLayout();
             var styles = Native.GetWindowLong(notification.Handle, -20);
             Check("response window preserves focus and native passthrough styles", Native.GetForegroundWindow() == foreground && (styles & 0x08000020) == 0x08000020 &&
@@ -134,7 +183,10 @@ internal static class Stage4SelfTest
 
             browser.Pause = false; browser.Interrupt = true;
             await controller.SendTextAsync("Recover this"); now += 600; Observe();
-            Check("interruption retains partial notification without successful timeout", shown != null && !shown.Complete && conversation.Pending != null && controller.State == ConnectionState.ServiceError);
+            browser.LastProgress!(new("Late answer", []) { Activity = new(AgentActivity.SearchingWeb) });
+            Check("interruption retains the last owned content and rejects late activity with its receipt still pending",
+                shown is { Complete: false, Response: "First increment", Activity.Kind: AgentActivity.Waiting } &&
+                conversation.Pending != null && controller.State == ConnectionState.ServiceError);
             var interrupted = shown; int sends = browser.Sends, calls = browser.UserCalls;
             browser.Interrupt = false; await controller.RefreshAsync();
             Check("Reconnect retires the interrupted notification without reading or resending its response",
@@ -146,6 +198,7 @@ internal static class Stage4SelfTest
         }
         // Exercise the actual owner using only fixture windows from this test process.
         if (presentationOnly) return;
+        await PopupMotionChecks.RunAsync(Check);
         await controller.AttachAsync(processes.Process);
         // Seed attachment after capture: production capture intentionally rejects our own HWND.
         controller.SetHotkeys(new(7, (int)Keys.F21), new(7, (int)Keys.F22), false);
@@ -155,13 +208,78 @@ internal static class Stage4SelfTest
         T Field<T>(string name) => (T)typeof(OverlayController).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(owner)!;
         void Call(string name, params object[] args) => typeof(OverlayController).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(owner, args);
         var ownerChat = Field<ChatOverlay>("chat"); var ownerResponse = Field<ResponseToast>("response"); var ownerStatus = Field<StatusToast>("toast");
-        game.Show(); Native.SetForegroundWindow(game.Handle);
+        await FixtureForeground.ShowAndActivateAsync(game);
         typeof(OverlayController).GetField("target", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(owner, new AttachedWindow(game.Handle, processes.Process));
         Call("TrackVisibility");
-        browser.Pause = true; browser.Release = new();
+        browser.Pause = true; browser.Release = new(); browser.FirstReplyReady = new();
         var active = controller.SendTextAsync("Owner integration response");
-        await Task.Delay(40);
-        Check("owner displays stream on foreground target without taking focus", ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
+        for (int i = 0; i < 200 && conversation.History.LastOrDefault() is not { Text: "Owner integration response", Submitted: true }; i++) await Task.Delay(10);
+        Call("TrackTarget");
+        Check("confirmed thinking reaches the ordinary turn while its popup stays hidden until first content",
+            conversation.History.Last() is { Submitted: true, Response: "", Activity.Kind: AgentActivity.Thinking } &&
+            controller.Busy && !ownerResponse.IsVisible);
+        browser.FirstReplyReady.SetResult(true);
+        for (int i = 0; i < 200 && !ownerResponse.IsVisible; i++) await Task.Delay(10);
+        Check($"owner displays stream on foreground target without taking focus (game foreground={Native.GetForegroundWindow() == game.Handle}, " +
+            $"response visible={ownerResponse.IsVisible})", ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
+        Call("Notify", "Synthetic in-game notice", 2);
+        var client = Native.ClientBounds(game.Handle)!.Value;
+        Check("owner places both notices inside the full attached client before reveal",
+            ownerStatus.IsVisible && Native.WindowBounds(ownerStatus.Handle) is { } statusFrame && client.Contains(statusFrame) &&
+            Native.WindowBounds(ownerResponse.Handle) is { } responseFrame && client.Contains(responseFrame));
+        var preferences = new GameFox.Desktop.PreferencesView(controller, () => { });
+        try {
+            preferences.OverlayTab.IsSelected = true;
+            var group = (System.Windows.Controls.StackPanel)preferences.AutoScroll.Parent;
+            Check("popup animation follows Auto-scroll in Chat and capture",
+                group.Children.OfType<System.Windows.Controls.CheckBox>().Take(2)
+                    .SequenceEqual([preferences.AutoScroll, preferences.AnimatePopup]) && preferences.AnimatePopup.IsChecked == true);
+            preferences.AnimatePopup.IsChecked = false;
+            Check("Preferences disables and saves animation on the live response", !ownerResponse.Animate &&
+                ownerResponse.IsVisible && !store.Load().AnimateResponsePopup && conversation.Pending != null);
+            preferences.AnimatePopup.IsChecked = true;
+            Check("Preferences re-enables popup animation in the same game", ownerResponse.Animate && store.Load().AnimateResponsePopup);
+            var selector = preferences.PopupPosition;
+            var choices = selector.Items.Cast<System.Windows.Controls.ComboBoxItem>().ToArray();
+            Check("Preferences starts with Bottom right and offers three positions",
+                selector.SelectedItem is System.Windows.Controls.ComboBoxItem { Tag: ResponsePopupPosition.BottomRight } &&
+                choices.Select(choice => choice.Content)
+                    .SequenceEqual(["Bottom left", "Bottom center", "Bottom right"]));
+            var usable = PassiveOverlayPlacement.Inset(client, Native.GetDpiForWindow(ownerResponse.Handle) / 96d);
+            var targetBefore = Field<AttachedWindow>("target");
+            var gameBefore = controller.Games!.Current;
+            var pendingBefore = conversation.Pending;
+            var windowBefore = ownerResponse.Handle;
+            int callsBefore = browser.Services;
+            int sendsBefore = browser.Sends;
+            selector.SelectedItem = choices.Single(choice => choice.Tag is ResponsePopupPosition.BottomLeft);
+            Check("Preferences moves an active response to the left without reconnecting or reattaching",
+                Native.WindowBounds(windowBefore) is { } left && left.Left == usable.Left && left.Bottom == usable.Bottom &&
+                ownerResponse.IsVisible && ownerResponse.Handle == windowBefore && Native.GetForegroundWindow() == game.Handle &&
+                store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomLeft && pendingBefore != null &&
+                conversation.Pending == pendingBefore && controller.Busy && controller.Games.Current == gameBefore &&
+                Field<AttachedWindow>("target") == targetBefore && browser.Services == callsBefore && browser.Sends == sendsBefore);
+            selector.SelectedItem = choices.Single(choice => choice.Tag is ResponsePopupPosition.BottomCenter);
+            Check("Preferences centers the same response and saves the choice for restart",
+                Native.WindowBounds(windowBefore) is { } middle && Math.Abs(middle.Left + middle.Right - usable.Left - usable.Right) <= 1 &&
+                middle.Bottom == usable.Bottom && ownerResponse.IsVisible && conversation.Pending == pendingBefore &&
+                store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomCenter);
+        } finally { preferences.Release(); }
+        var fallbackTimer = Field<System.Windows.Forms.Timer>("timer");
+        var priorBounds = Native.WindowBounds(ownerResponse.Handle);
+        fallbackTimer.Stop();
+        try {
+            game.SetBounds(game.Left + 22, game.Top + 17, game.Width - 87, game.Height - 63);
+            bool Followed()
+            {
+                var newClient = Native.ClientBounds(game.Handle)!.Value;
+                return ownerResponse.IsVisible && ownerStatus.IsVisible &&
+                    Native.WindowBounds(ownerResponse.Handle) is { } reply && reply != priorBounds && newClient.Contains(reply) &&
+                    Native.WindowBounds(ownerStatus.Handle) is { } notice && newClient.Contains(notice);
+            }
+            for (int attempt = 0; attempt < 30 && !Followed(); attempt++) await Task.Delay(10);
+            Check("owner follows a move and resize with fallback polling disabled", Followed());
+        } finally { fallbackTimer.Start(); }
         Call("OnHotkey", 2, game.Handle);
         Check("chat hotkey immediately transfers presentation without stopping receipt", ownerChat.IsVisible && !ownerResponse.IsVisible && controller.Busy);
         conversation.Draft = "Preserve this draft across Alt+Tab";
@@ -172,7 +290,7 @@ internal static class Stage4SelfTest
         Check("chat outside click preserves draft and ongoing response", !ownerChat.IsVisible && !inputShield.IsVisible && ownerResponse.IsVisible && controller.Busy && conversation.Draft.Contains("across Alt+Tab") && Native.GetForegroundWindow() == game.Handle);
         Call("OnHotkey", 2, game.Handle);
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        Check("open chat suspends outside the game while its response continues", !ownerChat.IsVisible && !ownerResponse.IsVisible && controller.Busy);
+        Check("the open chat follows its game into the background while its response continues", ownerChat.IsVisible && !inputShield.IsVisible && !ownerResponse.IsVisible && controller.Busy && Native.GetForegroundWindow() == other.Handle);
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("return restores chat draft without taking game focus", ownerChat.IsVisible && !ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle && conversation.Draft.Contains("across Alt+Tab") && controller.Busy);
         ownerChat.FocusComposer();
@@ -182,7 +300,11 @@ internal static class Stage4SelfTest
         owner.CloseChat();
         Check("closing chat returns focus and resumes mini window", !ownerChat.IsVisible && ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        Check("Alt+Tab hides all in-game windows while receiving", !ownerChat.IsVisible && !ownerResponse.IsVisible && !ownerStatus.IsVisible && controller.Busy);
+        Call("Notify", "Synthetic background notice", 2);
+        Check("the background game keeps live response and newly shown status below the other window", !ownerChat.IsVisible &&
+            ownerResponse.IsVisible && ownerStatus.IsVisible && controller.Busy && Native.GetForegroundWindow() == other.Handle &&
+            Above(other.Handle, ownerResponse.Handle) && Above(ownerResponse.Handle, game.Handle) &&
+            Above(other.Handle, ownerStatus.Handle) && Above(ownerStatus.Handle, game.Handle));
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         Check("return to target restores response without opening chat", ownerResponse.IsVisible && !ownerChat.IsVisible);
         controller.SetOverlay(false);
@@ -194,10 +316,7 @@ internal static class Stage4SelfTest
         game.WindowState = FormWindowState.Minimized; Call("TrackVisibility");
         Check("minimized target hides notification", !ownerResponse.IsVisible);
         game.WindowState = FormWindowState.Normal; await Task.Delay(250); Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
-        // Windows may refuse foreground acquisition after minimize. Never bypass that policy.
-        bool regainedFocus = Native.GetForegroundWindow() == game.Handle;
-        Check("restored target respects actual foreground (regained=" + regainedFocus + ")",
-            !Native.IsIconic(game.Handle) && Native.HasClientArea(game.Handle) && ownerResponse.IsVisible == regainedFocus && controller.Busy);
+        Check("restoring the target resumes its live response", !Native.IsIconic(game.Handle) && Native.HasClientArea(game.Handle) && ownerResponse.IsVisible && controller.Busy);
         Native.SetWindowPos(game.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0416); Call("TrackVisibility");
         Check("zero-size target cannot show overlays", !Native.HasClientArea(game.Handle) && !ownerResponse.IsVisible && !ownerStatus.IsVisible);
         game.ClientSize = new Size(800, 600); Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");

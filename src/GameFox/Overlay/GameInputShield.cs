@@ -13,7 +13,7 @@ internal sealed class GameInputShield : W.Window
         const byte hitTestAlpha = 1;
         WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
         AllowsTransparency = true; ShowActivated = false; ShowInTaskbar = false;
-        Topmost = true; Focusable = false;
+        Focusable = false;
         // Zero-alpha pixels are click-through for layered HWNDs. One alpha step
         // provides a hit-test surface without a visible scrim.
         Background = new M.SolidColorBrush(M.Color.FromArgb(hitTestAlpha, 0, 0, 0));
@@ -27,13 +27,19 @@ internal sealed class GameInputShield : W.Window
         PreviewMouseUp += (_, e) => { e.Handled = true; OutsideClicked?.Invoke(); };
         PreviewMouseWheel += (_, e) => { e.Handled = true; };
     }
-    public void Place(Rectangle bounds, IntPtr panel)
+    public void Place(Rectangle bounds)
     {
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        Native.SetWindowPos(handle, panel, bounds.X, bounds.Y, bounds.Width, bounds.Height, Native.NoActivate);
-        if (!IsVisible) Show();
-        // Show can raise a topmost HWND. Put it immediately behind the input panel.
-        Native.SetWindowPos(handle, panel, bounds.X, bounds.Y, bounds.Width, bounds.Height, Native.NoActivate);
+        Position();
+        if (IsVisible) return;
+        Show();
+        Position();
+
+        void Position()
+        {
+            if (Native.WindowBounds(handle) != bounds)
+                Native.SetWindowPos(handle, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, Native.NoActivate | Native.NoZOrder);
+        }
     }
     static IntPtr Hook(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {

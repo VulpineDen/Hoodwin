@@ -69,7 +69,13 @@ internal static class CodexChecks
             await controller.AttachAsync(processes.Process);
             var fragments = new List<string>();
             feed.Changed += () => { if (feed.History.LastOrDefault() is { } turn) fragments.Add(turn.Response); };
-            await controller.SendTextAsync("Question");
+            using (var trace = new TurnActivityTrace(feed))
+            {
+                await controller.SendTextAsync("Question");
+                check("Owned Codex items publish reasoning, search, editing, command and writing in order",
+                    trace.Settled(AgentActivity.Thinking, AgentActivity.SearchingWeb, AgentActivity.EditingFiles,
+                        AgentActivity.RunningCommand, AgentActivity.Writing));
+            }
             using var pixels = new Bitmap(320, 180);
             using var drawing = Graphics.FromImage(pixels);
             using var png = new MemoryStream();
@@ -100,7 +106,8 @@ internal static class CodexChecks
             check("Streaming exposes the owned answer fragment and excludes commentary, partial answers and other turns",
                 fragments.Contains("Owned") && !fragments.Any(x => x.Contains("PRIVATE") || x.Contains("INTERIM") || x.Contains("FOREIGN")));
             var loading = false;
-            feed.Changed += () => loading |= feed.History.LastOrDefault()?.ResponseImages.Any(image => image.State == "loading") == true;
+            feed.Changed += () => loading |= feed.History.LastOrDefault() is { Activity.Kind: AgentActivity.GeneratingImage } row &&
+                row.ResponseImages.Any(image => image.State == "loading");
             foreach (var modeName in new[] { "media-inline", "media-file", "media-missing" })
             {
                 Mode(modeName);

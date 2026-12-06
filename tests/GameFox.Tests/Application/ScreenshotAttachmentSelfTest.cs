@@ -48,10 +48,27 @@ internal static class ScreenshotAttachmentSelfTest
             preview = Field<ScreenshotPreview>(owner, "preview")!;
             attach = Field<C.Button>(preview, "attach")!; cancel = Field<C.Button>(preview, "cancel")!;
         }
-        game.Show(); await Task.Delay(100);
-        // The hidden process startup flag can suppress the fixture's first native Show.
-        game.Hide(); game.Show(); game.Activate(); Native.SetForegroundWindow(game.Handle);
+        await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process); Set(owner, "target", target);
+        bool PreviewUsesClientFrame() => Native.ClientBounds(game.Handle) is { } client &&
+            ScreenshotPreview.Frame(client) is { } frame && Native.WindowBounds(preview.Handle) == frame;
+        async Task CheckTracking(string mode)
+        {
+            var timer = Field<System.Windows.Forms.Timer>(owner, "timer")!;
+            var shield = Field<GameInputShield>(owner, "inputShield")!;
+            var original = game.Bounds;
+            var originalPreview = Native.WindowBounds(preview.Handle);
+            var foreground = Native.GetForegroundWindow();
+            timer.Stop();
+            try {
+                game.SetBounds(original.Left + 31, original.Top + 24, original.Width - 56, original.Height - 38);
+                bool Followed() => preview.IsVisible && PreviewUsesClientFrame() &&
+                    shield.IsVisible && Native.WindowBounds(shield.Handle) == Native.ClientBounds(game.Handle);
+                for (int attempt = 0; attempt < 50 && !Followed(); attempt++) await Task.Delay(10);
+                Check(mode + " and input shield follow a move and resize without polling",
+                    Followed() && Native.WindowBounds(preview.Handle) != originalPreview && Native.GetForegroundWindow() == foreground);
+            } finally { game.Bounds = original; timer.Start(); }
+        }
         controller.SetOverlay(true);
         var response = Field<ResponseToast>(owner, "response")!;
         var hotkeyWindow = Field<OverlayHotkeys>(owner, "hotkeys")!.Handle;
@@ -77,6 +94,7 @@ internal static class ScreenshotAttachmentSelfTest
             Check(scenario + " opens preview on the first hotkey",
                 origin == (openChat ? chat.Handle : game.Handle) && captureCount == before + 1 && preview.IsVisible &&
                 !chat.IsVisible && !response.IsVisible && composer.Text == "Keep this capture draft" && browser.Sends == 0);
+            Check(scenario + " centers preview over the visible game client", PreviewUsesClientFrame());
             var phases = File.ReadLines(captureLog).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToList();
             var hiding = phases.Last(p => p.GetProperty("phase").GetString() == "before-hide").GetProperty("ownWindows").EnumerateArray().ToArray();
             var hidden = phases.Last(p => p.GetProperty("phase").GetString() == "after-hide");
@@ -85,6 +103,7 @@ internal static class ScreenshotAttachmentSelfTest
                 hiding.Single(w => w.GetProperty("role").GetString() == "response").GetProperty("wpfVisible").GetBoolean() == showPopup &&
                 hidden.GetProperty("foreground").GetProperty("handle").GetString() == hidden.GetProperty("target").GetProperty("handle").GetString() &&
                 hidden.GetProperty("ownWindows").EnumerateArray().All(w => !w.GetProperty("native").GetProperty("visible").GetBoolean()));
+            if (before == 0) await CheckTracking("capture preview");
             Call("CancelScreenshot");
         }
         using (var switchedTo = new Form { Text = "Synthetic focus switch" }) {
@@ -171,10 +190,14 @@ internal static class ScreenshotAttachmentSelfTest
         for (int i = 0; i < 200 && Field<bool>(owner, "correcting"); i++) await Task.Delay(10);
         var selected = draft.Image;
         // A paste started earlier must not replace a newer explicit screenshot attachment.
-        var paste = (Task)typeof(ChatOverlay).GetMethod("PrepareAttachmentAsync", flags)!.Invoke(chat, [new Bitmap(oldPixels)])!;
+        var pasted = new W.DataObject();
+        using var pasteBytes = new MemoryStream(oldImage.Bytes, false);
+        pasted.SetData("PNG", pasteBytes, false);
+        composer.RaiseEvent(new W.DataObjectPastingEventArgs(pasted, false, "PNG"));
+        var paste = chat.PasteOperation;
         bool handledAtTransfer = false;
         var key = new I.KeyEventArgs(I.Keyboard.PrimaryDevice, W.PresentationSource.FromVisual(preview), 0, I.Key.Enter) { RoutedEvent = I.Keyboard.PreviewKeyDownEvent };
-        preview.AttachRequested += () => handledAtTransfer = key.Handled;
+        preview.AttachRequested += fromEnter => handledAtTransfer = fromEnter && key.Handled;
         preview.RaiseEvent(key);
         await paste;
         Check("Enter transfers exact corrected encoding, replaces image and preserves text without sending", handledAtTransfer && key.Handled && !preview.IsVisible && chat.IsVisible &&
@@ -208,7 +231,7 @@ internal static class ScreenshotAttachmentSelfTest
         browser.Release.TrySetResult(true); await send;
         Check("region capture attaches during streaming while shared Send stays blocked and preserves both payloads", sendBlocked && browser.Sends == sends + 1 && browser.LastRequest?.ImageBytes == regionImage.Bytes &&
             browser.LastRequest.SubmittedText == "[GameFox | game=preview-fixture] Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
-        draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot");
+        draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot", false);
         Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && Field<ScreenshotDraft>(owner, "screenshot") == draft && browser.Sends == sends + 1);
         Set(owner, "target", target); Call("CancelScreenshot");
 
@@ -261,6 +284,7 @@ internal static class ScreenshotAttachmentSelfTest
                 preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == selectedImage.CachedBitmap &&
                 attach.Visibility == W.Visibility.Collapsed && Field<C.CheckBox>(preview, "correction")!.Visibility == W.Visibility.Collapsed &&
                 (string)cancel.Content == "Close · Esc" && Field<ScreenshotDraft>(owner, "screenshot") == null && browser.Sends == viewerSends);
+            Check("viewing centers " + selectedImage.Id + " over the visible game client", PreviewUsesClientFrame());
             preview.HandleKey(I.Key.Escape, I.ModifierKeys.None); await Task.Delay(30);
             Check($"viewing close releases {selectedImage.Id} while preserving history, draft and reading position (opening drift={openedY - readingY:F2}, closing drift={slot.TranslatePoint(new(), history).Y - openedY:F2}, offset change={scroll.VerticalOffset - reading:F2})", !preview.IsVisible && chat.IsVisible &&
                 !preview.ViewingHistory && Field<HistoryImageCache.Lease>(preview, "imageLease") == null && Field<C.Image>(preview, "image")!.Source == null &&
@@ -269,10 +293,11 @@ internal static class ScreenshotAttachmentSelfTest
                 slot.IsVisible && Math.Abs(slot.TranslatePoint(new(), history).Y - readingY) < 1 && browser.Sends == viewerSends);
         }
         await OpenImage(turn.ResponseImages[1]);
+        await CheckTracking("history preview");
         var viewingBitmap = Field<C.Image>(preview, "image")!.Source;
         using var other = new Form { Text = "GameFox synthetic foreground", Size = new(240, 160) };
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        bool bothHidden = !preview.IsVisible && !chat.IsVisible && preview.ViewingHistory;
+        bool bothRetained = preview.IsVisible && chat.IsVisible && preview.ViewingHistory && !shield.IsVisible && Native.GetForegroundWindow() == other.Handle;
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
         for (int i = 0; i < 80 && Field<bool>(preview, "preparingNativeShow"); i++) await Task.Delay(10);
         ScreenshotCapture.DwmFlush();
@@ -281,7 +306,7 @@ internal static class ScreenshotAttachmentSelfTest
         var overlap = Rectangle.Intersect(chatBounds, previewBounds);
         var chatPoints = new[] { new Point(chatBounds.Left + 10, chatBounds.Top + 10), new Point(chatBounds.Right - 10, chatBounds.Top + 10),
             new Point(chatBounds.Left + 10, chatBounds.Bottom - 10), new Point(chatBounds.Right - 10, chatBounds.Bottom - 10) };
-        Check($"Alt+Tab restores viewer above chat without focus theft or another image (hidden={bothHidden}, preview={preview.IsVisible}, chat={chat.IsVisible}, focus={Native.GetForegroundWindow() == game.Handle}, same={Field<C.Image>(preview, "image")!.Source == viewingBitmap}, overlap={overlap}, hitPreview={WindowFromPoint(new(overlap.Left + overlap.Width / 2, overlap.Top + overlap.Height / 2)) == preview.Handle}, chatReachable={chatPoints.Any(point => !previewBounds.Contains(point) && WindowFromPoint(point) == chat.Handle)})", bothHidden && preview.IsVisible && chat.IsVisible &&
+        Check($"Alt+Tab keeps the viewer and chat open; returning keeps the same image above the chat (retained={bothRetained}, overlap={overlap})", bothRetained && preview.IsVisible && chat.IsVisible &&
             Native.GetForegroundWindow() == game.Handle && Field<C.Image>(preview, "image")!.Source == viewingBitmap &&
             overlap.Width > 0 && overlap.Height > 0 && WindowFromPoint(new(overlap.Left + overlap.Width / 2, overlap.Top + overlap.Height / 2)) == preview.Handle &&
             chatPoints.Any(point => !previewBounds.Contains(point) && WindowFromPoint(point) == chat.Handle));
@@ -384,7 +409,7 @@ internal static class ScreenshotAttachmentSelfTest
         var screen = Screen.PrimaryScreen!.WorkingArea;
         using var game = new Form { Text = "GameFox synthetic native preview backdrop", FormBorderStyle = FormBorderStyle.None,
             StartPosition = FormStartPosition.Manual, Bounds = screen, BackColor = Color.MidnightBlue };
-        game.Show(); game.Hide(); game.Show(); Native.SetForegroundWindow(game.Handle); await Task.Delay(80);
+        await FixtureForeground.ShowAndActivateAsync(game);
         int intermediateRaises = 0, positionEvents = 0; bool previewAbove = true;
         var orderSamples = new List<object>();
         int chatSwitchOldFrames = 0, chatSwitchFrames = 0;

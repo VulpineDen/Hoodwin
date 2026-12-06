@@ -25,14 +25,16 @@ internal static class GatewayResponseImages
             .Select(index => new ReceivedImage($"{provider}-image-{index}", "loading") { TextOffset = offsets[index] }).ToArray();
         if (images.Length > 0)
         {
-            update(new(caption, [.. images], Markdown: true));
+            // The owned terminal reply is already confirmed; only media delivery remains.
+            update(new(caption, [.. images], GenerationComplete: true, Markdown: true));
             for (int index = 0; index < images.Length; index++)
             {
                 token.ThrowIfCancellationRequested();
                 using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
                 budget.CancelAfter(DownloadBudget);
                 images[index] = (await download(index, images[index].Id, budget.Token)) with { TextOffset = offsets[index] };
-                if (index + 1 < images.Length && !token.IsCancellationRequested) update(new(caption, [.. images], Markdown: true));
+                if (index + 1 < images.Length && !token.IsCancellationRequested)
+                    update(new(caption, [.. images], GenerationComplete: true, Markdown: true));
             }
         }
         update(new(caption, images, GenerationComplete: true, Markdown: true));

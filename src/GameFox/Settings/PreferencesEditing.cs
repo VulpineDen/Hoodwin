@@ -52,7 +52,8 @@ public partial class PreferencesView
             ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element))
         {
             if (element is P.ScrollBar) return true;
-            if (element is UIElement { IsEnabled: true } && element is P.TextBoxBase or W.TabItem or P.ButtonBase and not P.RepeatButton)
+            if (element is UIElement { IsEnabled: true } &&
+                element is P.TextBoxBase or W.TabItem or W.ComboBox or W.ComboBoxItem or P.ButtonBase and not P.RepeatButton)
                 return false;
         }
         return true;
@@ -60,7 +61,7 @@ public partial class PreferencesView
 
     internal void EndEditing()
     {
-        if (IsKeyboardFocusWithin && !Surface.IsKeyboardFocused) Surface.Focus();
+        if (Keyboard.FocusedElement is W.TextBox editor && editors.ContainsKey(editor)) Surface.Focus();
     }
 
     static bool OnlyDigits(string text) => text.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0;

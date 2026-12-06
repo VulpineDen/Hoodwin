@@ -33,7 +33,6 @@ internal sealed class RegionSelection : W.Window
     internal const int MinDimmingPercent = 0, MaxDimmingPercent = 100, DefaultDimmingPercent = 50;
     static readonly W.Point HintOrigin = new(16, 16);
     static readonly W.Point HintTextOrigin = new(28, 24);
-    static readonly M.Color HintBackground = M.Color.FromArgb(220, 17, 23, 34);
 
     readonly TaskCompletionSource<Rectangle?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     BitmapSource? bitmap;
@@ -121,8 +120,8 @@ internal sealed class RegionSelection : W.Window
         dc.DrawGeometry(dimBrush, null, dim);
         if (!r.IsEmpty) dc.DrawRectangle(null, new M.Pen(M.Brushes.White, OutlineThicknessDip), selected);
         var text = new M.FormattedText("Drag to select · Esc cancels", System.Globalization.CultureInfo.InvariantCulture,
-            W.FlowDirection.LeftToRight, new M.Typeface("Segoe UI"), HintFontSizeDip, M.Brushes.White, M.VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        dc.DrawRoundedRectangle(new M.SolidColorBrush(HintBackground), null,
+            W.FlowDirection.LeftToRight, new M.Typeface("Segoe UI"), HintFontSizeDip, OverlayChrome.Text, M.VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        dc.DrawRoundedRectangle(OverlayChrome.PanelBackground, null,
             new W.Rect(HintOrigin.X, HintOrigin.Y, text.Width + HintWidthPaddingDip, HintHeightDip), HintCornerRadiusDip, HintCornerRadiusDip);
         dc.DrawText(text, HintTextOrigin);
     }

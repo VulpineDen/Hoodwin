@@ -30,6 +30,9 @@ internal sealed class ResponseNotification
             deadline ??= now + TimeSpan.FromSeconds(seconds);
             if (chatOpen || now >= deadline.Value) dismissed = true;
         }
-        return canDisplay && !chatOpen && !dismissed ? current : null;
+        if (!canDisplay || chatOpen || dismissed) return null;
+        // A submission acknowledgement or an image still being generated has no reply to show yet.
+        return !string.IsNullOrWhiteSpace(current.Response) ||
+            current.ResponseImages.Any(image => image.State is "ready" or "unavailable") ? current : null;
     }
 }

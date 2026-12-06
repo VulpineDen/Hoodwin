@@ -10,7 +10,7 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
     readonly CancellationTokenSource observation = CancellationTokenSource.CreateLinkedTokenSource(owner);
     readonly TaskCompletionSource<string> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     // Keep only reply text and routing fields while post-send session verification is pending.
-    sealed record Reply(string? State, string? Snapshot, string? Delta, bool Replace);
+    sealed record Reply(string? State, string? Snapshot, string? Delta, bool Replace, ActivitySignal? Activity = null);
     readonly List<Reply> early = [];
     readonly HashSet<string> otherInputs = [];
     int earlyBytes;
@@ -104,7 +104,7 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
     void Observe(string name, JsonElement p)
     {
         if (!writing || done.Task.IsCompleted || p.Field("sessionKey") != Key ||
-            name is not ("chat" or "session.message" or "socket.drain" or "sessions.changed")) return;
+            name is not ("chat" or "session.message" or "socket.drain" or "sessions.changed" or "agent" or "session.tool")) return;
         if (p.Field("agentId") is { } agent ? agent != Agent : !Key.StartsWith("agent:" + Agent + ":", StringComparison.Ordinal)) return;
         if (name == "socket.drain" || p.Member("session").Field("sessionId") is { } sid && sid != channel.ExpectedSessionId)
         { Reject(); return; }
@@ -135,6 +135,13 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
         if (run != null && run != request.Id && run != execution) return;
         if (run == null && (execution == null || storedRun != execution)) return;
         if (storedRun != null && storedRun != (execution ?? request.Id)) { Reject(); return; }
+        if (name is "agent" or "session.tool")
+        {
+            if (request.Kind != "user" || cancelled || sawFinal ||
+                p.Field("sessionId") is { } sessionId && sessionId != channel.ExpectedSessionId) return;
+            if (ReadActivity(p) is { } activity) Deliver(new(null, null, null, false, activity));
+            return;
+        }
         if (name == "session.message" && msg.Field("role") != "assistant") return;
         var reply = new Reply(name == "chat" ? p.Field("state") : "transcript", Text(msg), p.Field("deltaText"), p.Flag("replace"));
         if (!sawFinal && request.Kind == "user" && msg.Field("role") == "assistant" && reply.State is "transcript" or "final")
@@ -157,15 +164,45 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
             }
         }
         if (reply.State == "final") sawFinal = true;
+        Deliver(reply);
+    }
+
+    static ActivitySignal? ReadActivity(JsonElement frame)
+    {
+        var data = frame.Member("data");
+        if (frame.Field("stream") == "thinking")
+            return data.Field("phase") != "persisted" && !string.IsNullOrWhiteSpace(data.Field("delta"))
+                ? new(AgentActivity.Thinking) : null;
+        if (frame.Field("stream") != "tool" || data.Field("toolCallId") is not { Length: > 0 } id) return null;
+        if (data.Field("phase") == "result") return ActivitySignal.End(id);
+        if (data.Field("phase") is not ("start" or "update") || data.Field("name") is not { } name) return null;
+        var activity = name switch {
+            "web_search" => AgentActivity.SearchingWeb,
+            "image_generate" => AgentActivity.GeneratingImage,
+            "edit" or "write" or "apply_patch" => AgentActivity.EditingFiles,
+            "exec" => AgentActivity.RunningCommand,
+            _ => AgentActivity.Waiting
+        };
+        return new(activity, activity == AgentActivity.Waiting ? null : id);
+    }
+
+    void Deliver(Reply reply)
+    {
         if (checkedSession) { Apply(reply); return; }
         if (early.Count >= EarlyFrameLimit || (earlyBytes += System.Text.Encoding.UTF8.GetByteCount(reply.Snapshot ?? "") +
-            System.Text.Encoding.UTF8.GetByteCount(reply.Delta ?? "")) > EarlyByteLimit) { Reject(); return; }
+            System.Text.Encoding.UTF8.GetByteCount(reply.Delta ?? "") +
+            System.Text.Encoding.UTF8.GetByteCount(reply.Activity?.ItemId ?? "")) > EarlyByteLimit) { Reject(); return; }
         early.Add(reply);
     }
 
     void Apply(Reply reply)
     {
         if (done.Task.IsCompleted) return;
+        if (reply.Activity is { } activity)
+        {
+            if (!cancelled) update?.Invoke(new(answer, [], Markdown: true) { Activity = activity });
+            return;
+        }
         switch (reply.State)
         {
             case "transcript":

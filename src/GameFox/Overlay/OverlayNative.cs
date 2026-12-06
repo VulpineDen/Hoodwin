@@ -108,7 +108,16 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out uint value, int bytes);
+    internal static bool IsCloaked(IntPtr window)
+    {
+        const int cloakedAttribute = 14;
+        return DwmGetWindowAttribute(window, cloakedAttribute, out uint cloaked, sizeof(uint)) >= 0 && cloaked != 0;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    public static Rectangle? WindowBounds(IntPtr window) => GetWindowRect(window, out var rect)
+        ? Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom) : null;
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out RECT rect);
     public static bool HasClientArea(IntPtr window) => GetClientRect(window, out var rect) && rect.Right > rect.Left && rect.Bottom > rect.Top;
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);

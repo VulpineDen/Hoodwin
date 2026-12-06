@@ -12,7 +12,7 @@ internal sealed partial class SetupController
     public bool CanQueueMessage => manageLifecycle && GameReady && (_gameSetup != null || _connecting) &&
         _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.HistoryBusy != true;
     bool HandshakeReady => _connectionActive && _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
-    public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? "Waiting for " + (turn.AgentName ?? AgentName) + "…";
+    public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? turn.ProgressText(AgentName);
 
     async Task DrainQueuedAsync()
     {

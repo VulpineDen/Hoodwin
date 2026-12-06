@@ -47,6 +47,10 @@ internal static partial class LauncherChecks
                 view.Tabs.Items.Cast<C.TabItem>().Select(t => t.Header).SequenceEqual(new[] { "General", "Overlay", "Memory", "Debug" }));
             check("The default timeout and render/tray switches come from settings", view.TimeoutInput.Text == "15" &&
                 view.Experimental.IsChecked == false && view.MinimizeReady.IsChecked == true && view.OverlayEnabled.IsChecked == true);
+            var connectionOptions = Visuals<C.GroupBox>(view.GeneralScroll).Single(group => Equals(group.Header, "Connection"));
+            check("General Connection shows the enabled-by-default image compression switch",
+                Visuals<C.CheckBox>(connectionOptions).Contains(view.CompressImages) && view.CompressImages.IsChecked == true &&
+                Equals(view.CompressImages.Content, "Compress images before sending"));
 
             await CheckTimeoutInputAsync(run, store, check);
             (form, view) = OpenPreferences(run);
@@ -87,6 +91,17 @@ internal static partial class LauncherChecks
             await run.Controller.AttachAsync(run.Processes.Process);
             var attachment = run.Controller.Games!.Current;
             (form, view) = OpenPreferences(run);
+            view.OverlayTab.IsSelected = true;
+            await SelectPopupPositionAsync(form, view, 1);
+            check("Clicking Bottom center while attached saves the choice and keeps the existing game and connection",
+                view.PopupPosition.SelectionBoxItem is "Bottom center" && store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomCenter &&
+                ReferenceEquals(attachment, run.Controller.Games.Current) && run.Controller.GameReady && web.ConnectionDeadlines.Count == 1);
+            view.GeneralTab.IsSelected = true;
+            view.CompressImages.BringIntoView();
+            view.UpdateLayout();
+            await ClickPreferenceAsync(form, (FrameworkElement)view.CompressImages.Template.FindName("Mark", view.CompressImages));
+            check("Image compression saves while attached without reconnecting", !store.Load().CompressImagesBeforeSending &&
+                ReferenceEquals(attachment, run.Controller.Games.Current) && run.Controller.GameReady && web.ConnectionDeadlines.Count == 1);
             view.TimeoutInput.Focus();
             view.TimeoutInput.Text = "12";
             form.Close();
@@ -112,6 +127,10 @@ internal static partial class LauncherChecks
         check("A fresh launcher and Preferences restore application, overlay, memory and debug values",
             restored.TimeoutInput.Text == "24" && restored.Experimental.IsChecked == true && restored.MinimizeReady.IsChecked == false &&
             restored.ChatKey.Text == "Ctrl+Shift+G" && restored.Depth.Text == "1" && restored.Preload.Text == "9999" && restored.Timing.IsChecked == true);
+        check("Reopening Preferences restores the saved position and its label",
+            restored.PopupPosition.SelectedItem is C.ComboBoxItem { Content: "Bottom center" });
+        check("Restart restores the disabled image compression preference", restored.CompressImages.IsChecked == false);
+        check("Restart restores opaque chat message backgrounds", restored.TranslucentMessages.IsChecked == false);
         await restarted.Controller.PrepareExitAsync();
     }
 
@@ -160,9 +179,23 @@ internal static partial class LauncherChecks
         KeysToPreferences("+{TAB}");
         check("Reverse Tab traversal saves the upper bound", !view.TimeoutInput.IsKeyboardFocused && SavedSeconds() == 300);
         Edit("37");
-        await ClickPreferenceAsync(form, view.MinimizeReady);
-        check("A pointer click saves the timeout and applies the clicked preference", SavedSeconds() == 37 &&
+        var checkbox = view.MinimizeReady;
+        var caption = (FrameworkElement)checkbox.Template.FindName("Caption", checkbox);
+        var labelPoint = caption.PointToScreen(new System.Windows.Point(8, caption.ActualHeight / 2));
+        await ClickPreferencePointAsync(form, new((int)labelPoint.X, (int)labelPoint.Y));
+        check("Clicking a checkbox label saves the active editor without toggling the preference",
+            SavedSeconds() == 37 && checkbox.IsChecked == true && store.Load().MinimizeToTrayWhenReady);
+        var blankPoint = checkbox.PointToScreen(new System.Windows.Point(checkbox.ActualWidth - 8, checkbox.ActualHeight / 2));
+        await ClickPreferencePointAsync(form, new((int)blankPoint.X, (int)blankPoint.Y));
+        check("Clicking empty space past a checkbox label leaves the preference enabled", checkbox.IsChecked == true && store.Load().MinimizeToTrayWhenReady);
+        Edit("38");
+        await ClickPreferenceAsync(form, (FrameworkElement)checkbox.Template.FindName("Mark", checkbox));
+        check("Clicking the checkbox square saves the timeout and toggles the preference", SavedSeconds() == 38 &&
             view.MinimizeReady.IsChecked == false && !store.Load().MinimizeToTrayWhenReady);
+        checkbox.Focus();
+        KeysToPreferences(" ");
+        check("Space on a focused checkbox still toggles the preference", checkbox.IsChecked == true && store.Load().MinimizeToTrayWhenReady);
+        KeysToPreferences(" ");
         Edit("25");
         KeysToPreferences("^{TAB}");
         check("Ctrl+Tab saves the active editor and leaves the new page unfocused",
@@ -259,15 +292,19 @@ internal static partial class LauncherChecks
         await ClickPreferencePointAsync(form, new((int)center.X, (int)center.Y));
     }
 
-    static async Task ClickPreferencePointAsync(Form form, System.Drawing.Point point, bool wheel = false)
+    static async Task ClickPreferencePointAsync(Form form, System.Drawing.Point point, bool wheel = false, nint popup = 0)
     {
         var original = Cursor.Position;
         try
         {
             Cursor.Position = point;
             await Task.Delay(60);
-            if (GetAncestor(WindowFromPoint(point), 2) != form.Handle || wheel && Native.GetForegroundWindow() != form.Handle)
-                throw new InvalidOperationException("The preferences fixture does not own the pointer target.");
+            nint expectedRoot = popup == 0 ? form.Handle : popup;
+            nint actualRoot = GetAncestor(WindowFromPoint(point), 2);
+            nint foreground = Native.GetForegroundWindow();
+            if (Cursor.Position != point || actualRoot != expectedRoot || (wheel || popup != 0) && foreground != form.Handle)
+                throw new InvalidOperationException($"The preferences fixture does not own the pointer target ({point}, " +
+                    $"cursor {Cursor.Position}, target {actualRoot} expected {expectedRoot}, foreground {foreground}, form {form.Handle}).");
             if (wheel) mouse_event(0x0800, 0, 0, unchecked((uint)-120), 0);
             else
             {
@@ -277,6 +314,25 @@ internal static partial class LauncherChecks
             await Task.Delay(60);
         }
         finally { Cursor.Position = original; }
+    }
+
+    static async Task SelectPopupPositionAsync(Form form, PreferencesView view, int index)
+    {
+        var selector = view.PopupPosition;
+        selector.BringIntoView();
+        selector.UpdateLayout();
+        if (Native.GetForegroundWindow() != form.Handle || !selector.Focus())
+            throw new InvalidOperationException("The preferences fixture could not focus its position selector.");
+        await ClickPreferenceAsync(form, selector);
+        C.ComboBoxItem? row = null;
+        await Until(() => selector.IsDropDownOpen &&
+            (row = selector.ItemContainerGenerator.ContainerFromIndex(index) as C.ComboBoxItem) is { IsVisible: true, ActualHeight: > 0 });
+        var option = row ?? throw new InvalidOperationException("The position option was not displayed.");
+        var center = option.PointToScreen(new System.Windows.Point(option.ActualWidth / 2, option.ActualHeight / 2));
+        if (PresentationSource.FromVisual(option) is not System.Windows.Interop.HwndSource source ||
+            source.Handle == 0 || Native.ProcessId(source.Handle) != Environment.ProcessId)
+            throw new InvalidOperationException("The position option has no fixture popup window.");
+        await ClickPreferencePointAsync(form, new((int)center.X, (int)center.Y), popup: source.Handle);
     }
 
     static async Task CheckPreferenceTabsAsync(StartupRun run, PreferencesForm form, PreferencesView view,
@@ -293,6 +349,31 @@ internal static partial class LauncherChecks
         check("Experimental renderer unlocks when composer preparation finishes", view.Experimental.IsEnabled);
         Capture(view, directory, "preferences-general");
         view.OverlayTab.IsSelected = true;
+        view.UpdateLayout();
+        var chatOptions = ((C.Panel)view.CtrlEnterToSend.Parent).Children.OfType<C.CheckBox>().ToList();
+        check("Translucent message backgrounds defaults on directly after the send shortcut",
+            chatOptions[chatOptions.IndexOf(view.CtrlEnterToSend) + 1] == view.TranslucentMessages &&
+            view.TranslucentMessages.IsChecked == true);
+        Toggle(view.TranslucentMessages);
+        check("The Overlay switch saves opaque message backgrounds", !store.Load().TranslucentMessageBackgrounds);
+        check("The default position uses one plain label at the end of Chat and capture",
+            view.PopupPosition.SelectionBoxItem is "Bottom right" &&
+            Visuals<C.GroupBox>(view).Any(group => Equals(group.Header, "Chat and capture") &&
+                Visuals<C.ComboBox>(group).Contains(view.PopupPosition)) &&
+            view.Hdr.TranslatePoint(new System.Windows.Point(0, view.Hdr.ActualHeight), view).Y <
+                view.PopupPosition.TranslatePoint(new System.Windows.Point(), view).Y);
+        view.PopupPosition.Focus();
+        view.EndEditing();
+        check("Ending an editor interaction preserves focus on the position selector", view.PopupPosition.IsKeyboardFocused);
+        await SelectPopupPositionAsync(form, view, 0);
+        check($"Clicking Bottom left selects its plain label and saves it without an attachment (shown: {view.PopupPosition.SelectionBoxItem}, saved: {store.Load().ResponsePopupPosition})",
+            view.PopupPosition.SelectionBoxItem is "Bottom left" && store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomLeft);
+        await SelectPopupPositionAsync(form, view, 2);
+        check("Clicking Bottom right restores the default anchor and shows its plain label",
+            view.PopupPosition.SelectionBoxItem is "Bottom right" && store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
+        view.OverlayScroll.ScrollToTop();
+        await Until(() => view.OverlayScroll.VerticalOffset == 0);
+        Capture(view, directory, "preferences-overlay-chat-and-capture");
         void Edit(C.TextBox field, string input)
         {
             field.BringIntoView();

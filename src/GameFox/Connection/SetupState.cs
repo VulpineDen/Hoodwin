@@ -395,6 +395,26 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (Settings.ChatAutoScrollEnabled == enabled) return;
         ApplySettings(Settings with { ChatAutoScrollEnabled = enabled });
     }
+    internal void SetUseCtrlEnterToSend(bool enabled)
+    {
+        if (Settings.UseCtrlEnterToSend != enabled) ApplySettings(Settings with { UseCtrlEnterToSend = enabled });
+    }
+    internal void SetCompressImagesBeforeSending(bool enabled)
+    {
+        if (Settings.CompressImagesBeforeSending != enabled) ApplySettings(Settings with { CompressImagesBeforeSending = enabled });
+    }
+    internal void SetTranslucentMessageBackgrounds(bool enabled)
+    {
+        if (Settings.TranslucentMessageBackgrounds != enabled) ApplySettings(Settings with { TranslucentMessageBackgrounds = enabled });
+    }
+    internal void SetAnimateResponsePopup(bool enabled)
+    {
+        if (Settings.AnimateResponsePopup != enabled) ApplySettings(Settings with { AnimateResponsePopup = enabled });
+    }
+    internal void SetResponsePopupPosition(ResponsePopupPosition position)
+    {
+        if (Settings.ResponsePopupPosition != position) ApplySettings(Settings with { ResponsePopupPosition = position });
+    }
     public void SetHideGamePrefix(bool enabled)
     {
         if (Settings.HideGamePrefix != enabled) ApplySettings(Settings with { HideGamePrefix = enabled });
@@ -414,11 +434,13 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (Settings.HdrCorrectionEnabled == enabled) return;
         ApplySettings(Settings with { HdrCorrectionEnabled = enabled });
     }
-    public void SetChatPosition(ChatPosition position)
+    public void SetChatPosition(ChatPosition position) => SetChatPlacement(position, Settings.ChatHeightDip);
+    public void SetChatPlacement(ChatPosition? position, double heightDip)
     {
-        if (!position.Valid) throw new ArgumentException("Invalid chat position.");
-        if (Settings.ChatPosition == position) return;
-        ApplySettings(Settings with { ChatPosition = position });
+        if (position is { Valid: false } || !double.IsFinite(heightDip) || heightDip < ChatPlacement.MinimumHeightDip)
+            throw new ArgumentException("Invalid chat placement.");
+        if (Settings.ChatPosition == position && Settings.ChatHeightDip == heightDip) return;
+        ApplySettings(Settings with { ChatPosition = position, ChatHeightDip = heightDip });
     }
 
     public void SetHotkeys(HotkeySpec attach, HotkeySpec chat, bool escape, int? responseSeconds = null, HotkeySpec? screenshot = null, HotkeySpec? region = null, int? regionDimmingPercent = null)

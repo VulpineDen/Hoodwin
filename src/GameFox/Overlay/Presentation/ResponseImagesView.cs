@@ -33,7 +33,6 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
     static readonly W.Thickness CaptionMargin = new(8, 3, 8, 3);
     static readonly W.Thickness SlotMargin = new(0, 4, 0, 10);
 
-    static readonly M.Color SlotBackground = M.Color.FromArgb(65, 40, 51, 66);
     const int CaptionFontSizeDip = 12;
 
     internal const int PlaceholderSizeDip = 96;
@@ -46,7 +45,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
     readonly C.Image pixels = new() { Stretch = M.Stretch.Uniform, StretchDirection = C.StretchDirection.DownOnly };
     readonly C.Image fox = new() { Source = Placeholder, Width = PlaceholderSizeDip, Height = PlaceholderSizeDip, Stretch = M.Stretch.Uniform };
     readonly C.TextBlock caption = new() { TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Center, FontSize = CaptionFontSizeDip,
-        Foreground = M.Brushes.LightSteelBlue, Margin = CaptionMargin };
+        Foreground = OverlayChrome.SecondaryText, Margin = CaptionMargin };
     readonly C.Button retry = new() { Content = "Retry image", HorizontalAlignment = W.HorizontalAlignment.Center, Visibility = W.Visibility.Collapsed };
     readonly C.StackPanel pending = new() { VerticalAlignment = W.VerticalAlignment.Center };
     HistoryImageCache.Lease? lease;
@@ -65,7 +64,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         this.image = image; this.cache = cache; this.maxHeight = maxHeight;
         this.provider = provider;
         Margin = SlotMargin; HorizontalAlignment = W.HorizontalAlignment.Center; ClipToBounds = true;
-        Background = new M.SolidColorBrush(SlotBackground); CornerRadius = new(slotCornerRadiusDip);
+        Background = OverlayChrome.Surface; CornerRadius = new(slotCornerRadiusDip);
         var grid = new C.Grid(); pending.Children.Add(fox); pending.Children.Add(caption); pending.Children.Add(retry);
         grid.Children.Add(pixels); grid.Children.Add(pending); Child = grid;
         retry.Click += (_, _) => lease?.Retry();

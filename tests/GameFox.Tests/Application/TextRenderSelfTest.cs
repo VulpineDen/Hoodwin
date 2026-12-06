@@ -103,9 +103,10 @@ internal static class TextRenderSelfTest
     {
         var popup = new ResponseToast { Left = -2000, Top = 100 };
         try {
-            popup.Show(); popup.UpdateLayout();
+            var available = popup.FitIn(new Rectangle(-2000, 100, 800, 600));
+            popup.ApplyPlacement(); popup.Show(); popup.UpdateLayout();
             var handle = popup.Handle; GetWindowRect(handle, out var rect);
-            int bottom = rect.Bottom; popup.AnchorBottomRight(rect.Right, bottom);
+            int bottom = rect.Bottom;
             int samples = 0, drift = 0;
             void Sample(object? sender, EventArgs e) { if (GetWindowRect(handle, out var bounds)) { samples++; drift = Math.Max(drift, Math.Abs(bounds.Bottom - bottom)); } }
             System.Windows.Media.CompositionTarget.Rendering += Sample;
@@ -113,10 +114,10 @@ internal static class TextRenderSelfTest
                 var turn = new ChatTurn("emoji-popup", "synthetic", "Question") { ResponseMarkdown = true };
                 foreach (bool color in new[] { false, true }) {
                     turn.Response = "## Heading 🦊\n\n**Advice 👍🏽**";
-                    popup.Present(turn, true, "F9", 800, 600, experimentalTextRender: color);
+                    popup.Present(turn, true, "F9", available.Width, available.Height, experimentalTextRender: color);
                     var text = MemorySelfTest.Visuals(popup).OfType<RichResponseText>().Single();
                     await MarkdownSelfTest.Ready(text);
-                    for (int i = 0; i < 3; i++) { turn.Response += "\n\nMore text 👩🏽‍💻 " + new string('w', 60); popup.Present(turn, true, "F9", 800, 600, experimentalTextRender: color); await MarkdownSelfTest.Ready(text); await Task.Delay(50); }
+                    for (int i = 0; i < 3; i++) { turn.Response += "\n\nMore text 👩🏽‍💻 " + new string('w', 60); popup.Present(turn, true, "F9", available.Width, available.Height, experimentalTextRender: color); await MarkdownSelfTest.Ready(text); await Task.Delay(50); }
                     check("text render: popup streams in mode " + color, text.Text.Contains("More text 👩🏽‍💻") && Glyphs(text).Any() == color && popup.ShowingTail);
                     SaveImage(popup, Path.Combine(directory, color ? "color-popup.png" : "standard-popup.png"));
                 }
@@ -169,6 +170,7 @@ internal static class TextRenderSelfTest
             ResponseMarkdown = true, Complete = true, SentImage = i == 20 ? new("sent", "ready", encoded.ToArray()) : null });
         conversation.Draft = "Unsent draft 🦊";
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
+        var preferences = new GameFox.Desktop.PreferencesView(controller, () => { });
         int hides = 0; window.IsVisibleChanged += (_, _) => { if (!window.IsVisible) hides++; };
         try {
             window.Show(); await Settle(window);
@@ -187,10 +189,14 @@ internal static class TextRenderSelfTest
             int imageReads = cache.ReadCount, imageCount = cache.Count;
             long textBytes = conversation.Buffer.TextBytes;
             int sends = browser.Sends, services = browser.Services;
-            mainOption.Checked = true; await Settle(window);
-            var chatOption = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Experimental Text Render"));
+            check("text render: Preferences exposes Coloured emoji visually and to accessibility tools",
+                Equals(preferences.Experimental.Content, "Coloured emoji") &&
+                System.Windows.Automation.AutomationProperties.GetName(preferences.Experimental) == "Coloured emoji");
+            preferences.Experimental.IsChecked = true; await Settle(window);
+            var chatOption = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Coloured emoji"));
             var composer = MemorySelfTest.Visuals(window).OfType<ComposerText>().Single();
-            check("text render: Settings applies one saved mode and hide/rebuild/show", mainOption.Checked && chatOption.IsChecked == true && store.Load().ExperimentalTextRender && hides == 1 && window.IsVisible && !history.HoldingTextPresentation);
+            check("text render: Preferences applies one saved mode and hide/rebuild/show", preferences.Experimental.IsChecked == true &&
+                mainOption.Checked && chatOption.IsChecked == true && store.Load().ExperimentalTextRender && hides == 1 && window.IsVisible && !history.HoldingTextPresentation);
             var current = MemorySelfTest.Visuals(history).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, readingTurn));
             check("text render: refresh preserves reading turn, image siblings, draft and auto-scroll", current != null && current.TranslatePoint(new(), history).Y < history.ActualHeight && current.TranslatePoint(new(), history).Y + current.ActualHeight > 0 &&
                 current.Children.OfType<ResponseImagesView>().SequenceEqual(siblings) && composer.Text == "Unsent draft 🦊" && !controller.Settings.ChatAutoScrollEnabled && browser.Sends == sends && browser.Services == services);
@@ -199,7 +205,8 @@ internal static class TextRenderSelfTest
             check("text render: switching preserves the exact unsent composer attachment", ReferenceEquals(attachment, typeof(ChatOverlay).GetField("attachment", flags)!.GetValue(window)));
             using (var reopened = new MainSettingsForm(controller)) check("text render: recreated Settings reads current mode", Controls(reopened).OfType<System.Windows.Forms.CheckBox>().Single(c => c.Text == "Experimental Text Render").Checked);
             chatOption.IsChecked = false; await Settle(window);
-            check("text render: chat control synchronizes open Settings and restores standard", !mainOption.Checked && !store.Load().ExperimentalTextRender && hides == 2 && MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().All(t => !Glyphs(t).Any()));
+            check("text render: chat control synchronizes Preferences and restores standard", preferences.Experimental.IsChecked == false &&
+                !mainOption.Checked && !store.Load().ExperimentalTextRender && hides == 2 && MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().All(t => !Glyphs(t).Any()));
             Action revoke = () => controller.SetPreparingComposerImage(true);
             controller.TextRenderChanging += revoke;
             try {
@@ -230,11 +237,11 @@ internal static class TextRenderSelfTest
             check("text render: hidden mode change retains older reading turn with auto-scroll enabled", returned != null && returned.TranslatePoint(new(), history).Y < history.ActualHeight && returned.TranslatePoint(new(), history).Y + returned.ActualHeight > 0 && controller.Settings.ChatAutoScrollEnabled);
             bool allowed = true; window.RestoreTextPresentationAllowed = () => allowed;
             controller.SetExperimentalTextRender(true); allowed = false; await Settle(window);
-            check("text render: reveal rechecks foreground visibility after preparation", !window.IsVisible && !history.HoldingTextPresentation);
+            check("text render: reveal rechecks target availability after preparation", !window.IsVisible && !history.HoldingTextPresentation);
             allowed = true; window.Show(); await Settle(window);
             controller.SetExperimentalTextRender(false); controller.SetExperimentalTextRender(true); await conversation.ClearSavedHistoryAsync(); await Settle(window);
             check("text render: newer mode and clear history invalidate obsolete visuals", window.IsVisible && store.Load().ExperimentalTextRender && conversation.History.Count == 0 && !MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().Any(t => t.Text.Length > 0));
-        } finally { window.Close(); }
+        } finally { preferences.Release(); window.Close(); }
     }
     static IEnumerable<System.Windows.Forms.Control> Controls(System.Windows.Forms.Control root)
     {
@@ -259,16 +266,17 @@ internal static class TextRenderSelfTest
         using var outside = new System.Windows.Forms.Form { Text = "GameFox local outside-window fixture", Width = 320, Height = 180 };
         target.Deactivate += (_, _) => target.Capture = false;
         var window = new ChatOverlay(controller) { Left = 60, Top = 60 };
-        window.RestoreTextPresentationAllowed = () => controller.Settings.OverlayEnabled &&
-            (Native.GetForegroundWindow() == window.Handle || Native.GetForegroundWindow() == target.Handle);
+        window.RestoreTextPresentationAllowed = () => controller.Settings.OverlayEnabled && !Native.IsIconic(target.Handle);
+        window.MayFocusAfterPresentation = () => Native.GetForegroundWindow() == window.Handle || Native.GetForegroundWindow() == target.Handle;
         void FocusTarget() { target.Activate(); Native.SetForegroundWindow(target.Handle); target.Capture = true; }
         async Task FocusChat() {
-            target.Show(); window.Show(); Native.SetForegroundWindow(window.Handle); window.FocusComposer(); await Settle(window);
+            await FixtureForeground.ShowAndActivateAsync(target);
+            window.Show(); Native.SetForegroundWindow(window.Handle); window.FocusComposer(); await Settle(window);
             if (Native.GetForegroundWindow() != window.Handle) throw new InvalidOperationException("The owned chat fixture could not acquire foreground; no external input was sent.");
         }
         try {
             await FocusChat();
-            var option = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Experimental Text Render"));
+            var option = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Coloured emoji"));
             var composer = MemorySelfTest.Visuals(window).OfType<ComposerText>().Single();
             foreach (bool enabled in new[] { true, false }) {
                 option.Focus(); option.IsChecked = enabled;
@@ -278,7 +286,7 @@ internal static class TextRenderSelfTest
             }
             option.IsChecked = true;
             outside.Show(); outside.Activate(); Native.SetForegroundWindow(outside.Handle); await Settle(window);
-            check("text render focus: switching away cancels reveal and focus", !window.IsVisible && Native.GetForegroundWindow() == outside.Handle);
+            check("text render focus: finishing a background reveal preserves the other window's focus", window.IsVisible && Native.GetForegroundWindow() == outside.Handle);
             FocusTarget(); window.ShowActivated = false; window.Show(); await Settle(window);
             check("text render focus: passive return does not replay canceled focus", window.IsVisible && Native.GetForegroundWindow() == target.Handle);
             await FocusChat(); option.IsChecked = false; window.Hide(); FocusTarget(); await Settle(window);
@@ -310,7 +318,7 @@ internal static class TextRenderSelfTest
         try {
             window.Show(); await Settle(window);
             var history = MemorySelfTest.Visuals(window).OfType<ChatHistoryView>().Single();
-            var option = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Experimental Text Render"));
+            var option = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Coloured emoji"));
             option.IsChecked = true; await Settle(window);
             foreach (var turn in conversation.History) {
                 history.ReadTurn(turn); await Settle(window);

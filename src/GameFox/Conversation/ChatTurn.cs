@@ -26,6 +26,10 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     public bool ResponseMarkdown { get; set; }
     public ResponseImage[] ResponseImages { get; set; } = [];
     public bool GenerationComplete { get; set; }
+    internal ActivitySignal Activity { get; private set; }
+    internal void ClearActivity() => Activity = default;
+    internal string? ActivityText(string fallbackName) => Activity.Describe(AgentName ?? fallbackName);
+    internal string ProgressText(string fallbackName) => ActivityText(fallbackName) ?? $"Waiting for {AgentName ?? fallbackName}…";
     public bool Complete { get; set; }
     // Complete ends the local row. Failure distinguishes it from a received reply.
     public OrdinaryTurnFailure? Failure { get; set; }
@@ -79,14 +83,24 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
         ArchiveSource = null;
         TextFile = null;
     }
-    public bool ApplyResponse(ResponseContent response, ResponseImage[] images)
+    public bool ApplyResponse(ResponseContent response, ResponseImage[] images, bool observeActivity = true)
     {
+        var previousActivity = Activity;
+        bool generationFinished = GenerationComplete || response.GenerationComplete;
+        if (!observeActivity || Complete || generationFinished) ClearActivity();
+        else if (response.Activity is { Kind: not AgentActivity.Waiting } active) Activity = active;
+        else
+        {
+            if (response.Activity is { } end && (end.ItemId == null || end.ItemId == Activity.ItemId)) ClearActivity();
+            if (Activity.Kind != AgentActivity.Writing && Response != response.Text && !string.IsNullOrWhiteSpace(response.Text))
+                Activity = new(AgentActivity.Writing);
+        }
         if (Response == response.Text && ResponseMarkdown == response.Markdown &&
-            ResponseImages.SequenceEqual(images) && GenerationComplete == response.GenerationComplete) return false;
+            ResponseImages.SequenceEqual(images) && GenerationComplete == generationFinished) return previousActivity != Activity;
         Response = response.Text;
         ResponseMarkdown = response.Markdown;
         ResponseImages = images;
-        GenerationComplete = response.GenerationComplete;
+        GenerationComplete = generationFinished;
         return true;
     }
     public void BindToChat(string chat, string? agentName)

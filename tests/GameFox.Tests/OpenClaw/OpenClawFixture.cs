@@ -203,6 +203,18 @@ internal sealed class OpenClawFixture : IDisposable
                         break;
                     }
                     if (Mode != "queued-only") await User(execution, submission);
+                    if (body.EndsWith("] hello") && Mode == "queue")
+                    {
+                        Task Activity(string route, string run, string stream, object data) =>
+                            Event(route, new { runId = run, agentId = agent, sessionKey = key, sessionId = sid, stream, data });
+                        await Activity("session.tool", "foreign", "tool", new { phase = "start", toolCallId = "foreign", name = "exec" });
+                        await Activity("agent", execution, "thinking", new { delta = "private reasoning" });
+                        foreach (var tool in new[] { "web_search", "image_generate", "edit", "exec" })
+                            await Activity(tool == "web_search" ? "agent" : "session.tool", execution, "tool",
+                                new { phase = "start", toolCallId = tool, name = tool });
+                        await Activity("agent", execution, "thinking", new { phase = "persisted", delta = "old reasoning" });
+                        await Activity("session.tool", execution, "tool", new { phase = "result", toolCallId = "web_search", name = "web_search" });
+                    }
                     await Result(new { runId = submission, status = "started" });
                     if (Mode == "queued-only") break;
                     if (!service && !intro && Mode.EndsWith("-image"))

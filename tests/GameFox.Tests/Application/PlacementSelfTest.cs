@@ -19,8 +19,8 @@ internal static class PlacementSelfTest
         var roundTrip = ChatPlacement.FromPoint(area, 1, frame.Location, saved);
         Check("relative position round trips within pixel rounding", Math.Abs(roundTrip.X - saved.X) < 0.002 && Math.Abs(roundTrip.Y - saved.Y) < 0.004);
         Check("offscreen drag clamps to available travel", ChatPlacement.FromPoint(area, 1, new(9000, -9000), saved) == new ChatPosition(1, 0));
-        Check("available area follows the visible game client", ChatPlacement.Available(new(-200, 50, 1100, 900), new(0, 0, 1920, 1040)) == new Rectangle(0, 50, 900, 900));
-        Check("offscreen target falls back to its monitor work area", ChatPlacement.Available(new(6000, 50, 500, 500), new(0, 0, 1920, 1040)) == new Rectangle(0, 0, 1920, 1040));
+        Check("moving an unchanged client across a monitor edge translates the frame exactly",
+            ChatPlacement.Frame(new(-500, 40, 1600, 1000), 1, saved) == new Rectangle(frame.X + 1300, frame.Y, frame.Width, frame.Height));
         Check("different resolution and DPI keep the full frame reachable", new[] { 1d, 1.25, 1.5, 2d }.All(scale =>
             new[] { new Rectangle(0, 0, 800, 600), new Rectangle(-2560, -200, 2560, 1400), new Rectangle(1920, 0, 3840, 2100) }
                 .All(bounds => bounds.Contains(ChatPlacement.Frame(bounds, scale, saved)))));
@@ -60,6 +60,7 @@ internal static class PlacementSelfTest
             Check("drag region excludes buttons and message controls", !MemorySelfTest.Visuals(header).Any(v => v is C.Button or C.TextBox or C.RichTextBox) && !header.Focusable);
             Check("placement does not create a task-switcher entry", (Native.GetWindowLong(window.Handle, -20) & (0x80 | 0x40000)) == 0x80);
         } finally { window.Close(); }
+        await ChatResizeChecks.RunAsync(directory, Check);
         await OwnerIntegration(directory, Check);
     }
     static async Task OwnerIntegration(string directory, Action<string, bool> check)
@@ -77,26 +78,39 @@ internal static class PlacementSelfTest
         T Field<T>(string name) => (T)typeof(OverlayController).GetField(name, flags)!.GetValue(owner)!;
         void Call(string name, params object[] args) => typeof(OverlayController).GetMethod(name, flags)!.Invoke(owner, args);
         var chat = Field<ChatOverlay>("chat"); var placement = Field<ChatPlacementController>("chatPlacement");
-        game.Show(); Native.SetForegroundWindow(game.Handle);
+        await FixtureForeground.ShowAndActivateAsync(game);
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, new AttachedWindow(game.Handle, processes.Process));
         Call("OnHotkey", 2, game.Handle); chat.UpdateLayout();
         placement.Begin(new(200, 200)); placement.Move(new(260, 170)); placement.End(false);
         var dropped = Native.ClientBounds(chat.Handle)!.Value;
         var saved = store.Load().ChatPosition;
-        check("owner keeps moved chat inside the game client", chat.IsVisible && saved != null && Native.ClientBounds(game.Handle)!.Value.Contains(dropped));
+        check($"owner keeps moved chat inside the game client (visible={chat.IsVisible}, " +
+            $"game foreground={Native.GetForegroundWindow() == game.Handle}, chat foreground={Native.GetForegroundWindow() == chat.Handle})",
+            chat.IsVisible && saved != null && Native.ClientBounds(game.Handle)!.Value.Contains(dropped));
         Call("TrackVisibility");
         check("owner timer does not recenter dropped chat", Native.ClientBounds(chat.Handle) == dropped);
         Call("OutsidePanelClicked"); Call("OnHotkey", 2, game.Handle);
         check("outside-click hide and chat hotkey preserve placement", chat.IsVisible && Native.ClientBounds(chat.Handle) == dropped);
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        bool hidden = !chat.IsVisible;
+        bool retained = chat.IsVisible && Native.ClientBounds(chat.Handle) == dropped && Native.GetForegroundWindow() == other.Handle;
         Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
-        check("foreground restoration preserves placement without stealing focus", hidden && chat.IsVisible && Native.ClientBounds(chat.Handle) == dropped && Native.GetForegroundWindow() == game.Handle);
+        check("moving to another window and returning preserves an open chat and its placement", retained && chat.IsVisible && Native.ClientBounds(chat.Handle) == dropped && Native.GetForegroundWindow() == game.Handle);
         controller.SetOverlay(false);
         check("Overlay Off hides moved chat without deleting placement", !chat.IsVisible && store.Load().ChatPosition == saved);
         controller.SetOverlay(true); Call("OnHotkey", 2, game.Handle);
-        game.Location = new(150, 100); Call("TrackVisibility");
-        check("moving the game follows relative placement", chat.IsVisible && Native.ClientBounds(chat.Handle) != dropped && Native.ClientBounds(game.Handle)!.Value.Contains(Native.ClientBounds(chat.Handle)!.Value) && store.Load().ChatPosition == saved);
+        var fallbackTimer = Field<System.Windows.Forms.Timer>("timer");
+        var shield = Field<GameInputShield>("inputShield");
+        var foreground = Native.GetForegroundWindow();
+        fallbackTimer.Stop();
+        game.Bounds = new Rectangle(150, 100, 780, 620);
+        var currentClient = Native.ClientBounds(game.Handle)!.Value;
+        var expected = ChatPlacement.Frame(currentClient,
+            Native.GetDpiForWindow(game.Handle) / (double)Native.DipsPerInch, saved);
+        bool Followed() => chat.IsVisible && Native.WindowBounds(chat.Handle) == expected &&
+            shield.IsVisible && Native.WindowBounds(shield.Handle) == currentClient;
+        for (int attempt = 0; attempt < 50 && !Followed(); attempt++) await Task.Delay(10);
+        check("moving and resizing the game updates chat and shield without fallback polling",
+            Followed() && expected != dropped && store.Load().ChatPosition == saved && Native.GetForegroundWindow() == foreground);
     }
     static async Task NativeDrag(string directory, Action<string, bool> check)
     {
@@ -134,7 +148,7 @@ internal static class PlacementSelfTest
             check("placement native: composer selection does not drag chat", Native.ClientBounds(window.Handle) == after && composer.SelectionLength > 0);
             window.Hide(); placement.Place(); window.Show(); window.UpdateLayout(); placement.Place();
             check("placement native: drop survives hide and reopen", Native.ClientBounds(window.Handle) == after);
-            var completions = new List<bool>(); window.HeaderDragCompleted += canceled => completions.Add(canceled);
+            var completions = new List<bool>(); window.PlacementDragCompleted += canceled => completions.Add(canceled);
             bool fastStable = true;
             for (int attempt = 0; attempt < 5; attempt++) {
                 controller.SetChatPosition(new(1, 0.5)); placement.Place(); window.UpdateLayout(); await Task.Delay(100);
@@ -154,12 +168,12 @@ internal static class PlacementSelfTest
             OwnInput(); SetCursorPos((int)cancelGrab.X, (int)cancelGrab.Y); await Task.Delay(60);
             OwnInput(); mouse_event(2, 0, 0, 0, UIntPtr.Zero); pressed = true; await Task.Delay(60);
             OwnInput(); SetCursorPos((int)cancelGrab.X - 100, (int)cancelGrab.Y); await Task.Delay(60);
-            window.CancelHeaderDrag();
+            window.CancelPlacementDrag();
             mouse_event(4, 0, 0, 0, UIntPtr.Zero); pressed = false; await Task.Delay(60);
             check("placement native: explicit cancellation still restores the original frame", Native.ClientBounds(window.Handle) == beforeCancel);
         } finally {
             if (pressed) mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-            window.CancelHeaderDrag(); window.Close(); SetCursorPos(originalCursor.X, originalCursor.Y);
+            window.CancelPlacementDrag(); window.Close(); SetCursorPos(originalCursor.X, originalCursor.Y);
         }
     }
 }

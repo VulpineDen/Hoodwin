@@ -131,21 +131,46 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
         }
         var entry = data.GetProperty("item");
         if (entry.Field("type") == "userMessage") { CheckInput(entry); return; }
-        if (sawStart && inputId != null && update != null && images.Observe(entry, method == "item/completed", finalText.Length))
-            update(new(finalText.ToString(), images.Snapshot(), Markdown: true));
-        if (entry.Field("type") != "agentMessage" || entry.Field("delivery") == "async") return;
-        if (!sawStart || inputId == null) { Lost(); return; }
-        var id = entry.Field("id");
-        if (id == null) { Lost(); return; }
-        var phase = entry.Field("phase") ?? phases.GetValueOrDefault(id);
-        phases[id] = phase;
-        if (phase != "final_answer") return;
-        if (finalId != null && finalId != id) { Lost(); return; }
-        finalId = id;
-        if (method == "item/completed")
+        if (entry.Field("type") == "agentMessage")
         {
-            finalClosed = true;
-            finalText.Clear().Append(entry.Field("text"));
+            if (entry.Field("delivery") == "async") return;
+            if (!sawStart || inputId == null || entry.Field("id") is not { Length: > 0 } id) { Lost(); return; }
+            var phase = entry.Field("phase") ?? phases.GetValueOrDefault(id);
+            phases[id] = phase;
+            if (phase != "final_answer") return;
+            if (finalId != null && finalId != id) { Lost(); return; }
+            finalId = id;
+            if (request.Kind == "user" && !interruptRequested)
+                update?.Invoke(new(finalText.ToString(), images.Snapshot(), Markdown: true) {
+                    Activity = method == "item/started" ? new(AgentActivity.Writing, id) : ActivitySignal.End(id)
+                });
+            if (method == "item/completed")
+            {
+                finalClosed = true;
+                finalText.Clear().Append(entry.Field("text"));
+            }
+            return;
+        }
+        if (sawStart && inputId != null && update != null)
+        {
+            bool ended = method == "item/completed";
+            var changedImages = images.Observe(entry, ended, finalText.Length);
+            ActivitySignal? signal = null;
+            if (request.Kind == "user" && !interruptRequested && entry.Field("id") is { Length: > 0 } itemId)
+            {
+                var activity = entry.Field("type") switch {
+                    "reasoning" => AgentActivity.Thinking,
+                    "webSearch" when entry.Member("action").Field("type") == "search" => AgentActivity.SearchingWeb,
+                    "fileChange" => AgentActivity.EditingFiles,
+                    "commandExecution" => AgentActivity.RunningCommand,
+                    "imageGeneration" => AgentActivity.GeneratingImage,
+                    _ => AgentActivity.Waiting
+                };
+                if (ended) signal = ActivitySignal.End(itemId);
+                else if (activity != AgentActivity.Waiting) signal = new(activity, itemId);
+            }
+            if (changedImages || signal != null)
+                update(new(finalText.ToString(), images.Snapshot(), Markdown: true) { Activity = signal });
         }
     }
 

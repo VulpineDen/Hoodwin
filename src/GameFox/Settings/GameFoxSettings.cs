@@ -7,6 +7,8 @@ internal sealed record ChatPosition(double X, double Y)
     [JsonIgnore] public bool Valid => double.IsFinite(X) && double.IsFinite(Y) && X is >= 0 and <= 1 && Y is >= 0 and <= 1;
 }
 
+internal enum ResponsePopupPosition { BottomRight, BottomLeft, BottomCenter }
+
 internal sealed record ChatSelection(string? Id, string? Title, ProviderScope? Scope = null, string? WorkingDirectory = null,
     CodexModelChoice? ModelChoice = null, string? ReasoningEffort = null, string? BackingSessionId = null);
 
@@ -39,10 +41,15 @@ internal sealed record GameFoxSettings
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
+    public bool CompressImagesBeforeSending { get; init; } = true;
     public bool ChatAutoScrollEnabled { get; init; } = true;
+    public bool AnimateResponsePopup { get; init; } = true;
+    public bool UseCtrlEnterToSend { get; init; }
+    public bool TranslucentMessageBackgrounds { get; init; } = true;
     public bool HideGamePrefix { get; init; } = true;
     public bool ExperimentalTextRender { get; init; }
     public ChatPosition? ChatPosition { get; init; }
+    public double ChatHeightDip { get; init; } = ChatPlacement.MinimumHeightDip;
     public bool SaveHistoryEnabled { get; init; } = true;
     public int HistoryDepth { get; init; } = HistoryLimits.DefaultDepth;
     public int HistoryPreload { get; init; } = HistoryLimits.DefaultPreload;
@@ -56,6 +63,7 @@ internal sealed record GameFoxSettings
     public bool HdrCorrectionEnabled { get; init; }
     public bool SendEscapeToGame { get; init; }
     public int ResponseNotificationSeconds { get; init; } = ResponseNotification.DefaultSeconds;
+    public ResponsePopupPosition ResponsePopupPosition { get; init; } = ResponsePopupPosition.BottomRight;
     [JsonIgnore] public bool HasSelection => ConversationId != null || NewChatPending;
 
     [JsonIgnore] public ChatSelection? SelectedChat => HasSelection ? new(ConversationId, ConversationTitle, Scope, WorkingDirectory, ReasoningEffort: HermesCreationEffort, BackingSessionId: OpenClawSessionId) : null;
@@ -135,6 +143,8 @@ internal sealed record GameFoxSettings
             throw new InvalidDataException($"Region selection dimming must be between {RegionSelection.MinDimmingPercent} and {RegionSelection.MaxDimmingPercent} percent.");
         if (ResponseNotificationSeconds is < ResponseNotification.MinSeconds or > ResponseNotification.MaxSeconds)
             throw new InvalidDataException($"Response notification duration must be between {ResponseNotification.MinSeconds} and {ResponseNotification.MaxSeconds} seconds.");
+        if (!Enum.IsDefined(ResponsePopupPosition))
+            throw new InvalidDataException("Invalid response popup position.");
         HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
         if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
             throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
@@ -174,6 +184,10 @@ internal sealed class SettingsStore(string path)
             value = value with { RegionHotkey = available };
         }
         if (value.ChatPosition is { Valid: false }) value = value with { ChatPosition = null };
+        if (!double.IsFinite(value.ChatHeightDip) || value.ChatHeightDip < ChatPlacement.MinimumHeightDip)
+            value = value with { ChatHeightDip = ChatPlacement.MinimumHeightDip };
+        if (!Enum.IsDefined(value.ResponsePopupPosition))
+            value = value with { ResponsePopupPosition = ResponsePopupPosition.BottomRight };
         if (value.HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
             value = value with { HandshakeTimeoutSeconds = HandshakeLimits.DefaultSeconds };
         value.Validate();

@@ -68,7 +68,13 @@ internal static class OpenClawChecks
             var pieces = new List<string>();
             feed.Changed += () => { if (feed.History.LastOrDefault() is { } turn) pieces.Add(turn.Response); };
             gateway.Mode = "queue";
-            await controller.SendTextAsync("hello");
+            using (var trace = new TurnActivityTrace(feed))
+            {
+                await controller.SendTextAsync("hello");
+                Require("Both OpenClaw event routes verify remapped execution before publishing active thinking and tools",
+                    trace.Settled(AgentActivity.Thinking, AgentActivity.SearchingWeb, AgentActivity.GeneratingImage,
+                        AgentActivity.EditingFiles, AgentActivity.RunningCommand, AgentActivity.Writing));
+            }
             Require("Queued input executes under a different ID; source-projected empty final settles the owned transcript answer",
                 feed.History is [{ Complete: true, Response: "Owned answer", Failure: null }] && pieces.Contains("Owned") && !pieces.Contains("foreign") && !pieces.Contains("OwnedOwned"));
             gateway.Mode = "";
@@ -167,10 +173,12 @@ internal static class OpenClawChecks
                 var sending = controller.SendTextAsync(mode);
                 await Until(() => Sends() > sent && (mode == "unacknowledged" || (gateway.Mode == "running" ? feed.History.Last().Response == "Owned" : feed.Pending?.MessageId != null)));
                 var submission = feed.Pending!.Id;
+                if (mode == "queued-only") Require("OpenClaw started ACK alone stays waiting", feed.History.Last().Activity.Kind == AgentActivity.Waiting);
                 if (mode == "abort-race") gateway.Mode = "compete-before-abort";
                 controller.CancelMessageOperation();
                 await sending;
-                Require("Cancellation " + mode + " targets only a proven executing run", feed.History.Last().Failure != null &&
+                Require("Cancellation " + mode + " clears activity and targets only a proven executing run", feed.History.Last().Failure != null &&
+                    feed.History.Last().Activity.Kind == AgentActivity.Waiting &&
                     (mode == "running" ? gateway.Count("chat.abort") == aborts + 1 && gateway.Calls.Last(c => c.Method == "chat.abort").Args.Field("runId") == "executing-" + submission &&
                         gateway.Calls.Last(c => c.Method == "chat.abort").Args.Field("sessionId") == "physical-b" : gateway.Count("chat.abort") == aborts));
             }

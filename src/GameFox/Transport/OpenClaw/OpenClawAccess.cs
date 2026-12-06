@@ -101,7 +101,7 @@ internal sealed class OpenClawAccess(string directory)
             return new { minProtocol = Protocol, maxProtocol = Protocol, client = new { id = ClientId, mode = Mode,
                 displayName = "GameFox", version = typeof(OpenClawAccess).Assembly.GetName().Version!.ToString(), platform = Platform },
                 role = Role, scopes = Scopes, auth, caps = new[] { "session-scoped-events", "roster-message-bodies-optional",
-                    "chat-queue-status", "chat-only-assistant-text", "model-selection-policy" },
+                    "chat-queue-status", "chat-only-assistant-text", "model-selection-policy", "tool-events" },
                 device = new { id, publicKey = Base64Url(publicKey), signature = Base64Url(signature), signedAt, nonce } };
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
