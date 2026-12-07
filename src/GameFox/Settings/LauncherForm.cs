@@ -15,7 +15,7 @@ internal sealed class LauncherForm : GameFoxForm
     bool captionClose;
     bool hiddenForHandshake;
 
-    internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null)
+    internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null, OverlayHotkeys? hotkeys = null)
     {
         this.controller = controller;
         Text = "GameFox";
@@ -26,7 +26,7 @@ internal sealed class LauncherForm : GameFoxForm
         BackColor = LauncherBackground;
         view = new LauncherView(controller, () =>
         {
-            if (preferences == null || preferences.IsDisposed) preferences = new PreferencesForm(controller);
+            if (preferences == null || preferences.IsDisposed) preferences = new PreferencesForm(controller, hotkeys);
             if (!preferences.Visible) preferences.Show(this);
             if (preferences.WindowState == FormWindowState.Minimized) preferences.WindowState = FormWindowState.Normal;
             preferences.Activate();

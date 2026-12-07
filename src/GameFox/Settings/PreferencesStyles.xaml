@@ -73,6 +73,15 @@
       </ControlTemplate></Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="ShortcutButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="MinWidth" Value="150"/>
+    <Setter Property="KeyboardNavigation.AcceptsReturn" Value="True"/>
+    <Setter Property="Padding" Value="4,3"/>
+    <Setter Property="ToolTip" Value="Record a keyboard shortcut"/>
+    <Style.Triggers>
+      <Trigger Property="Tag" Value="Recording"><Setter Property="Foreground" Value="#FFD399"/></Trigger>
+    </Style.Triggers>
+  </Style>
   <Style TargetType="CheckBox">
     <Setter Property="Foreground" Value="{StaticResource Ink}"/>
     <Setter Property="Margin" Value="0,4"/>

@@ -13,7 +13,7 @@ public partial class PreferencesView : W.UserControl
     bool archiveActionPending, measuring, measureAgain;
     int? measuredRevision;
 
-    internal PreferencesView(SetupController controller, Action close)
+    internal PreferencesView(SetupController controller, Action close, OverlayHotkeys? hotkeys = null)
     {
         this.controller = controller;
         InitializeComponent();
@@ -27,10 +27,12 @@ public partial class PreferencesView : W.UserControl
         PreloadHint.Text = $"Choose how many recent turns to load when chat opens ({HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} turns).";
 
         ConnectEditors();
+        ConnectShortcutButtons(hotkeys);
         CloseButton.Click += (_, _) => close();
         Tabs.SelectionChanged += (_, e) =>
         {
             if (e.Source != Tabs) return;
+            CancelShortcut();
             CommitEdits();
             ClearConfirmation.Visibility = Visibility.Collapsed;
             FooterHint.Visibility = GeneralTab.IsSelected ? Visibility.Visible : Visibility.Collapsed;
@@ -109,6 +111,8 @@ public partial class PreferencesView : W.UserControl
 
     internal void Release()
     {
+        CancelShortcut();
+        localHotkeys?.Dispose();
         released = true;
         controller.Changed -= Render;
         if (controller.Conversation != null) controller.Conversation.Changed -= Render;
@@ -180,6 +184,7 @@ public partial class PreferencesView : W.UserControl
         if (!controller.SettingsLoaded) return;
         rendering = true;
         var settings = controller.Settings;
+        RenderShortcuts(settings);
         foreach (var (field, editor) in editors)
             if (!edited.Contains(field)) ShowSavedField(field, editor);
         EscapeGame.IsChecked = settings.SendEscapeToGame;

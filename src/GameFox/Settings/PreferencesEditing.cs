@@ -15,16 +15,10 @@ public partial class PreferencesView
     readonly Dictionary<W.TextBox, Editor> editors = [];
     readonly HashSet<W.TextBox> edited = [];
     readonly Dictionary<W.TextBox, string> editErrors = [];
-    W.TextBox[] shortcuts = [];
     string? memoryApplyError;
 
     void ConnectEditors()
     {
-        shortcuts = [AttachKey, ChatKey, CaptureKey, RegionKey];
-        Shortcut(AttachKey, s => s.AttachHotkey, (s, key) => s with { AttachHotkey = key });
-        Shortcut(ChatKey, s => s.ChatHotkey, (s, key) => s with { ChatHotkey = key });
-        Shortcut(CaptureKey, s => s.ScreenshotHotkey, (s, key) => s with { ScreenshotHotkey = key });
-        Shortcut(RegionKey, s => s.RegionHotkey, (s, key) => s with { RegionHotkey = key });
         Number(TimeoutInput, TimeoutMessage, HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds,
             s => s.HandshakeTimeoutSeconds, (s, n) => s with { HandshakeTimeoutSeconds = n });
         Number(Dim, OverlayResult, RegionSelection.MinDimmingPercent, RegionSelection.MaxDimmingPercent,
@@ -100,9 +94,6 @@ public partial class PreferencesView
                 $"Enter a whole number from {min} to {max}. Saved value: {read(s)}.")));
     }
 
-    void Shortcut(W.TextBox field, Func<GameFoxSettings, HotkeySpec> read, Func<GameFoxSettings, HotkeySpec, GameFoxSettings> write) =>
-        Register(field, OverlayResult, s => read(s).ToString(), s => write(s, HotkeySpec.Parse(field.Text)));
-
     void Register(W.TextBox field, W.TextBlock feedback, Func<GameFoxSettings, string> read, Func<GameFoxSettings, GameFoxSettings> edit)
     {
         editors.Add(field, new(feedback, read, edit));
@@ -132,8 +123,6 @@ public partial class PreferencesView
         {
             var saved = controller.Settings;
             var next = editor.ReadEdit(saved);
-            List<W.TextBox> completing = [field];
-            if (shortcuts.Contains(field)) next = ResolveShortcutSwap(next, field, completing);
             if (next != saved)
             {
                 if (field == TimeoutInput) controller.SetHandshakeTimeoutSeconds(next.HandshakeTimeoutSeconds);
@@ -143,11 +132,8 @@ public partial class PreferencesView
                 else controller.SetHotkeys(next.AttachHotkey, next.ChatHotkey, next.SendEscapeToGame, next.ResponseNotificationSeconds,
                     next.ScreenshotHotkey, next.RegionHotkey, next.RegionDimmingPercent);
             }
-            foreach (var done in completing)
-            {
-                ShowSavedField(done, editors[done]);
-                editErrors.Remove(done);
-            }
+            ShowSavedField(field, editor);
+            editErrors.Remove(field);
             ShowEditorFeedback(editor.Feedback);
             return null;
         }
@@ -160,21 +146,6 @@ public partial class PreferencesView
             ShowEditorFeedback(editor.Feedback);
             return writeFailed ? editErrors[field] : null;
         }
-    }
-
-    GameFoxSettings ResolveShortcutSwap(GameFoxSettings next, W.TextBox field, List<W.TextBox> completing)
-    {
-        // When A and B exchange shortcuts the first edit conflicts until the second is finished.
-        var combined = next;
-        List<W.TextBox> parsed = [];
-        foreach (var other in shortcuts.Where(other => other != field && edited.Contains(other)))
-        {
-            try { combined = editors[other].ReadEdit(combined); parsed.Add(other); }
-            catch (ArgumentException) { } // An incomplete shortcut cannot block an independent edit.
-        }
-        if (combined == next) return next;
-        try { combined.Validate(); completing.AddRange(parsed); return combined; }
-        catch (InvalidDataException) { return next; }
     }
 
     void ShowSavedField(W.TextBox field, Editor editor)

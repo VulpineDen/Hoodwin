@@ -9,8 +9,10 @@ internal sealed record HotkeySpec(int Modifiers, int Key)
 
     public bool Valid => Modifiers is > 0 and <= AllModifiers &&
         (Key is >= (int)Keys.A and <= (int)Keys.Z || Key is >= (int)Keys.D0 and <= (int)Keys.D9 || Key is >= (int)Keys.F1 and <= (int)LastFunctionKey);
-    public override string ToString() => ((Modifiers & Control) != 0 ? "Ctrl+" : "") + ((Modifiers & Alt) != 0 ? "Alt+" : "") +
-        ((Modifiers & Shift) != 0 ? "Shift+" : "") + ((Modifiers & Windows) != 0 ? "Win+" : "") + (Keys)Key;
+    internal static string ModifierPrefix(int modifiers) => ((modifiers & Control) != 0 ? "Ctrl+" : "") + ((modifiers & Alt) != 0 ? "Alt+" : "") +
+        ((modifiers & Shift) != 0 ? "Shift+" : "") + ((modifiers & Windows) != 0 ? "Win+" : "");
+    public override string ToString() => ModifierPrefix(Modifiers) + (Keys)Key;
+    internal string DisplayName => ModifierPrefix(Modifiers) + (Key is >= (int)Keys.D0 and <= (int)Keys.D9 ? ((char)Key).ToString() : ((Keys)Key).ToString());
     public static HotkeySpec Parse(string value)
     {
         int modifiers = 0, key = 0;
@@ -35,30 +37,58 @@ internal sealed class OverlayHotkeys : NativeWindow, IDisposable
 {
     internal const int AttachId = 1, ChatId = 2, ScreenshotId = 3, RegionId = 4;
     static readonly IntPtr MessageOnlyWindow = new(-3);
+    sealed record Bindings(HotkeySpec Attach, HotkeySpec Chat, HotkeySpec? Screenshot, HotkeySpec? Region);
+    Bindings? desired, registered;
+    bool recording;
 
     public event Action<int, IntPtr>? Pressed;
     public OverlayHotkeys() => CreateHandle(new CreateParams { Parent = MessageOnlyWindow });
     public string? Configure(bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec? screenshot = null, HotkeySpec? region = null)
     {
+        desired = enabled ? new(attach, chat, screenshot, region) : null;
+        return recording ? null : Register(desired);
+    }
+
+    internal void BeginRecording()
+    {
+        recording = true;
+        Register(null);
+    }
+
+    // Reserve the entire proposed set until the settings write and its change notification finish.
+    internal string? Reserve(GameFoxSettings next) =>
+        Register(new(next.AttachHotkey, next.ChatHotkey, next.ScreenshotHotkey, next.RegionHotkey));
+
+    internal string? EndRecording()
+    {
+        recording = false;
+        return Register(desired);
+    }
+
+    string? Register(Bindings? next)
+    {
+        if (next == registered) return null;
         const uint noRepeat = 0x4000;
         UnregisterAll();
-        if (!enabled) return null;
+        registered = null;
+        if (next == null) return null;
         (int Id, string Name, HotkeySpec? Binding)[] bindings =
-            [(AttachId, "attachment", attach), (ChatId, "chat", chat),
-             (ScreenshotId, "screenshot", screenshot), (RegionId, "region", region)];
+            [(AttachId, "attachment", next.Attach), (ChatId, "chat", next.Chat),
+             (ScreenshotId, "screenshot", next.Screenshot), (RegionId, "region", next.Region)];
         foreach (var (id, name, binding) in bindings)
         {
             if (binding is null || Native.RegisterHotKey(Handle, id, (uint)binding.Modifiers | noRepeat, (uint)binding.Key)) continue;
             var error = new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             UnregisterAll();
-            return $"Cannot register {name} hotkey {binding}: {error.Message}";
+            return $"Cannot register {name} hotkey {binding.DisplayName}: {error.Message}";
         }
+        registered = next;
         return null;
     }
     protected override void WndProc(ref Message m)
     {
         const int wmHotkey = 0x0312;
-        if (m.Msg == wmHotkey) Pressed?.Invoke(m.WParam.ToInt32(), Native.GetForegroundWindow());
+        if (m.Msg == wmHotkey && !recording) Pressed?.Invoke(m.WParam.ToInt32(), Native.GetForegroundWindow());
         base.WndProc(ref m);
     }
     void UnregisterAll()

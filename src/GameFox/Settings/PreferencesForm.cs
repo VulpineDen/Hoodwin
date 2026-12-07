@@ -7,7 +7,7 @@ internal sealed class PreferencesForm : GameFoxForm
     static readonly Size MinimumClientSizeDip = new(460, 340);
     readonly PreferencesView view;
 
-    internal PreferencesForm(SetupController controller)
+    internal PreferencesForm(SetupController controller, OverlayHotkeys? hotkeys = null)
     {
         Text = "GameFox — Preferences";
         ShowInTaskbar = false;
@@ -16,7 +16,7 @@ internal sealed class PreferencesForm : GameFoxForm
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = PreferredClientSizeDip;
         BackColor = LauncherBackground;
-        view = new PreferencesView(controller, Close);
+        view = new PreferencesView(controller, Close, hotkeys);
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
     }
 
@@ -40,6 +40,7 @@ internal sealed class PreferencesForm : GameFoxForm
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
+        view.CancelShortcut();
         view.CommitEdits();
     }
 
@@ -47,7 +48,11 @@ internal sealed class PreferencesForm : GameFoxForm
     {
         const int WmNcLeftButtonDown = 0x00A1, WmNcRightButtonDown = 0x00A4, WmNcMiddleButtonDown = 0x00A7;
         // The native caption and sizing border are outside the WPF input route.
-        if (message.Msg is WmNcLeftButtonDown or WmNcRightButtonDown or WmNcMiddleButtonDown) view?.EndEditing();
+        if (message.Msg is WmNcLeftButtonDown or WmNcRightButtonDown or WmNcMiddleButtonDown)
+        {
+            view?.CancelShortcut();
+            view?.EndEditing();
+        }
         base.WndProc(ref message);
     }
 

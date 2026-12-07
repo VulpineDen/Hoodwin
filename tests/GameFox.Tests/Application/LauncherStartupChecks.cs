@@ -19,12 +19,15 @@ internal static partial class LauncherChecks
         public bool ErrorOwnedByVisibleLauncher;
         readonly System.Windows.Forms.Timer dialogs = new() { Interval = 20 };
 
-        public StartupRun(ProviderCatalog providers, SettingsStore store, string directory)
+        public readonly OverlayController? Overlay;
+
+        public StartupRun(ProviderCatalog providers, SettingsStore store, string directory, bool withOverlay = false)
         {
             Controller = new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
                 new GameSessions(Processes, Path.Combine(directory, "games.json")),
                 new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
-            Window = new(Controller, () => ExitRequests++);
+            if (withOverlay) Overlay = new(Controller, Processes, Errors.Add);
+            Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts);
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
             Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
             Controller.ReadyForAttachment += () =>
@@ -57,7 +60,7 @@ internal static partial class LauncherChecks
                 View.Primary.IsEnabled && Equals(View.Primary.Content, "FOX IT!"));
         }
 
-        public void Dispose() { dialogs.Dispose(); Window.Dispose(); Controller.Dispose(); }
+        public void Dispose() { dialogs.Dispose(); Window.Dispose(); Overlay?.Dispose(); Controller.Dispose(); }
     }
 
     [DllImport("user32.dll", ExactSpelling = true)]

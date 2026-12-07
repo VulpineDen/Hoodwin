@@ -26,11 +26,13 @@ internal static partial class LauncherChecks
     {
         var root = Directory.CreateDirectory(Path.Combine(directory, "profile")).FullName;
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
-        store.Save(new() { ConversationId = Saved, ConversationTitle = "Saved fixture chat" });
+        store.Save(new() { ConversationId = Saved, ConversationTitle = "Saved fixture chat",
+            AttachHotkey = new(7, (int)Keys.F14), ChatHotkey = new(7, (int)Keys.F15),
+            ScreenshotHotkey = new(7, (int)Keys.F16), RegionHotkey = new(7, (int)Keys.F17) });
         var login = new LoginBrowser { State = "signedIn", Chats = [new(Saved, "Saved fixture chat"), new(Created, "Second fixture chat")] };
         var web = new LifecycleSelfTest.FakeBrowser();
-        StartupRun Launch() => new(new ProviderCatalog(new ChatGptProvider(web, new LifecycleSelfTest.FakeBrowser(), () => login)), store, root);
-        using (var run = Launch())
+        StartupRun Launch(bool withOverlay = false) => new(new ProviderCatalog(new ChatGptProvider(web, new LifecycleSelfTest.FakeBrowser(), () => login)), store, root, withOverlay);
+        using (var run = Launch(withOverlay: true))
         {
             await run.Window.StartAsync();
             var prepared = run.View.Conversation.SelectedItem;
@@ -127,7 +129,7 @@ internal static partial class LauncherChecks
         var restored = OpenPreferences(restarted).View;
         check("A fresh launcher and Preferences restore application, overlay, memory and debug values",
             restored.TimeoutInput.Text == "24" && restored.Experimental.IsChecked == true && restored.MinimizeReady.IsChecked == false &&
-            restored.ChatKey.Text == "Ctrl+Shift+G" && restored.Depth.Text == "1" && restored.Preload.Text == "9999" && restored.Timing.IsChecked == true);
+            Equals(restored.ChatKey.Content, "Ctrl+Shift+G") && restored.Depth.Text == "1" && restored.Preload.Text == "9999" && restored.Timing.IsChecked == true);
         check("Reopening Preferences restores the saved position and its label",
             restored.PopupPosition.SelectedItem is C.ComboBoxItem { Content: "Bottom center" });
         check("Restart restores the disabled image compression preference", restored.CompressImages.IsChecked == false);
@@ -434,21 +436,16 @@ internal static partial class LauncherChecks
         }
         bool NoApply() => !Visuals<C.Button>(view).Any(button => Equals(button.Content, "Apply"));
         check("Overlay has no Apply button", NoApply());
-        Edit(view.ChatKey, view.AttachKey.Text);
+        await CheckShortcutRecordingAsync(run, form, view, store, directory, check);
         Edit(view.Dim, "65");
         Toggle(view.HidePrefix);
         view.MemoryTab.IsSelected = true;
         view.OverlayTab.IsSelected = true;
-        check("A conflicting shortcut retains its draft without blocking a valid edit when switching tabs",
-            view.OverlayResult.Text.Contains("distinct") && view.ChatKey.Text == view.AttachKey.Text && view.Dim.Text == "65" &&
+        check("A numeric edit commits independently of shortcut recording when switching tabs", view.Dim.Text == "65" &&
             store.Load().RegionDimmingPercent == 65 && !store.Load().HideGamePrefix);
-        Edit(view.AttachKey, store.Load().ChatHotkey.ToString());
-        Edit(view.ChatKey, "Ctrl+Shift+G");
-        check("Exchanging two hotkeys saves both when the second edit makes them distinct", store.Load().AttachHotkey.ToString() == "Ctrl+Alt+F9" &&
-            store.Load().ChatHotkey.ToString() == "Ctrl+Alt+F8" && view.OverlayResult.Text == "");
         Edit(view.Duration, "200");
         await ClickPreferenceAsync(form, view.DurationHint);
-        check("Clicking help text commits a shortcut and the bounded notification duration", store.Load().ChatHotkey.ToString() == "Ctrl+Shift+G" &&
+        check("Clicking help text commits the bounded duration and keeps the recorded shortcut", store.Load().ChatHotkey.ToString() == "Ctrl+Shift+G" &&
             store.Load().ResponseNotificationSeconds == 120 && view.Duration.Text == "120" && !view.Duration.IsKeyboardFocused);
         Toggle(view.EscapeGame);
         check("Escape-to-game takes effect on the switch itself", store.Load().SendEscapeToGame);

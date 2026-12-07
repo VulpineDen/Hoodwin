@@ -11,6 +11,7 @@ internal sealed class OverlayController : IDisposable
     readonly Func<AttachedWindow, IGameProcesses, ScreenshotSource> capture;
     readonly string diagnosticsPath;
     readonly OverlayHotkeys hotkeys = new();
+    internal OverlayHotkeys Shortcuts => hotkeys;
     readonly ChatOverlay chat;
     readonly ChatPlacementController chatPlacement;
     readonly GameWindowEvents gameWindowEvents;

@@ -26,7 +26,6 @@ internal sealed class GameFoxApplication : ApplicationContext
             services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
             games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
             conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
-        settings = new LauncherForm(controller, ExitThread);
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open GameFox", null, (_, _) => ShowSettings());
         overlayItem = new ToolStripMenuItem("Overlay On") { CheckOnClick = false };
@@ -35,6 +34,7 @@ internal sealed class GameFoxApplication : ApplicationContext
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         tray = new GameFoxTray(menu, ShowSettings);
         overlay = new OverlayController(controller, processes, message => tray.Notify("GameFox", message, warning: true));
+        settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
         settings.FormClosing += (_, e) => {
             if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
         };
@@ -79,9 +79,10 @@ internal sealed class GameFoxApplication : ApplicationContext
         }
         exiting = true; monitor.Stop(); monitor.Dispose();
         controller.Changed -= StateChanged;
+        settings.Dispose();
         overlay.Dispose();
         tray.Dispose();
-        controller.Dispose(); settings.Dispose();
+        controller.Dispose();
         base.ExitThreadCore();
     }
 }

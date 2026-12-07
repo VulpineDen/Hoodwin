@@ -95,26 +95,30 @@
             <GroupBox Header="Shortcuts and behavior">
               <StackPanel>
                 <DockPanel Margin="0,4">
-                  <TextBox x:Name="AttachKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Attach to game"/>
+                  <Button x:Name="AttachKey" Style="{StaticResource ShortcutButton}" DockPanel.Dock="Right" AutomationProperties.Name="Attach to game"/>
                   <Label Content="Attach to game" Target="{Binding ElementName=AttachKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
                 <TextBlock Text="Attach the overlay to the game in the foreground." Style="{StaticResource SettingHint}"/>
                 <DockPanel Margin="0,4">
-                  <TextBox x:Name="ChatKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Toggle chat"/>
+                  <Button x:Name="ChatKey" Style="{StaticResource ShortcutButton}" DockPanel.Dock="Right" AutomationProperties.Name="Toggle chat"/>
                   <Label Content="Toggle chat" Target="{Binding ElementName=ChatKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
                 <TextBlock Text="Open or close chat over the attached game." Style="{StaticResource SettingHint}"/>
                 <DockPanel Margin="0,4">
-                  <TextBox x:Name="CaptureKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Screenshot preview"/>
+                  <Button x:Name="CaptureKey" Style="{StaticResource ShortcutButton}" DockPanel.Dock="Right" AutomationProperties.Name="Screenshot preview"/>
                   <Label Content="Screenshot preview" Target="{Binding ElementName=CaptureKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
                 <TextBlock Text="Capture the game window and preview the screenshot." Style="{StaticResource SettingHint}"/>
                 <DockPanel Margin="0,4">
-                  <TextBox x:Name="RegionKey" Width="150" DockPanel.Dock="Right" AutomationProperties.Name="Region selection"/>
+                  <Button x:Name="RegionKey" Style="{StaticResource ShortcutButton}" DockPanel.Dock="Right" AutomationProperties.Name="Region selection"/>
                   <Label Content="Region selection" Target="{Binding ElementName=RegionKey}" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Padding="0,2,8,2"/>
                 </DockPanel>
                 <TextBlock Text="Select part of the game window to capture and preview." Style="{StaticResource SettingHint}"/>
-                <TextBlock Text="Use four different combinations, such as Ctrl+Alt+F8 or Ctrl+Shift+G." Style="{StaticResource Help}" Margin="0,3"/>
+                <StackPanel x:Name="ShortcutFeedback" Visibility="Collapsed">
+                  <TextBlock x:Name="ShortcutMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
+                  <Button x:Name="SwapShortcut" Content="Swap shortcuts" HorizontalAlignment="Left" Margin="0,4,0,5" Visibility="Collapsed"/>
+                </StackPanel>
+                <TextBlock Text="Select a shortcut and press a new combination. Each action needs its own shortcut. Esc cancels recording." Style="{StaticResource Help}" Margin="0,3"/>
                 <CheckBox x:Name="EscapeGame" Content="Send Escape to the game when opening chat" AutomationProperties.Name="Send Escape to the game when opening chat"/>
                 <TextBlock Text="GameFox sends Escape to the attached game before chat takes keyboard focus." Style="{StaticResource IndentedSettingHint}"/>
                 <DockPanel Margin="0,4">
