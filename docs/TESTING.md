@@ -79,8 +79,8 @@ Keep the directory together when moving it.
    Skipped or unstarted work contributes no assertions.
 4. **Inspect the underlying evidence.** Follow `group.json` for measurements and
    the loaded `Hoodwin.dll` path. For example, `layout` records client and button
-   bounds in five window states. In `setup`, open the available `setup-layout-*.png`
-   links to inspect the Settings window at the recorded sizes. The check journal
+   bounds in five window states. In `setup`, the `launcher` subdirectory
+   contains screenshots of the signed-out, ready, connected and scaled launcher. The check journal
    shows how far a worker got. Build and worker log links open the relevant logs.
 5. **Compare the intended coverage.** Use a previous accepted report for the same
    groups. Match group, check name and outcome for the revisions under review.
@@ -180,7 +180,9 @@ Choose any group in the middle column with `-Group`.
 | Local build layout | `runtime-assets` | Headless. Compares all four scripts read through the product loader with the target checkout's source text and checks executable-relative storage and the absence of loose scripts. |
 | NovaForm layout mode | `layout` | Interactive desktop. Five minimized, normal, minimum-size and restored cases on the actual transport form. The browser stays uninitialized. |
 | SetupSelfTest controller and journal fixtures | `connection-failures`, `recovery-actions` | No interactive desktop required. Deadline cancellation, log redaction and file locks, interrupted receipts and explicit recovery using local files and fake transports. |
-| SetupSelfTest, stages 2 and 3, identity and lifecycle | `setup`, `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Settings controls, bitmap layouts, overlays and hotkeys. Identity also uses a mapped WebView. Connection and session checks use simulated sign-in, processes and exchanges. |
+| Launcher and owned windows | `setup`, `startup`, `preferences`, `gear` | Desktop. Provider cards, Codex file and folder selection, connection, tray, settings persistence, shortcuts, About and sign-out. Provider UI uses isolated CLI, Gateway and sign-in fixtures. |
+| Service, attachment, identity and lifecycle | `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Connection and session checks use synthetic processes, journals and exchanges. Attachment exercises hotkeys. Identity also uses a mapped WebView. |
+| Overlay display and input | `preview-placement`, `notice-placement`, `overlay-palette`, `send-shortcut` | Desktop. Preview and notification placement, overlay rendering, message backgrounds and composer shortcuts. |
 | History, selection and presentation | `data`, `memory`, `scroll`, `history-position`, `reopen`, `placement`, `selection`, `markdown`, `text-render` | Desktop. Realized WinForms/WPF controls, layout, selection, focus and popup positioning. Markdown includes local DOM extraction. Text rendering includes the composer fixture. |
 | Image, region, native capture, stages 4 and 5 | `hdr`, `hdr-native`, `clipboard`, `preview`, `region`, `capture`, `notification` | Desktop. Synthetic frames and clipboard providers, region selection and overlays. Foreground, minimize/restore and pixel capture need an available display. `hdr-native` also needs desktop duplication. |
 | WebView harness recovery, hidden transcript, hidden browser and idle phases | `webview-recovery`, `webview-transcript`, `webview-host`, `webview-idle` | Desktop and WebView2. Intercepted or locally mapped pages, isolated profiles, hidden production host, current-turn ownership, images, browser release and recreation. |

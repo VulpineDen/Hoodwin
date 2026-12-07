@@ -11,24 +11,17 @@ internal static class Stage2SelfTest
         var service = new ServiceCoordinator(browser, journal);
         string? assigned = null;
         service.ConversationAssigned += id => assigned = id;
-        var chat = await service.VerifyAsync(null, null, CancellationToken.None);
-        check("stage 2: new-chat receipt supplies a permanent ID", chat == Chat && assigned == Chat && service.IsVerified(Chat) && service.Pending == null);
+        var introduction = await HandshakeDeadline.RunAsync(
+            deadline => service.IntroduceAsync(deadline, _ => { }, replaceDraftKey: null), CancellationToken.None);
+        check("stage 2: the introduction assigns the permanent chat before its connection handshake",
+            introduction.ConversationId == Chat && assigned == Chat && !service.IsVerified(Chat) && service.Pending == null);
+        await service.VerifyAsync(Chat, null, CancellationToken.None, requireName: true, introductionMessageId: introduction.MessageId);
         await service.VerifyAsync(Chat, null, CancellationToken.None);
-        check("stage 2: refreshing a verified connection does not resend", browser.Sends == 1);
-        var first = new GameSession("first", "100:1", "Cyberpunk 2077");
-        var second = new GameSession("second", "200:1", "Dota 2");
-        await service.VerifyAsync(Chat, first, CancellationToken.None);
-        await service.VerifyAsync(Chat, first, CancellationToken.None);
-        check("stage 2: reopening the same game session does not resend", browser.Sends == 2);
-        await service.VerifyAsync(Chat, second, CancellationToken.None);
-        await service.VerifyAsync(Chat, first, CancellationToken.None);
-        check("stage 2: game switches and switch-back keep the same chat", browser.Sends == 4 && browser.Targets.Skip(1).All(x => x == Chat));
-        await service.VerifyAsync(Chat, first with { Name = null, Revision = 1 }, CancellationToken.None);
-        check("stage 2: unknown game replaces prior context", browser.Sends == 5 && browser.Texts.Last().Contains("Unknown game"));
+        check("stage 2: refreshing a verified connection does not resend", service.IsVerified(Chat) && browser.Sends == 2);
         await service.VerifyAsync(OtherChat, null, CancellationToken.None);
-        await service.VerifyAsync(OtherChat, first, CancellationToken.None);
-        check("stage 2: changing chats verifies connection and game context", browser.Sends == 7 && service.IsVerified(OtherChat));
-        check("stage 2: journal does not store model replies", !File.ReadAllText(journal).Contains("response text"));
+        check("stage 2: changing conversations verifies the new target once", browser.Targets.SequenceEqual([null, Chat, OtherChat]) && service.IsVerified(OtherChat));
+        check("stage 2: the service journal omits the returned agent identity", service.NameFor(OtherChat) == FakeService.ReplyName &&
+            !File.ReadAllText(journal).Contains(FakeService.ReplyName));
 
         var interrupted = new FakeService { Interrupt = true };
         var pendingFile = Path.Combine(directory, "pending.json");
@@ -85,63 +78,6 @@ internal static class Stage2SelfTest
         File.WriteAllText(gamePath, JsonSerializer.Serialize(new { Names = new { Cyberpunk2077 = "Old manual name" }, SelectedProcess = cp.Key, Sessions = new[] { session } }));
         source.Items = [cp]; var migrated = new GameSessions(source, gamePath); migrated.Poll(); migrated.Attach(cp);
         check("stage 3: legacy manual mappings cannot override process label", migrated.Current?.Name == "Cyberpunk2077");
-        var setupBrowser = new ServiceSetupBrowser();
-        var store = new SettingsStore(Path.Combine(directory, "stage2-settings.json"));
-        var coordinator = new ServiceCoordinator(setupBrowser, Path.Combine(directory, "integrated-service.json"));
-        var integratedProcesses = new FakeProcesses();
-        using var controller = ControllerFixture.Create(setupBrowser, store, services: coordinator,
-            games: new GameSessions(integratedProcesses, Path.Combine(directory, "integrated-games.json")));
-        await controller.StartAsync(); await controller.NewChatAsync();
-        check("stage 2: choosing a new chat saves intent without a handshake", controller.State == ConnectionState.Connected && store.Load().ConversationId == null && store.Load().NewChatPending && setupBrowser.Sends == 0);
-        await controller.RefreshAsync();
-        check("stage 2: reconnect preserves new-chat intent without a service send", controller.State == ConnectionState.Connected && store.Load().NewChatPending && setupBrowser.Sends == 0);
-        integratedProcesses.Items = [cp]; await controller.AttachAsync(cp);
-        check("stage 3: explicit attachment sends context through the connection gate", controller.State == ConnectionState.Ready && setupBrowser.Sends == 2 && controller.Settings.ConversationId == Chat);
-        controller.SetOverlay(false); integratedProcesses.Items = [cp, dota]; await controller.MonitorAsync();
-        check("stage 3: overlay off retains target without automatic context switch", setupBrowser.Sends == 2 && controller.Games!.Current?.Name == "Cyberpunk2077");
-        controller.SetOverlay(true); await controller.MonitorAsync(); await controller.MonitorAsync();
-        check("stage 3: overlay reenabled does not repeat acknowledged context", setupBrowser.Sends == 2);
-        setupBrowser.Pause = true; integratedProcesses.Items = [cp, dota];
-        var inflight = controller.AttachAsync(dota);
-        await controller.SelectAsync(OtherChat);
-        check("stage 2: chat change cannot overlap a service send", controller.Busy && controller.Settings.ConversationId == Chat && setupBrowser.Sends == 3);
-        controller.Cancel(); await inflight;
-        check("stage 2: cancellation retains uncertain exchange and releases gate", !controller.Busy && controller.State == ConnectionState.ServiceError && coordinator.Pending?.MayHaveSent == true);
-        setupBrowser.Pause = false; await controller.RefreshAsync();
-        check("stage 2: reconnect retires the cancelled game exchange without reading or resending", controller.State == ConnectionState.Connected && setupBrowser.Sends == 3 && setupBrowser.Recoveries == 0 && coordinator.Pending == null && controller.Games?.Current == null && controller.LastRecoveryRecord != null);
-        await controller.AttachAsync(dota);
-        check("stage 2: only a new explicit attachment starts fresh checks after cancellation", controller.State == ConnectionState.Ready && setupBrowser.Sends == 5 && setupBrowser.Recoveries == 0);
-        using var form = new SetupForm(controller) { Opacity = 0, ShowInTaskbar = false };
-        form.Show(); form.Size = form.MinimumSize; form.PerformLayout();
-        using var bitmap = new Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-        bitmap.Save(Path.Combine(directory, "stage2-layout.png"));
-        check("settings: connection, overlay, memory and debug options are available", form.Controls.OfType<TabControl>().Single().TabPages.Cast<TabPage>().Select(p => p.Text).SequenceEqual(new[] { "Connection", "Overlay", "Memory", "Debug" }));
-        form.Controls.OfType<TabControl>().Single().SelectedIndex = 1; form.PerformLayout();
-        using var gameBitmap = new Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(gameBitmap, new Rectangle(Point.Empty, form.Size));
-        gameBitmap.Save(Path.Combine(directory, "stage2-game-layout.png"));
-        var tabs = form.Controls.OfType<TabControl>().Single();
-        tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(page => page.Text == "Debug");
-        var debug = tabs.SelectedTab.Controls.OfType<DebugOptionsPanel>().Single();
-        var toggle = debug.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<CheckBox>().Single();
-        var tracePath = Path.Combine(store.DataDirectory, "startup-timing.jsonl");
-        controller.Timing.Mark("disabled_probe");
-        check("debug: old settings default off without creating a timing log", !toggle.Checked && !controller.Timing.Enabled && !File.Exists(tracePath));
-        toggle.Checked = true;
-        await controller.RefreshAsync();
-        using (var restarted = ControllerFixture.Create(new ServiceSetupBrowser(), store)) {
-            await restarted.StartAsync();
-            check("debug: explicit toggle persists through selection and restart", restarted.Settings.DebugStartupTimingEnabled && restarted.Timing.Enabled && File.Exists(tracePath));
-        }
-        toggle.Checked = false;
-        var length = new FileInfo(tracePath).Length;
-        controller.Timing.Mark("disabled_probe");
-        check("debug: disabling stops writes immediately and persists", !controller.Timing.Enabled && !store.Load().DebugStartupTimingEnabled && new FileInfo(tracePath).Length == length);
-        form.PerformLayout();
-        using var debugBitmap = new Bitmap(form.Width, form.Height);
-        form.DrawToBitmap(debugBitmap, new Rectangle(Point.Empty, form.Size));
-        debugBitmap.Save(Path.Combine(directory, "debug-options-layout.png"));
     }
 
     sealed class FakeProcesses : IGameProcesses
@@ -154,37 +90,17 @@ internal static class Stage2SelfTest
         public int Sends, Recoveries;
         public bool Interrupt, Reject, BlockPreparation;
         public List<string?> Targets = [];
-        public List<string> Texts = [];
+        public const string ReplyName = "Fixture assistant";
         public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
         {
             if (BlockPreparation) throw new IOException("Existing unrelated draft.");
             if (request.MayHaveSent) Recoveries++;
-            else { Sends++; Targets.Add(request.ConversationId); Texts.Add(request.Text); }
+            else { Sends++; Targets.Add(request.ConversationId); }
             var id = request.ConversationId ?? Chat;
             checkpoint(request with { MayHaveSent = true, ConversationId = id, MessageId = "message-" + Sends });
             if (Interrupt) throw new OperationCanceledException();
             if (Reject) throw new ServiceResponseException("Completed but not acknowledged.");
-            return Task.FromResult(new ServiceReceipt(id, "message-" + Sends));
-        }
-    }
-    sealed class ServiceSetupBrowser : ISetupBrowser, IServiceBrowser
-    {
-        string path = "/";
-        public int Sends, Recoveries;
-        public bool Pause;
-        public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
-        public Task NavigateAsync(string url, CancellationToken token) { path = new Uri(url).AbsolutePath; return Task.CompletedTask; }
-        public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot("signedIn", [], path));
-        public void ShowSignIn() { }
-        public void HideSignIn() { }
-        public void Dispose() { }
-        public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
-        {
-            if (!request.MayHaveSent) Sends++; else Recoveries++;
-            path = "/c/" + (request.ConversationId ?? Chat);
-            checkpoint(request with { ConversationId = request.ConversationId ?? Chat, MayHaveSent = true, MessageId = "msg" });
-            if (Pause) await Task.Delay(Timeout.Infinite, token);
-            return new ServiceReceipt(request.ConversationId ?? Chat, "msg");
+            return Task.FromResult(new ServiceReceipt(id, "message-" + Sends, ReplyName));
         }
     }
 }

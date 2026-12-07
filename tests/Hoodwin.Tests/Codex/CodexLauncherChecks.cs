@@ -13,6 +13,7 @@ internal static partial class LauncherChecks
         var longTitle = "Same project " + new string('W', 130);
         const string existing = CodexFixtureServer.Other;
         File.WriteAllText(CodexFixtureServer.Store(root, existing), working);
+        File.WriteAllText(CodexFixtureServer.Store(root, CodexFixtureServer.Existing), custom);
         File.WriteAllText(Path.Combine(root, existing + ".title"), longTitle);
         void Mode(string value) => File.WriteAllText(Path.Combine(root, "mode"), value);
         int Count(string method) => Directory.GetFiles(wire).Count(file => File.ReadAllText(file) == method);
@@ -34,36 +35,88 @@ internal static partial class LauncherChecks
             using var controller = new SetupController(catalog, store, services,
                 new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
                 new UserConversation(catalog, Path.Combine(root, "feed.json")), manageLifecycle: true);
-            string? chosen = null;
-            using var window = new LauncherForm(controller, () => { }, _ => chosen);
+            string? chosen = null, chosenCli = null;
+            IWin32Window? dialogOwner = null;
+            int filePrompts = 0, folderPrompts = 0;
+            bool fileOptions = false, folderOptions = false;
+            using var nativeDialogs = new CodexDialogDriver();
+            Task<bool>? nativeCancellation = null;
+            using var window = new LauncherForm(controller, () => { }, (dialog, owner) =>
+            {
+                dialogOwner = owner;
+                if (dialog is OpenFileDialog file)
+                {
+                    filePrompts++;
+                    fileOptions = file.Filter == "Codex CLI (codex.exe)|codex.exe" && file.CheckFileExists && file.RestoreDirectory;
+                    if (chosenCli == null)
+                    {
+                        file.InitialDirectory = root;
+                        nativeCancellation = nativeDialogs.CancelNext(owner, file.Title);
+                        return null;
+                    }
+                    file.FileName = chosenCli;
+                }
+                else
+                {
+                    var folder = (FolderBrowserDialog)dialog;
+                    folderPrompts++;
+                    folderOptions = folder.UseDescriptionForTitle && folder.Description == "Working folder for the new Codex chat";
+                    if (chosen == null)
+                    {
+                        folder.InitialDirectory = custom;
+                        nativeCancellation = nativeDialogs.CancelNext(owner, folder.Description);
+                        return null;
+                    }
+                    folder.SelectedPath = chosen;
+                }
+                return DialogResult.OK;
+            });
             window.Show();
             var view = (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
             bool Locked() => !view.Provider.IsEnabled && !view.CodexAgent.IsEnabled && !view.CodexModels.IsEnabled &&
                 !view.CodexEfforts.IsEnabled && !view.BrowseCli.IsEnabled && !view.NewChat.IsEnabled &&
                 !view.Conversation.IsEnabled && !view.AnotherFolder.IsEnabled;
             Task Ready() => Until(() => controller.PickerReady && view.Primary.Content.Equals("FOX IT!") && view.Conversation.IsEnabled);
-            var executable = Path.Combine(AppContext.BaseDirectory, "Hoodwin.Tests.exe");
+            // The test apphost dispatches CLI arguments to the isolated stdio fixture.
+            var cliDirectory = Directory.CreateDirectory(Path.Combine(root, "fixture-cli")).FullName;
+            var executable = Path.Combine(cliDirectory, "codex.exe");
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Hoodwin.Tests.exe"), executable);
+            foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll")
+                .Concat(Directory.EnumerateFiles(AppContext.BaseDirectory, "Hoodwin.Tests.*.json")))
+                File.Copy(file, Path.Combine(cliDirectory, Path.GetFileName(file)));
             await controller.StartAsync(browseOnly: true);
             view.Provider.SelectedIndex = 1;
             await Until(() => controller.PickerFailed && view.BrowseCli.IsVisible && view.BrowseCli.IsEnabled);
             check("Codex card reports the failed access check", view.CardState.Text == "Access check failed");
             check("Codex launcher offers executable selection before authorization", !view.Conversation.IsEnabled &&
                 !view.CodexModels.IsEnabled && !view.NewChat.IsEnabled && LauncherFits(view, view));
-            await controller.SelectExecutableAsync(executable + ".missing", true);
+            Invoke(view.BrowseCli);
+            await Until(() => nativeCancellation != null);
+            check("Cancelling the launcher-owned Codex file dialog leaves the selection empty",
+                await nativeCancellation! && filePrompts == 1 && dialogOwner == window && fileOptions &&
+                store.Load().CodexExecutable == null && view.BrowseCli.IsEnabled);
+            chosenCli = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "invalid-cli")).FullName, "codex.exe");
+            File.WriteAllText(chosenCli, "Incompatible fixture");
+            Invoke(view.BrowseCli);
+            await Until(() => view.Status.Text.Contains("compatible"));
             check("Codex launcher rejects an incompatible selection and preserves retry", view.BrowseCli.IsEnabled &&
                 view.Status.Text.Contains("compatible") && store.Load().CodexExecutable == null);
             Mode("incompatible");
-            await controller.SelectExecutableAsync(executable, true);
+            chosenCli = executable;
+            Invoke(view.BrowseCli);
+            await Until(() => Count("initialize") > 0 && controller.PickerFailed && !controller.PickerBusy &&
+                view.BrowseCli.IsEnabled && store.Load().CodexExecutable == executable);
             check("A CLI with stdio but an incompatible App Server still offers executable replacement",
                 controller.PickerFailed && view.BrowseCli.IsVisible && view.BrowseCli.IsEnabled && !view.CodexModels.IsEnabled);
             Mode("normal");
             Hold("account");
-            var oldCheck = controller.SelectExecutableAsync(executable, true);
+            Invoke(view.BrowseCli);
             await Entered("account");
+            check("Selecting codex.exe through the launcher validates and saves the chosen path",
+                filePrompts == 4 && dialogOwner == window && fileOptions && store.Load().CodexExecutable == executable);
             check("Codex card shows the pending access check", view.CardState.Text == "Checking access…");
             view.Provider.SelectedIndex = 0;
             Release("account");
-            await oldCheck;
             await Until(() => !controller.PickerUsesCodex && controller.PickerSignInRequired);
             check("A late Codex account result cannot enable the next provider's choices",
                 !view.Conversation.IsEnabled && !view.NewChat.IsEnabled && view.Primary.Content.Equals("Sign in"));
@@ -100,14 +153,22 @@ internal static partial class LauncherChecks
             check("Successful external login rechecks the account and opens its metadata only", window.OwnedForms.Length == 0 &&
                 Count("login") == 3 && Count("thread/resume") == 0 && Count("turn/start") == 0);
             check("Sign Out is disabled for authorized Codex before FOX IT!", !view.SignOutItem.IsEnabled);
-            view.Conversation.SelectedItem = controller.PickerChats.Single();
+            view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == CodexFixtureServer.Existing);
+            check("A second Codex thread shows its own native model and reasoning without taking a writer",
+                view.CodexModels.SelectedItem is CodexModel { Name: "fixture-vision" } && Equals(view.CodexEfforts.SelectedItem, "medium") &&
+                view.CodexWorkspace.Text.Contains(custom) && Count("thread/resume") == 0 && store.Load().CodexChatModels.Count == 0);
+            view.Conversation.SelectedItem = controller.PickerChats.Single(c => c.Id == existing);
             check("Selected thread supplies its native model, supported reasoning, full folder and title",
                 view.CodexAgent.SelectedItem is ProviderAgent { Title: "Local Codex" } &&
                 view.CodexModels.SelectedItem is CodexModel { Name: "text-model" } && Equals(view.CodexEfforts.SelectedItem, "high") &&
                 view.CodexEfforts.Items.Cast<string>().SequenceEqual(["low", "high"]) &&
                 view.CodexWorkspace.Text.Contains(working) && view.Conversation.ToolTip?.ToString()?.Contains(longTitle) == true);
             view.CodexModels.SelectedIndex = 0;
+            check("Changing Codex models retains an effort supported by both", Equals(view.CodexEfforts.SelectedItem, "high"));
             view.CodexEfforts.SelectedItem = "medium";
+            view.CodexModels.SelectedIndex = 1;
+            check("A model without the previous effort selects its own default", Equals(view.CodexEfforts.SelectedItem, "low"));
+            view.CodexModels.SelectedIndex = 0;
             Toggle(view.NewChat);
             check("Default creation is staged without making a workspace or taking a writer", !view.Conversation.IsEnabled &&
                 view.CodexWorkspace.Text.Contains(local.DefaultWorkingDirectory) && !Directory.Exists(local.DefaultWorkingDirectory) && Count("thread/start") == 0);
@@ -115,9 +176,12 @@ internal static partial class LauncherChecks
             Invoke(view.AnotherFolder);
             await Until(() => view.CodexWorkspace.Text.Contains(custom));
             chosen = null;
+            nativeCancellation = null;
             Invoke(view.AnotherFolder);
-            await System.Windows.Threading.Dispatcher.Yield();
-            check("Cancelling the folder dialog retains the staged custom folder", view.NewChat.IsChecked == true && view.CodexWorkspace.Text.Contains(custom));
+            await Until(() => nativeCancellation != null);
+            check("Cancelling the launcher-owned folder dialog retains the staged folder without creating a thread",
+                await nativeCancellation! && folderPrompts == 2 && folderOptions && dialogOwner == window && view.NewChat.IsChecked == true &&
+                view.CodexWorkspace.Text.Contains(custom) && Count("thread/start") == 0 && !Directory.Exists(local.DefaultWorkingDirectory));
             Toggle(view.NewChat);
             check("Leaving new chat restores the previous row and unsaved model choices", view.Conversation.SelectedItem is ChatChoice { Id: existing } &&
                 view.CodexModels.SelectedItem is CodexModel { Name: "fixture-vision" } && Equals(view.CodexEfforts.SelectedItem, "medium") &&
@@ -150,7 +214,8 @@ internal static partial class LauncherChecks
             await controller.SelectExecutableAsync(executable + ".missing", false);
             check("Connected session retains the confirmed pair and guards alternate editing entry points",
                 Locked() && !controller.CanChooseChatModel && controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "medium") &&
-                view.Status.Text == "Connected to Codex" && store.Load().CodexExecutable == executable);
+                Count("choice " + existing + " fixture-vision medium") == 1 && view.Status.Text == "Connected to Codex" &&
+                store.Load().CodexExecutable == executable);
             Invoke(view.Primary);
             await Ready();
             check("Disconnect retains authorization, green ready status and the native selection",
@@ -161,8 +226,15 @@ internal static partial class LauncherChecks
 
             var starts = Count("thread/start");
             var turns = Count("turn/start");
-            Hold("account");
             Toggle(view.NewChat);
+            File.WriteAllText(local.DefaultWorkingDirectory, "Synthetic directory collision");
+            Invoke(view.Primary);
+            await Until(() => view.Status.Text.Contains(Path.GetFileName(local.DefaultWorkingDirectory)));
+            check("An unavailable default Codex workspace preserves the confirmed chat and allows retry",
+                view.Primary.IsEnabled && store.Load().ConversationId == existing && Count("thread/start") == starts &&
+                Count("turn/start") == turns && folderPrompts == 2);
+            File.Delete(local.DefaultWorkingDirectory);
+            Hold("account");
             Invoke(view.Primary);
             await Entered("account");
             Invoke(view.Primary);
@@ -173,6 +245,7 @@ internal static partial class LauncherChecks
 
             foreach (var stage in new[] { "start", "introduction", "name" })
             {
+                var previousPrompts = folderPrompts;
                 if (view.NewChat.IsChecked != true) Toggle(view.NewChat);
                 var folder = local.DefaultWorkingDirectory;
                 if (stage == "start")
@@ -196,6 +269,7 @@ internal static partial class LauncherChecks
                 starts++;
                 check(stage + " cancellation confirms one persistent thread and selects it disconnected without a handshake",
                     id != null && id != existing && store.Load().ProvisionalCodexThread == null && File.ReadAllText(CodexFixtureServer.Store(root, id)) == folder &&
+                    folderPrompts == previousPrompts + (stage == "start" ? 1 : 0) &&
                     view.NewChat.IsChecked == false && view.Conversation.SelectedItem is ChatChoice selected && selected.Id == id &&
                     view.Status.Text == "Ready to connect" && Count("thread/start") == starts && Count("turn/start") == turns + 1);
                 Invoke(view.Primary);
@@ -213,7 +287,9 @@ internal static partial class LauncherChecks
                 view.CodexEfforts.SelectedItem = "low";
                 turns = Count("turn/start");
                 Invoke(view.Primary);
-                await Until(() => controller.PickerReady && view.Status.Text.Contains("quit the Codex desktop app"));
+                // The picker reports its refreshed catalog before the failed action restores the staged pair.
+                await Until(() => controller.PickerReady && view.Status.Text.Contains("quit the Codex desktop app") &&
+                    store.Load().LauncherChoices.GetValueOrDefault(CodexProvider.Id)?.ThreadModel == new CodexModelChoice("text-model", "low"));
                 check("Writer conflict offers an explicit retry with the chosen model and no send",
                     view.Primary.IsEnabled && Count("turn/start") == turns && view.CodexModels.SelectedItem is CodexModel { Name: "text-model" } &&
                     Equals(view.CodexEfforts.SelectedItem, "low"));

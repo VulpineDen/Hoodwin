@@ -13,7 +13,7 @@ internal sealed class HermesFixture : IDisposable
 {
     readonly TcpListener listener = new(IPAddress.Loopback, 0);
     readonly CancellationTokenSource stopping = new();
-    readonly X509Certificate2 certificate;
+    readonly X509Certificate2? certificate;
     readonly bool tls;
     readonly HashSet<string> tickets = [];
     readonly Dictionary<(string Profile, string Session), string> efforts = [];
@@ -44,11 +44,14 @@ internal sealed class HermesFixture : IDisposable
     public HermesFixture(bool tls, bool emptyAlpha = false)
     {
         this.tls = tls;
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=hermes-fixture.invalid", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        // Schannel's server credentials need an imported key container on Windows.
-        certificate = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.UserKeySet);
+        if (tls)
+        {
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=hermes-fixture.invalid", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            // Schannel's server credentials need an imported key container on Windows.
+            certificate = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.UserKeySet);
+        }
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         Url = new(tls ? $"https://hermes-fixture.invalid:{port}/lab/" : $"http://127.0.0.1:{port}/lab/");
@@ -59,7 +62,9 @@ internal sealed class HermesFixture : IDisposable
     public SocketsHttpHandler Handler() => new()
     {
         AllowAutoRedirect = false, UseProxy = false, UseCookies = false,
-        SslOptions = new() { RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.GetCertHashString() == certificate.GetCertHashString() },
+        SslOptions = certificate is { } pinned
+            ? new() { RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.GetCertHashString() == pinned.GetCertHashString() }
+            : new(),
         ConnectCallback = async (context, token) =>
         {
             if (context.DnsEndPoint.Host != Url.Host || context.DnsEndPoint.Port != Url.Port) throw new IOException("Fixture origin mismatch.");
@@ -85,7 +90,7 @@ internal sealed class HermesFixture : IDisposable
         try
         {
             using var stream = tls ? (Stream)new SslStream(client.GetStream()) : client.GetStream();
-            if (stream is SslStream ssl) await ssl.AuthenticateAsServerAsync(certificate);
+            if (stream is SslStream ssl) await ssl.AuthenticateAsServerAsync(certificate!);
             using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
             var line = await reader.ReadLineAsync();
             if (line == null) return;
@@ -325,5 +330,5 @@ internal sealed class HermesFixture : IDisposable
             }
         }
     }
-    public void Dispose() { stopping.Cancel(); listener.Stop(); certificate.Dispose(); }
+    public void Dispose() { stopping.Cancel(); listener.Stop(); certificate?.Dispose(); }
 }

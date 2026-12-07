@@ -48,12 +48,12 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             var games = new GameSessions(processes, Path.Combine(work, "games.json"));
             var user = new UserConversation(browser, Path.Combine(work, "user-journal.json"));
             using var controller = ControllerFixture.Create(browser, store, services: services, games: games, conversation: user, startupTiming: timing);
-            using var settings = new SetupForm(controller);
+            using var launcher = new LauncherForm(controller, () => { });
             using var overlay = new OverlayController(controller, processes, _ => { });
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
             using var cancel = deadline.Token.Register(controller.Cancel);
             if (handshakeOnly) Record(new { phase = "method", scope = "Three connection checks after full browser allocation; existing bounded StartupTiming enabled only in isolated settings. No synthetic images/history, game context or ordinary sends. DOM observations have the existing 300 ms polling interval, not server-side timestamps." });
-            else Record(new { phase = "method", syntheticFrame = "3840x2160 FP16", syntheticHistory = "8 completed text turns, about 16 MiB UTF-16", memory = "Private committed bytes and working set; summed working sets can double-count shared pages. No forced GC in primary samples.", scope = "Owned hidden settings/overlay/controller, real profile and connection checks; no game context or ordinary sends. GPU allocations and crashpad are not counted." });
+            else Record(new { phase = "method", syntheticFrame = "3840x2160 FP16", syntheticHistory = "8 completed text turns, about 16 MiB UTF-16", memory = "Private committed bytes and working set; summed working sets can double-count shared pages. No forced GC in primary samples.", scope = "Hidden launcher, overlay and controller with probe-owned connection checks. No game context or ordinary sends. GPU allocations and crashpad are not counted." });
             browser.BeginCycle();
             await controller.StartAsync();
             RequireReady(controller, services, user);

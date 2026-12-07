@@ -303,9 +303,11 @@ internal static partial class LauncherChecks
     }
 
     static Task Until(Func<bool> done) => OpenClawChecks.Until(done);
-    static void Invoke(System.Windows.Controls.Button button) =>
+    internal static LauncherView Content(LauncherForm window) =>
+        (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
+    internal static void Invoke(System.Windows.Controls.Button button) =>
         ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke();
-    static void Toggle(System.Windows.Controls.CheckBox box) =>
+    internal static void Toggle(System.Windows.Controls.CheckBox box) =>
         ((IToggleProvider)new CheckBoxAutomationPeer(box).GetPattern(PatternInterface.Toggle)!).Toggle();
 
     static bool LauncherFits(LauncherView view, FrameworkElement viewport)

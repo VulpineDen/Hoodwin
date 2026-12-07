@@ -192,31 +192,16 @@ internal static class HiddenTranscriptChecks
         var processes = new FixtureGame();
         var games = new GameSessions(processes, Path.Combine(local, "games.json"));
         using var controller = new SetupController(providers, store, services: services, games: games, conversation: conversation, manageLifecycle: true);
-        await controller.StartAsync();
-        using var settings = new MainSettingsForm(controller);
-        settings.Show();
-        var clicking = SelectListedChatAsync();
-        Buttons(settings).Single(b => b.Text == "Choose or create chat").PerformClick();
-        await clicking;
-        static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
-        static IEnumerable<Button> Buttons(Control parent) => Descendants(parent).OfType<Button>();
-        async Task SelectListedChatAsync()
-        {
-            await Task.Yield();
-            ChatPickerForm? picker = null;
-            try
-            {
-                await Until(() => (picker = Application.OpenForms.OfType<ChatPickerForm>().FirstOrDefault()) != null && controller.PickerReady);
-                var provider = Descendants(picker!).OfType<ComboBox>().Single(c => c.AccessibleName == "Provider");
-                check("Settings opens the registered ChatGPT provider directly at its conversations",
-                    provider.Items.Count == 1 && provider.Text == "ChatGPT" && !Descendants(picker!).OfType<ComboBox>().Single(c => c.AccessibleName == "Agent or profile").Visible &&
-                    fixture.Sends.Count == 0);
-                Descendants(picker!).OfType<ListBox>().Single().SelectedIndex = 0;
-                Buttons(picker!).Single(b => b.Text == "Save selected chat").PerformClick();
-            }
-            finally { if (picker?.Visible == true) picker.Close(); }
-        }
-        var startup = Until(() => !controller.Busy);
+        using var launcher = new LauncherForm(controller, () => { });
+        await launcher.StartAsync();
+        var view = LauncherChecks.Content(launcher);
+        view.Conversation.SelectedItem = view.Conversation.Items.OfType<ChatChoice>().Single(row => row.Id == Chat);
+        check("the launcher stages the listed ChatGPT conversation without dispatch",
+            launcher.Visible && view.Provider.SelectedItem is Hoodwin.Desktop.ProviderRow { Transport: ChatGptProvider } &&
+            view.Conversation.IsEnabled && view.Conversation.SelectedItem is ChatChoice { Id: Chat } &&
+            Equals(view.Primary.Content, "FOX IT!") && view.Primary.IsEnabled && !store.Load().HasSelection &&
+            fixture.Sends.Count == 0 && gameplay.Sends.Count == 0);
+        LauncherChecks.Invoke(view.Primary);
         await Until(() => fixture.Sends.Count == 1);
         await fixture.Eval("localStorage.setItem('fixture-profile','shared')");
         var attaching = controller.AttachAsync(processes.Process);
@@ -227,7 +212,8 @@ internal static class HiddenTranscriptChecks
             check("attachment queues an immediate message behind the hidden handshake", controller.HasQueuedMessage &&
                 conversation.Pending == null && fixture.Sends.Count == 1 && !attaching.IsCompleted);
             await fixture.Eval("window.finishHandshake()");
-            await Task.WhenAll(startup, attaching).WaitAsync(TimeSpan.FromSeconds(15));
+            await attaching.WaitAsync(TimeSpan.FromSeconds(15));
+            await Until(() => !controller.ConnectingFromLauncher && !controller.Busy);
             check("hidden handshake acknowledgement drains the queued message exactly once", !controller.HasQueuedMessage &&
                 controller.State == ConnectionState.Ready && conversation.Pending == null && conversation.History.Single().Complete &&
                 conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 1 && gameplay.Sends.Count == 1 &&
@@ -256,7 +242,7 @@ internal static class HiddenTranscriptChecks
                 const string prefix = "[Hoodwin | game=Fixture game]";
                 var expected = caption.Length == 0 ? prefix : prefix + " " + caption;
                 var uploaded = await gameplay.Eval("window.uploadedImage");
-                check("picker-selected destination receives one owned image turn, caption=" + (caption.Length > 0),
+                check("launcher-selected destination receives one owned image turn, caption=" + (caption.Length > 0),
                     gameplay.Sends.Count == sends + 1 && gameplay.Sends.Last() == expected &&
                     uploaded.GetString() == Convert.ToBase64String(image.Bytes) &&
                     conversation.History.Count == count + 1 && turn.Complete && turn.Failure == null &&

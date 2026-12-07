@@ -77,6 +77,12 @@ internal static partial class LauncherChecks
             await Ready();
             await Until(() => view.Primary.IsEnabled || view.Conversation.SelectedItem == null);
         }
+        async Task Retest()
+        {
+            var previous = controller.HermesPicker;
+            Invoke(view.TestGateway);
+            await Until(() => controller.HermesPicker != previous && controller.PickerReady);
+        }
         (Task entered, Action release) Hold(HermesFixture server, string method)
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -144,6 +150,7 @@ internal static partial class LauncherChecks
         check("Dismissing the dashboard allows retry without granting access",
             gateway.BrowserLogins == 0 && !controller.PickerReady && view.GatewayUrl.IsEnabled);
         gateway.Mode = "normal";
+        var listsBeforeLogin = gateway.Count("profiles.list");
         await Login(async (dialog, token) =>
         {
             HermesSignInDriver.UseLink(dialog, "invalid link");
@@ -155,7 +162,8 @@ internal static partial class LauncherChecks
         await Ready();
         check("First accessible empty profile can stage creation with its reported default",
             view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
-            Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled);
+            Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled &&
+            gateway.Launches == 1 && gateway.Count("profiles.list") == listsBeforeLogin + 1 && gateway.Count("prompt.submit") == 0);
         Logout();
         await SignedOut();
         check("Sign Out before FOX IT! clears only the selected grant", !signOut.IsEnabled && gateway.Count("prompt.submit") == 0);
@@ -165,6 +173,7 @@ internal static partial class LauncherChecks
         SetUrl(gateway.Url);
         await SignedOut();
         gateway.Mode = "login-error";
+        listsBeforeLogin = gateway.Count("profiles.list");
         await Login(async (dialog, token) =>
         {
             var feedback = HermesSignInDriver.Feedback(dialog);
@@ -186,10 +195,54 @@ internal static partial class LauncherChecks
             await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
         });
         await Ready();
-        check("The dashboard login closes and refreshes the same endpoint", gateway.BrowserLogins == 1 && gateway.Count("prompt.submit") == 0);
+        check("The dashboard login refreshes the endpoint once with its rotated cookie", gateway.BrowserLogins == 1 &&
+            gateway.CookieRotations > 0 && gateway.Count("profiles.list") == listsBeforeLogin + 1 && gateway.Count("prompt.submit") == 0);
 
-        var early = Hold(gateway, "runtime.describe");
+        using (var bitmap = new Bitmap(12, 9))
+        using (var encoded = new MemoryStream())
+        using (var mediaAccess = new HermesAccess(root, gateway.Handler()))
+        {
+            bitmap.Save(encoded, System.Drawing.Imaging.ImageFormat.Png);
+            gateway.MediaPng = encoded.ToArray();
+            ResponseContent? final = null;
+            await HermesResponseImages.PublishAsync("MEDIA:" + HermesFixture.MediaPath, mediaAccess, gateway.Url, content => final = content, default);
+            check("the saved WebView login reads protected gateway media without another sign-in",
+                gateway.MediaReads.SequenceEqual([HermesFixture.MediaPath]) && gateway.BrowserLogins == 1 &&
+                final is { Text: "", GenerationComplete: true, Images: [{ State: "ready", Width: 12, Height: 9 }] });
+            await HermesResponseImages.PublishAsync("MEDIA:/profile.png\nMEDIA:/expired.png\nMEDIA:/large-error.png",
+                mediaAccess, gateway.Url, content => final = content, default);
+            check("the signed-in WebView delivers the server detail or the status if the error body exceeds its limit",
+                final?.Images.Select(i => i.UnavailableReason).SequenceEqual(["Image unavailable · Hermes HTTP 403 · Path outside media roots",
+                    "Image unavailable · Hermes HTTP 404 · This attachment has expired", "Image unavailable · Hermes HTTP 403"]) == true &&
+                gateway.BrowserLogins == 1);
+            var failed = final!.Images[0];
+            var images = new ResponseImagesView(300);
+            images.Present([new ResponseImage(failed.Id, failed.State) { UnavailableReason = failed.UnavailableReason }], provider: "Hermes");
+            images.Measure(new System.Windows.Size(120, double.PositiveInfinity));
+            images.Arrange(new System.Windows.Rect(images.DesiredSize));
+            var slot = images.Children.OfType<HistoryImageSlot>().Single();
+            var panel = ((System.Windows.Controls.Grid)slot.Child).Children.OfType<System.Windows.Controls.StackPanel>().Single();
+            var caption = panel.Children.OfType<System.Windows.Controls.TextBlock>().Single();
+            check("a narrow chat slot wraps and displays the full server detail",
+                caption.Text == "Image unavailable · Hermes HTTP 403 · Path outside media roots" &&
+                caption.ActualHeight > 34 && slot.ActualHeight >= caption.ActualHeight);
+        }
+
+        check("Hermes reads public model capabilities without sending the dashboard credentials",
+            gateway.PublicModelReads > 0 && gateway.SignedInModelReads == 0);
+        gateway.Mode = "missing-model-info";
+        await Retest();
         Toggle(view.NewChat);
+        check("An unknown profile capability allows creation with the inherited reasoning",
+            Equals(view.GatewayLevels.SelectedItem, "Support unknown") && !view.GatewayLevels.IsEnabled && view.Primary.IsEnabled);
+        gateway.Mode = "protected-model-info";
+        await Retest();
+        check("Testing the same Webapp recovers protected model metadata without a second dashboard login",
+            gateway.SignedInModelReads > 0 && gateway.BrowserLogins == 1 && view.GatewayLevels.IsEnabled &&
+            Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && gateway.Count("config.set") == 0);
+        gateway.Mode = "normal";
+        var early = Hold(gateway, "runtime.describe");
+        if (view.NewChat.IsChecked != true) Toggle(view.NewChat);
         Invoke(view.Primary);
         await early.entered;
         Invoke(view.Primary);
@@ -243,6 +296,31 @@ internal static partial class LauncherChecks
         await Ready();
         Profile("beta");
         await Until(() => controller.PickerReady && controller.PickerScope.AgentId == "beta");
+        var resumesBeforeBrowsing = gateway.Count("session.resume");
+        var promptsBeforeBrowsing = gateway.Count("prompt.submit");
+        gateway.SetLevel("beta", "cli", "low");
+        Select("cli");
+        await Until(() => Equals(view.GatewayLevels.SelectedItem, "low"));
+        view.GatewayLevels.SelectedItem = "high";
+        gateway.Mode = "missing-row-info";
+        Select("bot");
+        await Until(() => view.Primary.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "Unavailable"));
+        check("An inaccessible Hermes row level permits the chat and keeps new-chat reasoning available",
+            !view.GatewayLevels.IsEnabled && view.NewChat.IsEnabled);
+        Toggle(view.NewChat);
+        check("A new Hermes chat can still use the profile default when the selected row has no metadata",
+            view.GatewayLevels.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && view.Primary.IsEnabled);
+        Toggle(view.NewChat);
+        gateway.Mode = "missing-level";
+        Select("gui");
+        await Until(() => view.Primary.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "Unavailable"));
+        check("A session with no native reasoning value keeps an unavailable row field", !view.GatewayLevels.IsEnabled);
+        gateway.Mode = "normal";
+        Select("cli");
+        await Until(() => Equals(view.GatewayLevels.SelectedItem, "low"));
+        check("Browsing Hermes sessions discards the previous row edit and only reads metadata",
+            gateway.Count("session.resume") == resumesBeforeBrowsing && gateway.Count("prompt.submit") == promptsBeforeBrowsing &&
+            gateway.Count("config.set") == 0);
         Select("gui");
         await Until(() => view.GatewayLevels.IsEnabled && Equals(view.GatewayLevels.SelectedItem, "medium"));
         view.GatewayLevels.SelectedItem = "high";
@@ -260,7 +338,8 @@ internal static partial class LauncherChecks
         await Connected();
         check("The new Hermes chat shows its own handshake name", view.CardState.Text == "Assistant · Nova");
         check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
-            gateway.Level("beta", "gui") == "high" && store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
+            gateway.Level("beta", "gui") == "high" && gateway.Level("beta", "cli") == "low" &&
+            store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
         Logout();
         await SignedOut();
         check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&
@@ -299,6 +378,17 @@ internal static partial class LauncherChecks
             other.Count("session.create") == 1 && other.Requests.Single(r => r.Method == "session.create").Args.Field("reasoning") == null &&
             other.Requests.Where(r => r.Method == "prompt.submit").Select(r => r.Args.Field("text")).ToArray() is
                 [HermesFixture.ExpectedIntroduction, { } verify] && verify.StartsWith("[Hoodwin service "));
+        check("The Hermes launcher shows the permanent session ID while the native title is pending",
+            view.Conversation.SelectedItem is ChatChoice pending && pending.Title == newId && store.Load().ConversationTitlePending);
+        const string nativeTitle = "First fox chat";
+        var titleProfile = store.Load().Scope.AgentId;
+        await other.PublishOnResumedSocket("session.info", newId!,
+            new { profile_id = "/profiles/" + titleProfile, profile_name = titleProfile, title = nativeTitle });
+        await controller.ActiveHermes!.InspectReasoningAsync(newId!, default);
+        await controller.MonitorAsync();
+        check("The late Hermes title reaches the launcher and disk without another prompt",
+            view.Conversation.SelectedItem is ChatChoice titled && titled.Id == newId && titled.Title == nativeTitle &&
+            store.Load() is { ConversationTitle: nativeTitle, ConversationTitlePending: false } && other.Count("prompt.submit") == 2);
         await Disconnect();
         Toggle(view.NewChat);
         other.Mode = "lost-create";

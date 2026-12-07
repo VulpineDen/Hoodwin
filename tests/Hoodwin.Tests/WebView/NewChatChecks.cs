@@ -134,13 +134,34 @@ internal static class NewChatChecks
             conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay,
             handshakeTimeout: TimeSpan.FromSeconds(outcome == Outcome.Timeout ? 3 : 15));
 
-        await controller.StartAsync();
         bool connects = outcome is Outcome.Connect or Outcome.RestoredIntroduction;
-        if (connects)
-            check("startup preserves the restored service draft and offers Use new chat", controller.State == ConnectionState.Unavailable &&
-                controller.Message.Contains("+ New chat") && sends.Count == 0);
-        await controller.OpenChatPickerAsync();
-        var selecting = controller.NewChatAsync();
+        using var launcher = outcome == Outcome.Connect ? new LauncherForm(controller, () => { }) : null;
+        Task selecting;
+        if (launcher != null)
+        {
+            await launcher.StartAsync();
+            var view = LauncherChecks.Content(launcher);
+            LauncherChecks.Toggle(view.NewChat);
+            check("the launcher stages a new chat with the restored service draft still unsent",
+                launcher.Visible && view.NewChat.IsChecked == true && view.Primary.IsEnabled &&
+                Equals(view.Primary.Content, "FOX IT!") && store.Load().NewChatPending && sends.Count == 0);
+            LauncherChecks.Invoke(view.Primary);
+            await OpenClawChecks.Until(() => controller.ConnectingFromLauncher);
+            selecting = FinishLauncherAttemptAsync().WaitAsync(TimeSpan.FromMinutes(1));
+            async Task FinishLauncherAttemptAsync()
+            {
+                while (controller.ConnectingFromLauncher) await Task.Delay(30);
+            }
+        }
+        else
+        {
+            await controller.StartAsync();
+            if (outcome == Outcome.RestoredIntroduction)
+                check("startup preserves the restored introduction and offers explicit creation", controller.State == ConnectionState.Unavailable &&
+                    controller.Message.Contains("+ New chat") && sends.Count == 0);
+            await controller.OpenChatPickerAsync();
+            selecting = controller.NewChatAsync();
+        }
         if (outcome == Outcome.EditAfterCheck)
         {
             await selecting;
@@ -225,24 +246,24 @@ internal static class NewChatChecks
             controller.State == ConnectionState.Idle && controller.CanAttach && controller.AgentName == "Fixture" &&
             services.IsVerified(Chat) && saved.ConversationId == Chat && !saved.NewChatPending);
         if (outcome == Outcome.RestoredIntroduction) return;
-        using var settings = new MainSettingsForm(controller);
+        var current = LauncherChecks.Content(launcher!);
+        bool ShowsTitle(string title) => current.Conversation.SelectedItem is ChatChoice { Id: Chat } row && row.LauncherTitle == title;
         await connection.BrowserControl.CoreWebView2.ExecuteScriptAsync($"""
             document.body.insertAdjacentHTML('beforeend','<nav><a href="/c/{OtherChat}">Wrong title</a><a href="/c/{Chat}">New chat</a></nav>')
             """);
         await controller.MonitorAsync();
-        check("placeholder and foreign titles keep the verified connection available", controller.CanAttach &&
+        check("placeholder and foreign titles keep the verified connection available", controller.CanAttach && ShowsTitle("New chat") &&
             store.Load().ConversationTitlePending && store.Load().ConversationTitle == "New chat");
         await connection.BrowserControl.CoreWebView2.ExecuteScriptAsync("document.title = document.querySelector('nav a:last-child').textContent = " +
             JsonSerializer.Serialize(Introduction.Replace('\n', ' ')));
         await controller.MonitorAsync();
-        check("first-message preview keeps title tracking active", store.Load().ConversationTitlePending &&
+        check("first-message preview keeps title tracking active", ShowsTitle("New chat") && store.Load().ConversationTitlePending &&
             store.Load().ConversationTitle == "New chat");
         await connection.BrowserControl.CoreWebView2.ExecuteScriptAsync("document.querySelector('nav a:last-child').textContent='Fixture conversation title'");
         await controller.MonitorAsync();
         var titled = store.Load();
-        static bool ShowsTitle(Control parent) => parent.Controls.Cast<Control>().Any(c =>
-            c is Label { Text: "Fixture conversation title" } || ShowsTitle(c));
-        check("late title reaches settings window and disk before attachment", ShowsTitle(settings) &&
+        check("late title reaches the launcher's selected conversation and disk before attachment", launcher!.Visible &&
+            !current.Conversation.IsEnabled && ShowsTitle("Fixture conversation title") &&
             titled.ConversationTitle == "Fixture conversation title" && titled.ConversationId == Chat &&
             !titled.ConversationTitlePending && connection.BrowserControl.CoreWebView2 == null);
         await controller.AttachAsync(processes.Process);

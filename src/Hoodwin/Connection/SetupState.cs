@@ -84,7 +84,6 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public bool CanSignIn => _initialized && !Busy && !_sessionAvailable &&
         (State == ConnectionState.SignInRequired || !HermesSelected && provider is not OpenClawProvider && State is ConnectionState.SessionUnknown or ConnectionState.Error);
     public bool CanSelectChat => PickerOpen ? PickerReady && CanOpenChatPicker && PickerClaw is not { CanSend: false } : !Busy && (_sessionAvailable || State == ConnectionState.Unavailable);
-    public bool HasServiceExchanges => services != null;
     public GameSessions? Games => games;
     public UserConversation? Conversation => conversation;
     public string AgentName => manageLifecycle && !HandshakeReady ? "agent" : services?.NameFor(Settings.ConversationId) ?? AgentIdentity.Fallback;
@@ -294,18 +293,6 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         if (!_reconnecting && Connection.NeedsRecovery && State != ConnectionState.Error &&
             !(provider is HermesProvider or OpenClawProvider && _attempt is { Create: true } && ConnectionNeedsAttention)) ReportBrowserFailure();
         else Changed?.Invoke();
-    }
-
-    public void SignIn()
-    {
-        if (!CanSignIn) return;
-        try
-        {
-            Connection.ShowSignIn();
-            Set(ConnectionState.SignInRequired, provider is OpenClawProvider ? "After authorizing Hoodwin, press FOX IT!." : HermesSelected ? "After signing in to Hermes, press FOX IT!." :
-                "Complete sign-in or website verification in the opened browser window. Hoodwin will detect the session automatically.");
-        }
-        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "The sign-in window could not be opened. " + ex.Message); }
     }
 
     void SaveSelection(ChatSelection selection, bool awaitingTitle = false)

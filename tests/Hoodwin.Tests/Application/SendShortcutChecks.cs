@@ -67,10 +67,10 @@ internal static class SendShortcutChecks
                 check($"{mode}: the newline gesture edits the composer without sending", editor.Text == draft + "\r\n" && browser.Sends == sends);
                 if (ctrlMode) {
                     Press(editor, I.ModifierKeys.Shift);
-                    check("Ctrl+Enter: Shift+Enter also inserts a newline", editor.Text == draft + "\r\n\r\n");
+                    check("Ctrl+Enter: Shift+Enter also inserts a newline", editor.Text == draft + "\r\n\r\n" && browser.Sends == sends);
                 } else {
                     Press(editor, I.ModifierKeys.Control);
-                    check("Enter: Ctrl+Enter leaves the draft unchanged", editor.Text == draft + "\r\n");
+                    check("Enter: Ctrl+Enter leaves the draft unchanged", editor.Text == draft + "\r\n" && browser.Sends == sends);
                 }
 
                 editor.Text = draft;

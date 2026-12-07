@@ -228,27 +228,10 @@ internal static class DataSelfTest
         for (int i = 0; i < 100 && user.HistoryBusy; i++) await Task.Delay(20);
         check("game termination awaits save before clearing local history", user.History.Count == 0 && (await user.Archive.RestoreAsync(100)).Count == 2);
         processes.Alive = true; await controller.AttachAsync(processes.Process);
-        using (var form = new Form { Width = 650, Height = 900, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-2000, 0) }) {
-            var panel = new HistoryOptionsPanel(controller); form.Controls.Add(panel); form.Show(); await Task.Delay(80);
-            var controls = Descendants(panel).ToArray();
-            var option = controls.OfType<CheckBox>().Single(); option.Checked = false;
-            check("one visible setting persists disabling both save and restore", !store.Load().SaveHistoryEnabled && !user.SaveHistoryEnabled);
-            option.Checked = true;
-            while (user.HistoryBusy) await Task.Delay(10);
-            check("history controls expose exact size clear and open-folder actions", controls.OfType<Label>().Any(c => c.Text.Contains("bytes)")) && controls.OfType<Button>().Any(b => b.Text == "Clear history") && controls.OfType<Button>().Any(b => b.Text == "Open history folder"));
-            controls.OfType<NumericUpDown>().Single(c => c.AccessibleName == "History depth").Value = 20;
-            controls.OfType<NumericUpDown>().Single(c => c.AccessibleName == "Initial chat load").Value = 4;
-            controls.OfType<Button>().Single(c => c.Text == "Apply").PerformClick();
-            while (user.HistoryBusy) await Task.Delay(10);
-            check("the separate Memory controls apply and persist both turn counts",
-                user.HistoryDepth == 20 && user.Preload == 4 && store.Load() is { HistoryDepth: 20, HistoryPreload: 4 });
-            using var bitmap = new Bitmap(form.Width, form.Height); form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size)); bitmap.Save(Path.Combine(directory, "history-options.png"));
-        }
         user.Buffer.Add(Turn(102));
         await controller.PrepareExitAsync();
         check("normal Exit awaits all completed history before disposal", (await user.Archive.RestoreAsync(100)).Count == 3 && controller.Busy);
     }
-    static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
     static async Task PendingCases(string directory, Action<string, bool> check)
     {
         Directory.CreateDirectory(directory);

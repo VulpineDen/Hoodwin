@@ -7,7 +7,8 @@ internal static class LayoutChecks
         var controls = Descendants(form).OfType<FlowLayoutPanel>().Single();
         var reply = Descendants(form).OfType<TextBox>().Single(box => box.ReadOnly);
         foreach (var mode in new[] { "minimized", "normal", "minimum", "minimized_again", "restored" }) {
-            if (mode.StartsWith("minimized")) form.WindowState = FormWindowState.Minimized;
+            bool minimized = mode.StartsWith("minimized", StringComparison.Ordinal);
+            if (minimized) form.WindowState = FormWindowState.Minimized;
             else {
                 form.WindowState = FormWindowState.Normal;
                 form.Size = mode == "minimum" ? form.MinimumSize : new Size(1350, 900);
@@ -19,7 +20,8 @@ internal static class LayoutChecks
                 name = mode, width = form.ClientSize.Width, height = form.ClientSize.Height, replyHeight = reply.Height,
                 buttonPanel = new { controls.Width, controls.Height },
                 buttonBounds = controls.Controls.Cast<Control>().Select(c => new { c.Text, c.Left, c.Top, c.Width, c.Height }).ToArray(),
-                buttonsWithinPanel = allVisible, pass = mode.StartsWith("minimized") || (allVisible && reply.Height >= 100)
+                windowState = form.WindowState.ToString(), buttonsWithinPanel = allVisible,
+                pass = minimized ? form.WindowState == FormWindowState.Minimized : form.WindowState == FormWindowState.Normal && allVisible && reply.Height >= 100
             });
         }
     }

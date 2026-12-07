@@ -13,17 +13,6 @@ internal sealed partial class SetupController
         }
     }
 
-    internal Task BrowseClawAsync(string address)
-    {
-        if (_pickerProvider is not OpenClawProvider) return Task.CompletedTask;
-        if (OpenClawAccess.Endpoint(address) is not { } uri)
-        {
-            PickerMessage = OpenClawAccess.AddressGuidance;
-            Changed?.Invoke();
-            return Task.CompletedTask;
-        }
-        return BrowseAsync(new(OpenClawProvider.Id, uri.AbsoluteUri, uri.AbsoluteUri == PickerScope.AccountOrEndpoint ? PickerScope.AgentId : null));
-    }
     internal async Task SetClawEffortAsync(string effort)
     {
         if (!CanSetClawEffort || ActiveClaw is not { } channel) return;

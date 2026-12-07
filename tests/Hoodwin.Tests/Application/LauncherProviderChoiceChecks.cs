@@ -30,7 +30,11 @@ internal static partial class LauncherChecks
             var providers = CreateProviders();
             using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
                 manageLifecycle: true);
-            using var window = new LauncherForm(controller, () => { }, _ => folder);
+            using var window = new LauncherForm(controller, () => { }, (dialog, _) =>
+            {
+                ((FolderBrowserDialog)dialog).SelectedPath = folder;
+                return DialogResult.OK;
+            });
             window.Show();
             var view = (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
             string webId = ChatGptProvider.SignedInAccount.ProviderId;

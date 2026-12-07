@@ -17,19 +17,7 @@ internal static class ReconnectSelfTest
         Check("legacy selection restores the signed-in ChatGPT destination", settingsStore.Load().SelectedChat is { Id: Chat, Scope: var scope } && scope == ChatGptProvider.SignedInAccount);
         using (var f = new Fixture(settingsFolder)) {
             await f.Controller.StartAsync();
-            using (var form = new MainSettingsForm(f.Controller) { Opacity = 0, ShowInTaskbar = false }) {
-                form.Show(); form.Size = form.MinimumSize; form.PerformLayout();
-                var timeout = Descendants(form).OfType<NumericUpDown>().Single(c => c.AccessibleName == "Handshake timeout in seconds");
-                Check("main Connection settings expose the fifteen-second default", timeout.Value == 15 && timeout.Enabled);
-                Check("the handshake editor offers one through three hundred seconds", timeout.Minimum == 1 && timeout.Maximum == 300);
-                timeout.Value = 37;
-                Descendants(form).OfType<Button>().Single(b => b.AccessibleName == "Apply handshake timeout").PerformClick();
-                await Until(() => !f.Controller.Busy && f.Controller.State == ConnectionState.Idle);
-                Check("saving a timeout leaves the existing handshake untouched", f.Browser.Exchanges == 1 && f.Controller.LauncherConnected);
-                using var bitmap = new Bitmap(form.Width, form.Height);
-                form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-                bitmap.Save(Path.Combine(directory, "main-settings-reconnect.png"));
-            }
+            f.Controller.SetHandshakeTimeoutSeconds(37);
             await f.Controller.ReconnectAsync();
             await f.Controller.OpenChatPickerAsync();
             await f.Controller.SelectAsync(Chat);
@@ -267,13 +255,6 @@ internal static class ReconnectSelfTest
         }
     }
 
-    static IEnumerable<Control> Descendants(Control root)
-    {
-        foreach (Control child in root.Controls) {
-            yield return child;
-            foreach (var descendant in Descendants(child)) yield return descendant;
-        }
-    }
     static string NewFolder(string directory)
     {
         var folder = Path.Combine(directory, "reconnect-" + Guid.NewGuid().ToString("N"));

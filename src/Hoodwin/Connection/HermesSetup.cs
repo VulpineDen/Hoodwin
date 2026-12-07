@@ -24,18 +24,6 @@ internal sealed partial class SetupController
             ApplySettings(Settings with { ConversationTitle = title, ConversationTitlePending = false });
     }
 
-    public Task BrowseHermesAsync(string address)
-    {
-        if (!PickerUsesHermes) return Task.CompletedTask;
-        if (HermesAccess.Endpoint(address) is not { } uri)
-        {
-            PickerMessage = HermesAccess.AddressGuidance;
-            Changed?.Invoke();
-            return Task.CompletedTask;
-        }
-        return BrowseAsync(new(HermesProvider.Id, uri.AbsoluteUri, uri.AbsoluteUri == PickerScope.AccountOrEndpoint ? PickerScope.AgentId : null));
-    }
-
     public async Task SetHermesEffortAsync(string effort)
     {
         if (!CanSetHermesEffort || ActiveHermes is not { } channel || !HermesProvider.ValidEffort(effort)) return;

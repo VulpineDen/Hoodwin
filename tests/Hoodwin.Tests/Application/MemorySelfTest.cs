@@ -171,11 +171,6 @@ internal static class MemorySelfTest
         try { await controller.SetHistoryMemoryAsync(19, 49); } catch (InvalidDataException) { invalid = true; }
         check("invalid memory limits do not replace saved preferences", invalid && settings.Load().HistoryTextMemoryMiB == 500);
         await controller.SetHistoryMemoryAsync(50, 80);
-        using (var panel = new HistoryOptionsPanel(controller) { Size = new System.Drawing.Size(560, 520) }) {
-            panel.CreateControl(); panel.PerformLayout();
-            using var screenshot = new System.Drawing.Bitmap(panel.Width, panel.Height);
-            panel.DrawToBitmap(screenshot, panel.ClientRectangle); screenshot.Save(Path.Combine(directory, "memory-options.png"), System.Drawing.Imaging.ImageFormat.Png);
-        }
         var turn = new ChatTurn("deferred", Chat, "Text appears before the image") { Response = "The fox marks the image while it loads.", Complete = true,
             ResponseImages = [new("picture", "ready", Png(320, 180))] };
         user.Buffer.Add(turn); user.Buffer.Images.Observe(turn);

@@ -14,22 +14,15 @@ internal static class Stage3SelfTest
         var conversation = new UserConversation(browser, userPath);
         var store = new SettingsStore(Path.Combine(directory, "overlay-settings.json"));
         store.Save(new() { ConversationId = Chat });
-        var services = new ServiceCoordinator(browser, Path.Combine(directory, "overlay-services.json"));
-        using var controller = ControllerFixture.Create(browser, store, services: services,
-            games: new GameSessions(source, Path.Combine(directory, "overlay-games.json")), conversation: conversation);
+        var connection = new FakeBrowser();
+        var services = new ServiceCoordinator(connection, Path.Combine(directory, "overlay-services.json"));
+        using var controller = ControllerFixture.Create(connection, store, services: services,
+            games: new GameSessions(source, Path.Combine(directory, "overlay-games.json")), conversation: conversation,
+            manageLifecycle: true, gameplayBrowser: browser);
         await controller.StartAsync();
-        Check("initial readiness check has no handshake, game or ordinary history", browser.Services == 0 && controller.State == ConnectionState.Connected && !controller.GameReady && conversation.History.Count == 0);
-        await controller.AttachAsync(source.Process);
-        Check("explicit attachment verifies game context", controller.GameReady && browser.Services == 2);
-        await controller.AttachAsync(source.Process);
-        Check("explicit repeat attachment refreshes the game handshake", browser.Services == 3);
-        Check("composer sends on Enter by default and on Ctrl+Enter when selected",
-            ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, false) &&
-            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control, false) &&
-            ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control, true) &&
-            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None, true) &&
-            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Shift, true) &&
-            !ChatOverlay.ShouldSend(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Shift, false));
+        Check("attaching to a verified connection enables ordinary sends with an empty feed",
+            await controller.AttachAsync(source.Process) && controller.CanSend && conversation.History.Count == 0 &&
+            connection.Services == 1 && browser.Services == 0);
         Check("default hotkeys distinct and ESC disabled", controller.Settings.AttachHotkey != controller.Settings.ChatHotkey && !controller.Settings.SendEscapeToGame);
         controller.SetHotkeys(HotkeySpec.Parse("Ctrl+Shift+G"), HotkeySpec.Parse("Alt+F9"), false);
         Check("hotkey settings persist", store.Load().AttachHotkey == new HotkeySpec(6, (int)Keys.G));
@@ -45,7 +38,7 @@ internal static class Stage3SelfTest
             Check("chat excludes Alt+Tab while retaining an interactive layered window", (Native.GetWindowLong(window.Handle, -20) & (0x80 | 0x40000 | 0x08000000 | 0x20 | 0x80000)) == (0x80 | 0x80000) && !window.ShowInTaskbar);
             window.Hide(); window.Show();
             Check("chat keeps task-switcher exclusion after hide and reopen", (Native.GetWindowLong(window.Handle, -20) & (0x80 | 0x40000)) == 0x80);
-            Check("opening and closing preserves draft without a service exchange", conversation.Draft.Contains("second line") && browser.Services == 3);
+            Check("opening and closing preserves draft without a service exchange", conversation.Draft.Contains("second line") && connection.Services == 1 && browser.Services == 0);
             browser.Pause = true;
             var sending = controller.SendTextAsync("First question\nSecond line");
             Check("ordinary send streams under the shared operation gate", controller.Busy && browser.Sends == 1 && conversation.History.Single().Response == "First increment");
@@ -54,11 +47,12 @@ internal static class Stage3SelfTest
             await controller.AttachAsync(source.Process with { Pid = 42 });
             await controller.SendTextAsync("No overlapping send");
             controller.SetOverlay(false);
-            Check("overlay off during response retains transport and serializes changes", !controller.Settings.OverlayEnabled && controller.Settings.ConversationId == Chat && browser.Sends == 1 && controller.Busy);
+            Check("overlay off during response retains the attached game and serializes changes", !controller.Settings.OverlayEnabled &&
+                controller.Games?.Current?.Name == source.Process.Executable && controller.Settings.ConversationId == Chat && browser.Sends == 1 && controller.Busy);
             browser.Release.TrySetResult(true); await sending;
             Check("hidden chat receives completion and retains one ordinary turn", !window.IsVisible && conversation.History.Single().Complete && conversation.History.Single().Response.Contains("second increment") && conversation.Pending == null);
             controller.SetOverlay(true); window.Show();
-            Check("reopening after response does not resend or expose service turns", browser.Services == 3 && browser.Sends == 1 && conversation.History.Count == 1);
+            Check("reopening after response does not resend or expose service turns", connection.Services == 1 && browser.Services == 0 && browser.Sends == 1 && conversation.History.Count == 1);
             conversation.Draft = "Next question…";
             window.UpdateLayout(); Render(window, Path.Combine(directory, "stage3-chat.png"));
             toast.SetText("Hoodwin · handshake in progress…");
@@ -87,7 +81,9 @@ internal static class Stage3SelfTest
             Check("restored uncertain request cannot start an old response reader", oldReadRejected && browser.UserCalls == calls && browser.Sends == count && restored.Pending?.Id == interruptedId && !restored.History.Single().Complete);
         }
         await controller.RefreshAsync();
-        Check("controller reconnect retires the pending response locally and requires fresh attachment", controller.State == ConnectionState.Connected && controller.Games?.Current == null && !controller.CanSend && conversation.Pending == null && browser.UserCalls == calls && browser.Sends == count && browser.Services == 3 && controller.LastRecoveryRecord != null);
+        Check("reconnect retires the pending response locally and verifies only the connection",
+            controller.State == ConnectionState.Idle && controller.Games?.Current == null && !controller.CanSend && conversation.Pending == null &&
+            browser.UserCalls == calls && browser.Sends == count && browser.Services == 0 && connection.Services == 2 && controller.LastRecoveryRecord != null);
         await controller.AttachAsync(source.Process);
         await controller.SendTextAsync("Repeat me");
         Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Last().Id != interruptedId && conversation.History.Last().Complete && conversation.History.All(t => t.Id != interruptedId));
@@ -95,24 +91,25 @@ internal static class Stage3SelfTest
         source.Alive = false; await controller.MonitorAsync();
         Check("target exit blocks fresh ordinary sends", !controller.CanSend && controller.Games?.Current == null);
 
-        var startupBrowser = new FakeBrowser { Pause = true, PageReady = new() };
+        var startupBrowser = new FakeBrowser { PageReady = new() };
         var startupJournal = Path.Combine(directory, "startup-recovery.json");
         File.WriteAllText(startupJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message", [])));
         using var startup = ControllerFixture.Create(startupBrowser, store,
             services: new ServiceCoordinator(startupBrowser, Path.Combine(directory, "startup-service.json")),
-            conversation: new UserConversation(startupBrowser, startupJournal));
+            conversation: new UserConversation(startupBrowser, startupJournal), manageLifecycle: true);
         var starting = startup.StartAsync();
-        startupBrowser.Chats = [new(Chat, "Late sidebar entry")];
         var pageDeadline = Environment.TickCount64 + 5000;
         while (startupBrowser.Navigations == 0) {
             if (Environment.TickCount64 >= pageDeadline) throw new TimeoutException("Startup page fixture did not begin.");
             await Task.Delay(10);
         }
         Check("startup retires the old receipt before waiting for page readiness", startup.Busy && startup.Conversation?.Pending == null && startup.LastRecoveryRecord != null && startupBrowser.Services == 0 && startupBrowser.UserCalls == 0);
-        startup.Cancel(); await starting;
-        Check("Cancel releases startup readiness gate without reactivating the archived receipt", !startup.Busy && startup.State == ConnectionState.Error && startup.Conversation?.Pending == null && startupBrowser.UserCalls == 0);
-        startupBrowser.PageReady.TrySetResult(true); startupBrowser.Pause = false; await startup.RefreshAsync();
-        Check("Reconnect refreshes the selected page and sidebar without old response or handshake", startup.State == ConnectionState.Connected && startup.Chats.Count == 1 && startup.Conversation?.Pending == null && startupBrowser.Services == 0 && startupBrowser.UserCalls == 0);
+        await startup.DisconnectAsync(); await starting;
+        Check("cancelling startup releases the readiness gate without reactivating the archived receipt",
+            !startup.Busy && startup.State == ConnectionState.Disconnected && startup.Conversation?.Pending == null && startupBrowser.Services == 0 && startupBrowser.UserCalls == 0);
+        startupBrowser.PageReady.SetResult(true); await startup.ReconnectAsync();
+        Check("reconnecting after cancelled startup verifies the conversation without resuming the old response",
+            startup.State == ConnectionState.Idle && startup.Conversation?.Pending == null && startupBrowser.Services == 1 && startupBrowser.UserCalls == 0);
 
         using var first = new OverlayHotkeys(); using var second = new OverlayHotkeys();
         var one = new HotkeySpec(7, (int)Keys.F23); var two = new HotkeySpec(7, (int)Keys.F24);

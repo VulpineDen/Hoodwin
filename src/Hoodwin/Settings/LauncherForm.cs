@@ -15,7 +15,8 @@ internal sealed class LauncherForm : HoodwinForm
     bool captionClose;
     bool hiddenForHandshake;
 
-    internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null, OverlayHotkeys? hotkeys = null)
+    internal LauncherForm(SetupController controller, Action exit,
+        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null)
     {
         this.controller = controller;
         Text = "Hoodwin";
@@ -34,11 +35,35 @@ internal sealed class LauncherForm : HoodwinForm
         {
             if (about == null || about.IsDisposed) about = new AboutForm(this);
             about.Open();
-        }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
-            () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));
+        }, exit, ChooseCodexFolder, BrowseCodexAsync);
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
         controller.Changed += ShowCodexLogin;
+
+        DialogResult ShowOwned(CommonDialog dialog) => showDialog?.Invoke(dialog, this) ?? dialog.ShowDialog(this);
+
+        string? ChooseCodexFolder()
+        {
+            using var dialog = new FolderBrowserDialog
+            {
+                Description = "Working folder for the new Codex chat",
+                UseDescriptionForTitle = true
+            };
+            return ShowOwned(dialog) == DialogResult.OK ? dialog.SelectedPath : null;
+        }
+
+        async Task BrowseCodexAsync()
+        {
+            using var dialog = new OpenFileDialog
+            {
+                Title = "Select the local Codex CLI",
+                Filter = "Codex CLI (codex.exe)|codex.exe",
+                CheckFileExists = true,
+                RestoreDirectory = true
+            };
+            if (ShowOwned(dialog) == DialogResult.OK)
+                await controller.SelectExecutableAsync(dialog.FileName, inPicker: true);
+        }
     }
 
     internal async Task StartAsync()

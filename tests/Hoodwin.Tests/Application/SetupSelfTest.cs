@@ -1,7 +1,10 @@
-// Local controller and Settings windows driven by a synthetic browser.
+using Hoodwin.Desktop;
+
+// Isolated settings and provider catalogs exercised through the production launcher.
 internal static class SetupSelfTest
 {
     const string ChatId = "12345678-1234-1234-1234-123456789abc";
+    const string OtherChatId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
@@ -14,127 +17,78 @@ internal static class SetupSelfTest
             new[] { "http://chatgpt.com/c/" + ChatId, "https://chatgpt.com.evil/c/" + ChatId,
                 "https://user@chatgpt.com/c/" + ChatId, "https://chatgpt.com/c/" + ChatId + "?x=1", "garbage" }
                 .All(x => HoodwinSettings.ParseConversation(x) == null));
-        var browser = new FakeBrowser();
-        using var controller = ControllerFixture.Create(browser, store);
-        await controller.StartAsync();
-        check("signed out startup does not open authentication automatically", controller.State == ConnectionState.SignInRequired && !browser.Visible);
-        controller.SignIn();
-        check("explicit sign in opens the browser", browser.Visible);
-        browser.State = "signedIn";
-        await controller.MonitorAsync();
-        check("sign in completion hides browser and offers chat selection", !browser.Visible && controller.State == ConnectionState.ChooseChat);
-        browser.Chats = [];
-        await controller.MonitorAsync();
-        check("empty sidebar does not invalidate a signed-in session", controller.State == ConnectionState.ChooseChat && controller.CanSelectChat && controller.Chats.Count == 0);
-        browser.Chats = [new(ChatId, "Loaded later")];
-        await controller.MonitorAsync();
-        check("sidebar loaded after session detection reaches setup", controller.Chats.Count == 1 && controller.Chats[0].Title == "Loaded later");
-        var sameChats = controller.Chats;
-        browser.Chats = [new(ChatId, "Loaded later")];
-        await controller.MonitorAsync();
-        check("unchanged polling preserves list identity", ReferenceEquals(sameChats, controller.Chats));
-        await controller.SelectAsync(ChatId);
-        check("selection saved only after target validation", controller.State == ConnectionState.Connected && store.Load().ConversationId == ChatId);
-        controller.SetOverlay(false);
-        check("overlay off retains selected conversation and browser", !store.Load().OverlayEnabled && store.Load().ConversationId == ChatId && !browser.Disposed);
-        using (var restart = ControllerFixture.Create(new FakeBrowser { State = "signedIn" }, store)) {
-            await restart.StartAsync();
-            check("restart restores saved conversation without setup", restart.State == ConnectionState.Connected && restart.Settings.ConversationId == ChatId && !restart.Settings.OverlayEnabled);
-        }
-        browser.State = "unavailable";
-        await controller.SelectAsync("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
-        check("unavailable selection preserves previous saved chat and permits another choice", controller.State == ConnectionState.Unavailable && controller.CanSelectChat && store.Load().ConversationId == ChatId);
-        browser.State = "signedIn"; browser.Redirect = "/";
-        await controller.SelectAsync(ChatId);
-        check("redirected conversation cannot be connected", controller.State == ConnectionState.Unavailable);
-        browser.Redirect = null; browser.State = "loading";
-        var refresh = controller.RefreshAsync();
-        controller.Cancel(); await refresh;
-        check("cancel releases operation gate without changing selection", !controller.Busy && controller.State == ConnectionState.Error && store.Load().ConversationId == ChatId);
-        check("cancelled check permits manual sign in and blocks unverified selection", controller.CanSignIn && !controller.CanSelectChat);
-        browser.State = "signedIn"; browser.Draft = true;
-        await controller.NewChatAsync();
-        check("new chat does not overwrite an existing draft", controller.State == ConnectionState.Unavailable && store.Load().ConversationId == ChatId);
-        browser.Draft = false;
-        await controller.NewChatAsync();
-        check("new chat remains pending until first real message", controller.State == ConnectionState.Connected && store.Load().NewChatPending && store.Load().ConversationId == null);
-        browser.State = "signIn";
-        await controller.MonitorAsync();
-        check("session expiry has explicit recovery and retains settings", controller.State == ConnectionState.SignInRequired && !browser.Visible && store.Load().NewChatPending);
-        var unknownBrowser = new FakeBrowser { State = "loading" };
-        using (var unknown = ControllerFixture.Create(unknownBrowser, store, TimeSpan.Zero)) {
-            await unknown.StartAsync();
-            check("unknown page exits recognition wait with manual recovery", unknown.State == ConnectionState.SessionUnknown && unknown.CanSignIn && !unknown.CanSelectChat && !unknownBrowser.Visible);
-            using (var recoveryForm = new PreviewForm(unknown)) {
-                recoveryForm.Opacity = 0; recoveryForm.ShowInTaskbar = false; recoveryForm.Show();
-                check("unknown page enables the actual sign in button", Descendants(recoveryForm).OfType<Button>().Single(b => b.Text == "Sign in").Enabled);
-            }
-            unknown.SignIn();
-            check("unknown page can be opened explicitly", unknownBrowser.Visible);
-            unknownBrowser.State = "signedIn";
-            await unknown.MonitorAsync();
-            check("manual recovery hides browser and enables chat selection", !unknownBrowser.Visible && unknown.CanSelectChat && unknown.State == ConnectionState.ChooseChat);
-        }
-        using (var verification = ControllerFixture.Create(new FakeBrowser { State = "verification" }, store)) {
-            await verification.StartAsync();
-            check("website verification requires explicit user action", verification.State == ConnectionState.SignInRequired && verification.CanSignIn && !verification.CanSelectChat);
-        }
-        using (var form = new PreviewForm(controller)) {
-            form.Opacity = 0; form.ShowInTaskbar = false; form.Show();
-            var list = Descendants(form).OfType<ListBox>().Single();
-            list.SelectedIndex = 0;
-            browser.State = "signedIn";
-            browser.Chats = [new(ChatId, "Updated title"), new("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Another chat")];
-            await controller.MonitorAsync();
-            check("sidebar refresh retains the selected row", (list.SelectedItem as ChatChoice)?.Id == ChatId && list.Items.Count == 2);
-            browser.Chats = [];
-            await controller.SelectAsync(ChatId);
-            check("selection result remains clear while navigation empties sidebar", controller.State == ConnectionState.Connected &&
-                Descendants(form).OfType<Label>().Any(label => label.Text.Contains("Selected chat: Updated title") && label.Text.Contains("not been verified")) &&
-                Descendants(form).OfType<Button>().Any(button => button.Text == "Selected" && !button.Enabled));
-            browser.Chats = [new("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "Another chat"), new(ChatId, "Updated title")];
-            await controller.MonitorAsync();
-            check("empty then reordered sidebar restores the selected conversation", (list.SelectedItem as ChatChoice)?.Id == ChatId);
-            list.SelectedIndex = 0;
-            check("another highlighted chat is pending until explicitly applied", controller.Settings.ConversationId == ChatId &&
-                Descendants(form).OfType<Button>().Any(button => button.Text == "Use this chat" && button.Enabled));
-            await controller.NewChatAsync();
-            check("new chat clears the previous conversation highlight and input", list.SelectedIndex == -1 &&
-                Descendants(form).OfType<TextBox>().Single().Text == "" && controller.Settings.NewChatPending);
-            list.SelectedIndex = 1;
-            await controller.SelectAsync(ChatId);
-            foreach (var size in new[] { form.MinimumSize, new Size(780, 650), new Size(1200, 850) }) {
-                form.Size = size; form.PerformLayout();
-                await Task.Delay(100);
-                check("setup layout at " + size.Width + "x" + size.Height,
-                    Descendants(form).OfType<Button>().Where(x => x.Parent is FlowLayoutPanel).All(x => x.Parent!.ClientRectangle.Contains(x.Bounds)));
-                using var bitmap = new Bitmap(form.Width, form.Height);
-                form.DrawToBitmap(bitmap, new Rectangle(Point.Empty, form.Size));
-                bitmap.Save(Path.Combine(directory, "setup-layout-" + size.Width + ".png"));
-            }
-        }
+        await CheckSidebarRecoveryAsync(store, check);
+
         File.WriteAllText(file, "{broken");
-        using (var invalid = ControllerFixture.Create(new FakeBrowser(), store)) {
-            await invalid.StartAsync();
+        using (var invalid = ControllerFixture.Create(new FakeBrowser(), store, manageLifecycle: true)) {
+            await invalid.StartAsync(browseOnly: true);
             check("corrupt settings are reported and preserved", invalid.State == ConnectionState.Error && File.ReadAllText(file) == "{broken");
         }
         File.Delete(file);
-        var closingBrowser = new FakeBrowser { State = "loading" };
-        var closing = ControllerFixture.Create(closingBrowser, store);
-        var active = closing.StartAsync(); closing.Dispose(); await active;
-        check("exit cancels pending work and disposes browser", closingBrowser.Disposed);
-        await CodexChecks.CheckWindowsAsync(Path.Combine(directory, "codex-windows"), check);
+        var closingBrowser = new FakeBrowser();
+        var closingPicker = new FakeBrowser();
+        var closing = ControllerFixture.Create(closingBrowser, store, picker: () => closingPicker, manageLifecycle: true);
+        var active = closing.StartAsync(browseOnly: true);
+        bool pickerWasBusy = closing.PickerBusy && !active.IsCompleted;
+        closing.Dispose();
+        await active;
+        check("Exit cancels active browsing and disposes the picker and connection hosts",
+            pickerWasBusy && closingPicker.Disposed && closingBrowser.Disposed);
+
         await LauncherChecks.CheckCodexLauncherAsync(directory, check);
-        await OpenClawChecks.CheckWindowsAsync(Path.Combine(directory, "openclaw-windows"), check);
-        await HermesChecks.CheckWindowsAsync(Path.Combine(directory, "hermes-windows"), check);
         await LauncherChecks.CheckHermesLauncherAsync(directory, check);
         await LauncherChecks.CheckClawLauncherAsync(directory, check);
         await LauncherChecks.CheckProviderChoicesAsync(directory, check);
-        await CheckGatewayPickerUrlsAsync(Path.Combine(directory, "picker-urls"), check);
+        await CheckGatewayUrlsAsync(Path.Combine(directory, "gateway-urls"), check);
         await LauncherChecks.RunAsync(directory, check);
     }
 
-    static async Task CheckGatewayPickerUrlsAsync(string root, Action<string, bool> check)
+    static async Task CheckSidebarRecoveryAsync(SettingsStore store, Action<string, bool> check)
+    {
+        var connection = new LifecycleSelfTest.FakeBrowser();
+        FakeBrowser? picker = null;
+        using var controller = ControllerFixture.Create(connection, store, TimeSpan.Zero, manageLifecycle: true,
+            picker: () => picker = new FakeBrowser());
+        using var launcher = new LauncherForm(controller, () => { });
+        var view = LauncherChecks.Content(launcher);
+        await launcher.StartAsync();
+        check("An unrecognized initial page offers manual sign-in with conversation selection locked",
+            launcher.Visible && controller.PickerFailed && picker is { Visible: false } &&
+            Equals(view.Primary.Content, "Sign in") && view.Primary.IsEnabled && !view.Conversation.IsEnabled);
+        LauncherChecks.Invoke(view.Primary);
+        await OpenClawChecks.Until(() => picker is { Visible: true } && controller.SigningIn);
+        var browser = picker!;
+        browser.State = "verification";
+        await controller.MonitorAsync();
+        check("Verification keeps the explicitly opened sign-in window and the conversation selector locked",
+            browser.Visible && !view.Conversation.IsEnabled && !view.NewChat.IsEnabled);
+        browser.State = "signedIn";
+        browser.Chats = [new(ChatId, "Same title"), new(OtherChatId, "Same title")];
+        await controller.MonitorAsync();
+        check("Manual recovery closes sign-in and enables the launcher conversation selector",
+            !browser.Visible && view.Conversation.IsEnabled && controller.PickerReady);
+        view.Conversation.SelectedItem = controller.PickerChats.Single(chat => chat.Id == ChatId);
+        var originalList = controller.PickerChats;
+        browser.Chats = [.. browser.Chats];
+        await controller.MonitorAsync();
+        check("unchanged polling preserves list identity", ReferenceEquals(originalList, controller.PickerChats));
+        browser.Chats = [];
+        await controller.MonitorAsync();
+        check("An empty sidebar preserves sign-in and the staged conversation ID without connecting",
+            controller.PickerReady && view.NewChat.IsEnabled && controller.PickerChats.Count == 0 &&
+            store.Load().LauncherChoice(ChatGptProvider.SignedInAccount.ProviderId)?.ChatId == ChatId && connection.Requests.Count == 0);
+        browser.Chats = [new(OtherChatId, "Same title"), new(ChatId, "Updated title")];
+        await controller.MonitorAsync();
+        check("The reordered launcher sidebar restores the selected ID with its refreshed title",
+            view.Conversation.SelectedItem is ChatChoice { Id: ChatId, Title: "Updated title" } && view.Primary.IsEnabled);
+        view.Conversation.SelectedItem = controller.PickerChats.Single(chat => chat.Id == OtherChatId);
+        check("Highlighting a different chat stages its ID without committing or sending",
+            store.Load().LauncherChoice(ChatGptProvider.SignedInAccount.ProviderId)?.ChatId == OtherChatId &&
+            !store.Load().HasSelection && connection.Requests.Count == 0);
+        await controller.PrepareExitAsync();
+    }
+
+    static async Task CheckGatewayUrlsAsync(string root, Action<string, bool> check)
     {
         using var original = new OpenClawFixture();
         using var alternate = new OpenClawFixture();
@@ -142,81 +96,77 @@ internal static class SetupSelfTest
         using var hermes = new HermesFixture(false);
         var confirmed = new ProviderScope(OpenClawProvider.Id, original.Url.AbsoluteUri, "beta");
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
-        store.Save(new() { Scope = confirmed, ConversationId = "global", OpenClawSessionId = "physical-b", SaveHistoryEnabled = false });
-        SetupController StartController()
+        store.Save(new() { Scope = confirmed, ConversationId = "global", OpenClawSessionId = "physical-b",
+            LastHermesUrl = hermes.Url.AbsoluteUri, SaveHistoryEnabled = false });
+        SetupController CreateController()
         {
-            var web = new LifecycleSelfTest.FakeBrowser();
-            var catalog = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()),
-                new OpenClawProvider(new(root)), new HermesProvider(new HermesAccess(root, hermes.Handler())));
+            var catalog = new ProviderCatalog(new OpenClawProvider(new(root)), new HermesProvider(new HermesAccess(root, hermes.Handler())));
             return new(catalog, store, new ServiceCoordinator(catalog, Path.Combine(root, "service.json")), manageLifecycle: true);
         }
-        using (var first = StartController())
+        static void Switch(LauncherView view, string id) => view.Provider.SelectedItem =
+            view.Provider.Items.Cast<ProviderRow>().Single(row => row.Transport.DefaultScope.ProviderId == id);
+        static void TestAddress(LauncherView view, string url)
         {
-            await first.StartAsync();
-            await first.OpenChatPickerAsync();
-            check("Settings with no previous picker URLs restore the confirmed Gateway and agent", first.PickerScope == confirmed &&
-                first.PickerReady && first.Settings.LastOpenClawUrl == original.Url.AbsoluteUri);
-            await first.BrowseClawAsync(alternate.Url.AbsoluteUri);
-            await first.BrowseClawAsync(unpaired.Url.AbsoluteUri);
-            check("A Gateway requiring pairing leaves the last successful OpenClaw URL available", first.PickerSignInRequired &&
-                first.Settings.LastOpenClawUrl == alternate.Url.AbsoluteUri);
-            await first.BrowseAsync(new(HermesProvider.Id, hermes.Url.AbsoluteUri));
-            check("Hermes remembers its URL and opens the first available profile", first.PickerAgents.Count == 2 &&
-                first.PickerReady && first.PickerScope.AgentId == first.PickerAgents[0].Id && first.Settings.LastHermesUrl == hermes.Url.AbsoluteUri);
-            await first.BrowseHermesAsync("http://127.0.0.1:1/");
-            await first.CloseChatPickerAsync();
+            view.GatewayUrl.Text = url;
+            LauncherChecks.Invoke(view.TestGateway);
+        }
+        using (var first = CreateController())
+        using (var launcher = new LauncherForm(first, () => { }))
+        {
+            await launcher.StartAsync();
+            var view = LauncherChecks.Content(launcher);
+            check("A launcher with no previous OpenClaw URL restores the confirmed Gateway and agent",
+                first.PickerReady && first.PickerScope == confirmed && view.GatewayUrl.Text == original.Url.AbsoluteUri &&
+                store.Load().LastOpenClawUrl == original.Url.AbsoluteUri);
+            TestAddress(view, alternate.Url.AbsoluteUri);
+            await OpenClawChecks.Until(() => first.PickerReady && first.PickerScope.AccountOrEndpoint == alternate.Url.AbsoluteUri);
+            TestAddress(view, unpaired.Url.AbsoluteUri);
+            await OpenClawChecks.Until(() => first.PickerSignInRequired && first.PickerScope.AccountOrEndpoint == unpaired.Url.AbsoluteUri);
+            check("A Gateway requiring pairing leaves the last successful OpenClaw URL available",
+                store.Load().LastOpenClawUrl == alternate.Url.AbsoluteUri && !view.Conversation.IsEnabled);
+            Switch(view, HermesProvider.Id);
+            await OpenClawChecks.Until(() => first.PickerReady && first.PickerUsesHermes);
+            check("Hermes remembers its URL and opens the first available profile",
+                first.PickerAgents.Count == 2 && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } &&
+                view.GatewayUrl.Text == hermes.Url.AbsoluteUri);
+            TestAddress(view, "http://127.0.0.1:1/");
+            await OpenClawChecks.Until(() => first.PickerFailed && !first.PickerBusy);
             var saved = store.Load();
-            check("After a failed Hermes load and Cancel both URLs survive independently of the confirmed chat",
+            check("An unsuccessful Hermes test retains both last successful URLs and the confirmed OpenClaw chat",
                 saved.LastHermesUrl == hermes.Url.AbsoluteUri && saved.LastOpenClawUrl == alternate.Url.AbsoluteUri &&
-                saved.Scope == confirmed && saved.OpenClawSessionId == "physical-b");
+                saved.Scope == confirmed && saved.OpenClawSessionId == "physical-b" && saved.LastLauncherProvider == HermesProvider.Id);
             await first.PrepareExitAsync();
         }
-        using var restarted = StartController();
-        await restarted.StartAsync();
-        using var picker = new ChatPickerForm(restarted) { Opacity = 0, ShowInTaskbar = false };
-        picker.Show();
-        await OpenClawChecks.Until(() => restarted.PickerReady);
-        var controls = Descendants(picker).ToArray();
-        var providerBox = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Provider");
-        var url = controls.OfType<TextBox>().Single(c => c.AccessibleName == "OpenClaw Gateway WebSocket URL");
-        check("After restarting, opening Choose chat displays the latest OpenClaw URL and awaits a chat choice",
-            url.Text == alternate.Url.AbsoluteUri && restarted.PickerScope.AgentId == "alpha" &&
-            controls.OfType<ListBox>().Single().SelectedIndex == -1 && restarted.Settings.Scope == confirmed);
-        providerBox.SelectedItem = restarted.Providers.OfType<HermesProvider>().Single();
-        await OpenClawChecks.Until(() => restarted.PickerUsesHermes && !restarted.PickerBusy);
-        var profiles = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Agent or profile");
-        var chats = controls.OfType<ListBox>().Single();
-        check("Switching to Hermes restores its URL and shows the first profile's chats awaiting explicit selection",
-            url.Text == hermes.Url.AbsoluteUri && restarted.PickerReady && profiles.Items.Count == 2 && profiles.SelectedIndex == 0 &&
-            profiles.SelectedItem is ProviderAgent { Id: "alpha" } && chats.Items.Count > 0 && chats.SelectedIndex == -1 &&
-            !controls.OfType<Button>().Single(b => b.Text == "Save selected chat").Enabled && restarted.Settings.Scope == confirmed);
-        providerBox.SelectedItem = restarted.Providers.OfType<OpenClawProvider>().Single();
-        await OpenClawChecks.Until(() => restarted.PickerClaw != null && restarted.PickerReady);
-        check("Switching back to OpenClaw restores its own URL", url.Text == alternate.Url.AbsoluteUri &&
-            alternate.Count("chat.send") == 0 && hermes.Count("prompt.submit") == 0);
-        picker.Close();
+        using var restarted = CreateController();
+        using var window = new LauncherForm(restarted, () => { });
+        await window.StartAsync();
+        var restored = LauncherChecks.Content(window);
+        check("Restart restores the last visible provider with its working URL and awaits an explicit chat choice",
+            restarted.PickerReady && restarted.PickerUsesHermes && restored.GatewayUrl.Text == hermes.Url.AbsoluteUri &&
+            restored.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && restarted.PickerChats.Count > 0 &&
+            restored.Conversation.SelectedItem == null && !restored.Primary.IsEnabled);
+        Switch(restored, OpenClawProvider.Id);
+        await OpenClawChecks.Until(() => restarted.PickerReady && restarted.PickerClaw != null);
+        check("Switching back restores the alternate OpenClaw Gateway without selecting its namesake or sending",
+            restored.GatewayUrl.Text == alternate.Url.AbsoluteUri && restarted.PickerScope.AgentId == "alpha" &&
+            restored.Conversation.SelectedItem == null && store.Load().Scope == confirmed && store.Load().OpenClawSessionId == "physical-b" &&
+            original.Count("chat.send") == 0 && alternate.Count("chat.send") == 0 && unpaired.Count("chat.send") == 0 && hermes.Count("prompt.submit") == 0);
         await restarted.PrepareExitAsync();
     }
 
     internal static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
 
-    sealed class PreviewForm(SetupController controller) : SetupForm(controller)
-    {
-        protected override bool ShowWithoutActivation => true;
-        protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } }
-    }
-
     sealed class FakeBrowser : ISetupBrowser
     {
-        public string State = "signIn", Path = "/";
-        public string? Redirect;
-        public bool Visible, Disposed, Draft;
-        public ChatChoice[] Chats = [new(ChatId, "Test conversation")];
+        public string State = "loading";
+        public bool Visible, Disposed;
+        public ChatChoice[] Chats = [];
+        public bool SignInVisible => Visible;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
-        public Task NavigateAsync(string url, CancellationToken token) { Path = Redirect ?? new Uri(url).AbsolutePath; return Task.CompletedTask; }
-        public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot(State, Chats, Path, Draft));
+        public Task NavigateAsync(string url, CancellationToken token) => Task.CompletedTask;
+        public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot(State, Chats, "/"));
         public void ShowSignIn() => Visible = true;
         public void HideSignIn() => Visible = false;
-        public void Dispose() => Disposed = true;
+        public void Dispose() { Visible = false; Disposed = true; }
     }
 }

@@ -193,8 +193,9 @@ public partial class LauncherView
         bool forNew = Creating || id == null;
         if (hermesReading == null && rowReasoning?.Available != true) rowEffort = null;
         bool available = forNew ? channel.CanChooseEffort : rowReasoning?.Available == true;
-        var profileDefault = string.IsNullOrWhiteSpace(channel.ProfileDefaultEffort) ? HermesEfforts.Default :
-            $"{HermesEfforts.Default} ({channel.ProfileDefaultEffort})";
+        const string defaultLabel = "Profile default";
+        var profileDefault = string.IsNullOrWhiteSpace(channel.ProfileDefaultEffort) ? defaultLabel :
+            $"{defaultLabel} ({channel.ProfileDefaultEffort})";
         string[] levels = available ? [profileDefault, .. HermesProvider.Efforts] :
             [!forNew && hermesReading != null ? "Reading…" : channel.ProfileReasoningUnknown ? "Support unknown" : "Unavailable"];
         if (!GatewayLevels.Items.Cast<object>().SequenceEqual(levels)) GatewayLevels.ItemsSource = levels;

@@ -129,11 +129,25 @@ internal static partial class LauncherChecks
         var restored = OpenPreferences(restarted).View;
         check("A fresh launcher and Preferences restore application, overlay, memory and debug values",
             restored.TimeoutInput.Text == "24" && restored.Experimental.IsChecked == true && restored.MinimizeReady.IsChecked == false &&
-            Equals(restored.ChatKey.Content, "Ctrl+Shift+G") && restored.Depth.Text == "1" && restored.Preload.Text == "9999" && restored.Timing.IsChecked == true);
+            Equals(restored.ChatKey.Content, "Ctrl+Shift+G") && restored.Depth.Text == "1" && restored.Preload.Text == "9999" &&
+            restarted.Controller.Conversation is { HistoryDepth: 1, Preload: 9999 } && restored.Timing.IsChecked == true);
         check("Reopening Preferences restores the saved position and its label",
             restored.PopupPosition.SelectedItem is C.ComboBoxItem { Content: "Bottom center" });
         check("Restart restores the disabled image compression preference", restored.CompressImages.IsChecked == false);
         check("Restart restores opaque chat message backgrounds", restored.TranslucentMessages.IsChecked == false);
+        restored.DebugTab.IsSelected = true;
+        var trace = new FileInfo(Path.Combine(store.DataDirectory, "startup-timing.jsonl"));
+        long lengthAtRestart = trace.Length;
+        restarted.Controller.Timing.Mark("restart_probe");
+        trace.Refresh();
+        check("Restart resumes writing the enabled timing log", trace.Length > lengthAtRestart);
+        Toggle(restored.Timing);
+        trace.Refresh();
+        long lengthWhenDisabled = trace.Length;
+        restarted.Controller.Timing.Mark("disabled_probe");
+        trace.Refresh();
+        check("Disabling diagnostics stops writes immediately and saves the choice",
+            !store.Load().DebugStartupTimingEnabled && !restarted.Controller.Timing.Enabled && trace.Length == lengthWhenDisabled);
         await restarted.Controller.PrepareExitAsync();
     }
 
@@ -502,10 +516,12 @@ internal static partial class LauncherChecks
         await Until(() => !user.HistoryBusy && user.History.Count == 1);
         check("Scrolling the page commits the finished edit and trims only the synthetic feed",
             store.Load() is { HistoryTextMemoryMiB: 60, HistoryImageMemoryMiB: 100, HistoryDepth: 1, HistoryPreload: 1 } &&
-            !view.Depth.IsKeyboardFocused && view.MemoryScroll.VerticalOffset > 0 && (await user.Archive.RestoreAsync(5)).Single().Id == "newer");
+            user.HistoryDepth == 1 && user.Preload == 1 && !view.Depth.IsKeyboardFocused && view.MemoryScroll.VerticalOffset > 0 &&
+            (await user.Archive.RestoreAsync(5)).Single().Id == "newer");
         Toggle(view.SaveHistory);
         await Until(() => !store.Load().SaveHistoryEnabled && view.SaveHistory.IsEnabled);
-        check("Disabling history saving retains the existing archive", await user.SavedHistorySizeAsync() > 0);
+        check("Disabling history saving reaches the active conversation and retains the existing archive",
+            !user.SaveHistoryEnabled && await user.SavedHistorySizeAsync() > 0);
         Toggle(view.SaveHistory);
         await Until(() => store.Load().SaveHistoryEnabled && view.SaveHistory.IsEnabled);
         Invoke(view.RefreshSize);
@@ -543,6 +559,9 @@ internal static partial class LauncherChecks
         view.MemoryScroll.ScrollToTop();
         Capture(view, directory, "preferences-memory");
         view.DebugTab.IsSelected = true;
+        run.Controller.Timing.Mark("disabled_probe");
+        check("Diagnostics starts off without creating a timing log", view.Timing.IsChecked == false &&
+            !run.Controller.Timing.Enabled && !File.Exists(Path.Combine(store.DataDirectory, "startup-timing.jsonl")));
         var blockedWrite = Path.Combine(store.DataDirectory, "settings.json.tmp");
         Directory.CreateDirectory(blockedWrite);
         try

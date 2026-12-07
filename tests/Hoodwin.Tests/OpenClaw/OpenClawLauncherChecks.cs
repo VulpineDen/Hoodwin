@@ -1,4 +1,5 @@
 using System.Windows.Media;
+using System.Text.Json;
 using Hoodwin.Desktop;
 using ElementHost = System.Windows.Forms.Integration.ElementHost;
 
@@ -148,7 +149,9 @@ internal static partial class LauncherChecks
         var approved = gateway.Calls.Last(c => c.Method == "connect").Args;
         check("After a denial the same window accepts a corrected credential and loads sessions after device approval",
             !login.Visible && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.SelectedItem == null &&
-            approved.Member("device").Field("id") == unpaired.Member("device").Field("id") && gateway.Count("chat.send") == 0);
+            approved.Member("device").Field("id") == unpaired.Member("device").Field("id") && gateway.Count("chat.send") == 0 &&
+            approved.Member("auth").Field("password") == "secret-for-this-gateway" && approved.Member("auth").EnumerateObject().Count() == 1 &&
+            new OpenClawAccess(root).MediaCredential(gateway.Url) == "fixture-grant");
         SetUrl(other.Url.AbsoluteUri);
         await Ready();
         check("Separate endpoints use separate device identities and credentials", other.Calls.First(c => c.Method == "connect").Args is var initial &&
@@ -189,10 +192,13 @@ internal static partial class LauncherChecks
             gateway.Count("sessions.patch") == 0 && gateway.Count("sessions.create") == 0 && gateway.Count("chat.send") == 0);
         Invoke(view.Primary);
         await Connected();
+        var patch = gateway.Calls.Single(c => c.Method == "sessions.patch").Args;
         check("A manual handshake verifies the selected physical session, applies one staged edit and shows Disconnect",
             Locked() && !controller.CanSetClawEffort && view.Status.Text == "Connected to OpenClaw" && view.Primary.Background is LinearGradientBrush &&
             Equals(view.GatewayLevels.SelectedItem, "session-only") && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "beta" } &&
-            gateway.Count("sessions.patch") == 1 && gateway.Count("chat.send") == 1 && store.Load().OpenClawSessionId == "physical-b" && LauncherFits(view, view));
+            patch.Field("thinkingLevel") == "session-only" && patch.Field("expectedSessionId") == "physical-b" &&
+            patch.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("chat.send") == 1 &&
+            store.Load().OpenClawSessionId == "physical-b" && LauncherFits(view, view));
         Capture(view, root, "connected");
         check("OpenClaw card shows the verified session name", view.CardState.Text == "Assistant · Fixture Claw");
         await Disconnect();
@@ -279,11 +285,17 @@ internal static partial class LauncherChecks
         check("Retry handshakes the same session once", gateway.Count("chat.send") == 3 && gateway.Count("sessions.create") == 1 &&
             store.Load().OpenClawSessionId == created.OpenClawSessionId);
         await Disconnect();
+        gateway.Mode = "no-reasoning";
+        await Retest();
         Toggle(view.NewChat);
+        check("OpenClaw permits default creation with no advertised reasoning levels", !view.GatewayLevels.IsEnabled && view.Primary.IsEnabled);
         Invoke(view.Primary);
         await Connected();
+        var defaultCreation = gateway.Calls.Last(c => c.Method == "sessions.create").Args;
         check("Normal creation selects the new session and sends its introduction followed by its handshake",
             view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && store.Load().ConversationId != created.ConversationId &&
+            defaultCreation.Member("thinkingLevel").ValueKind == JsonValueKind.Undefined &&
+            defaultCreation.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("models.list") == 0 &&
             gateway.Calls.Where(c => c.Method == "chat.send").TakeLast(2).Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
             intro.StartsWith("This chat is dedicated") && verify.StartsWith("[Hoodwin service"));
         var connectedSettings = store.Load();
@@ -341,12 +353,28 @@ internal static partial class LauncherChecks
         await SignedOut();
         check("Connected OpenClaw sign-out retires Attach and the physical session", !controller.LauncherConnected &&
             !controller.CanAttach && !view.SignOutItem.IsEnabled && store.Load().ConversationId == "global");
+        gateway.Mode = "no-device-grant";
         login = await Login();
+        Fields(login).Token.Password = "fixture-fallback-token";
         Invoke(Fields(login).Submit);
         await Ready();
+        var fallbackAuth = gateway.Calls.Last(c => c.Method == "connect").Args.Member("auth");
+        check("A successful token sign-in without a device grant retains only the selected token for media",
+            fallbackAuth.Field("token") == "fixture-fallback-token" && fallbackAuth.EnumerateObject().Count() == 1 &&
+            new OpenClawAccess(root).MediaCredential(gateway.Url) == "fixture-fallback-token");
         Select("global");
+        view.GatewayLevels.SelectedItem = "high";
         Invoke(view.Primary);
         await Connected();
+        await Disconnect();
+        var previousPatches = gateway.Count("sessions.patch");
+        view.GatewayLevels.SelectedIndex = 0;
+        Invoke(view.Primary);
+        await Connected();
+        var reset = gateway.Calls.Last(c => c.Method == "sessions.patch").Args;
+        check("Restoring the agent default clears only the selected physical session's reasoning on FOX IT!",
+            gateway.Count("sessions.patch") == previousPatches + 1 && reset.Field("expectedSessionId") == "physical-a" &&
+            reset.Member("thinkingLevel").ValueKind == JsonValueKind.Null && reset.Member("model").ValueKind == JsonValueKind.Undefined);
         await Disconnect();
         check("OpenClaw Sign Out remains enabled after Disconnect", view.SignOutItem.IsEnabled);
         Choose(view.SignOutItem);

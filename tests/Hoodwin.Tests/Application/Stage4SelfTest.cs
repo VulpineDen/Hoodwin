@@ -15,7 +15,7 @@ internal static class Stage4SelfTest
         return false;
     }
 
-    public static async Task RunAsync(string directory, Action<string, bool> check, bool presentationOnly = false)
+    public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("stage 4: " + name, pass);
         var state = new ResponseNotification();
@@ -197,7 +197,6 @@ internal static class Stage4SelfTest
             conversation.Changed -= Observe; controller.Changed -= Observe; chat.Close(); notification.Close();
         }
         // Exercise the actual owner using only fixture windows from this test process.
-        if (presentationOnly) return;
         await PopupMotionChecks.RunAsync(Check);
         await controller.AttachAsync(processes.Process);
         // Seed attachment after capture: production capture intentionally rejects our own HWND.

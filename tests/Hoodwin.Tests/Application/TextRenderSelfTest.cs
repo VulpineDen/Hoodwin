@@ -136,32 +136,33 @@ internal static class TextRenderSelfTest
         var conversation = new UserConversation(browser, Path.Combine(directory, "render-user.json"));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "render-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "render-games.json")), conversation: conversation, manageLifecycle: true);
-        using var settings = new MainSettingsForm(controller);
-        var mainOption = Controls(settings).OfType<System.Windows.Forms.CheckBox>().Single(c => c.Text == "Experimental Text Render");
-        var overlayOption = Controls(settings).OfType<System.Windows.Forms.CheckBox>().Single(c => c.Text == "Enable overlay and hotkeys");
+        using var settings = new PreferencesForm(controller);
+        settings.Show();
+        var preferences = LauncherChecks.PreferencesContent(settings);
+        var mode = preferences.Experimental;
         var storedBeforeStart = File.ReadAllText(settingsPath);
-        mainOption.Checked = true;
-        check("text render: Settings rejects changes before loading saved preferences", !mainOption.Enabled && !mainOption.Checked && File.ReadAllText(settingsPath) == storedBeforeStart);
+        check("text render: Preferences locks editing before saved settings load", !preferences.Tabs.IsEnabled &&
+            !controller.SetExperimentalTextRender(true) && File.ReadAllText(settingsPath) == storedBeforeStart);
         await controller.StartAsync();
 
         void CheckSettingsToggle(string scenario)
         {
             var previous = (browser.Navigations, browser.Services, browser.UserCalls, browser.Sends);
             foreach (bool enabled in new[] { true, false }) {
-                mainOption.Checked = enabled;
-                check($"text render: Settings saves mode={enabled} {scenario} without enabling Send or touching transport",
-                    mainOption.Enabled && mainOption.Checked == enabled && store.Load().ExperimentalTextRender == enabled &&
+                LauncherChecks.Toggle(mode);
+                check($"text render: Preferences saves mode={enabled} {scenario} without enabling Send or touching transport",
+                    mode.IsEnabled && mode.IsChecked == enabled && store.Load().ExperimentalTextRender == enabled &&
                     !controller.CanSend && previous == (browser.Navigations, browser.Services, browser.UserCalls, browser.Sends));
             }
         }
 
         check("text render: startup reaches idle with the default mode off and one connection check",
-            controller.State == ConnectionState.Idle && !mainOption.Checked && browser.Services == 1 && browser.UserCalls == 0);
+            controller.State == ConnectionState.Idle && mode.IsChecked == false && browser.Services == 1 && browser.UserCalls == 0);
         CheckSettingsToggle("before attachment");
         await controller.AttachAsync(source.Process);
-        overlayOption.Checked = false;
+        LauncherChecks.Toggle(preferences.OverlayEnabled);
         CheckSettingsToggle("with Overlay disabled during an attached game");
-        overlayOption.Checked = true;
+        LauncherChecks.Toggle(preferences.OverlayEnabled);
         using var pixel = new System.Drawing.Bitmap(24, 16);
         using (var graphics = System.Drawing.Graphics.FromImage(pixel)) graphics.Clear(System.Drawing.Color.Orange);
         using var encoded = new MemoryStream(); pixel.Save(encoded, System.Drawing.Imaging.ImageFormat.Png);
@@ -170,7 +171,6 @@ internal static class TextRenderSelfTest
             ResponseMarkdown = true, Complete = true, SentImage = i == 20 ? new("sent", "ready", encoded.ToArray()) : null });
         conversation.Draft = "Unsent draft 🦊";
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
-        var preferences = new Hoodwin.Desktop.PreferencesView(controller, () => { });
         int hides = 0; window.IsVisibleChanged += (_, _) => { if (!window.IsVisible) hides++; };
         try {
             window.Show(); await Settle(window);
@@ -192,32 +192,31 @@ internal static class TextRenderSelfTest
             check("text render: Preferences exposes Coloured emoji visually and to accessibility tools",
                 Equals(preferences.Experimental.Content, "Coloured emoji") &&
                 System.Windows.Automation.AutomationProperties.GetName(preferences.Experimental) == "Coloured emoji");
-            preferences.Experimental.IsChecked = true; await Settle(window);
+            LauncherChecks.Toggle(mode); await Settle(window);
             var chatOption = MemorySelfTest.Visuals(window).OfType<C.CheckBox>().Single(c => Equals(c.Content, "Coloured emoji"));
             var composer = MemorySelfTest.Visuals(window).OfType<ComposerText>().Single();
-            check("text render: Preferences applies one saved mode and hide/rebuild/show", preferences.Experimental.IsChecked == true &&
-                mainOption.Checked && chatOption.IsChecked == true && store.Load().ExperimentalTextRender && hides == 1 && window.IsVisible && !history.HoldingTextPresentation);
+            check("text render: Preferences applies one saved mode and hide/rebuild/show", mode.IsChecked == true &&
+                chatOption.IsChecked == true && store.Load().ExperimentalTextRender && hides == 1 && window.IsVisible && !history.HoldingTextPresentation);
             var current = MemorySelfTest.Visuals(history).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, readingTurn));
             check("text render: refresh preserves reading turn, image siblings, draft and auto-scroll", current != null && current.TranslatePoint(new(), history).Y < history.ActualHeight && current.TranslatePoint(new(), history).Y + current.ActualHeight > 0 &&
                 current.Children.OfType<ResponseImagesView>().SequenceEqual(siblings) && composer.Text == "Unsent draft 🦊" && !controller.Settings.ChatAutoScrollEnabled && browser.Sends == sends && browser.Services == services);
             check("text render: realized roles use color", current != null && current.Children.OfType<ReadOnlyMessageText>().All(t => Glyphs(t).Any()));
             check("text render: switching retains image lease and application cache residency", lease != null && ReferenceEquals(lease, Lease()) && imageSlot.ShowingImage && cache.ReadCount == imageReads && cache.Count == imageCount && conversation.Buffer.TextBytes == textBytes);
             check("text render: switching preserves the exact unsent composer attachment", ReferenceEquals(attachment, typeof(ChatOverlay).GetField("attachment", flags)!.GetValue(window)));
-            using (var reopened = new MainSettingsForm(controller)) check("text render: recreated Settings reads current mode", Controls(reopened).OfType<System.Windows.Forms.CheckBox>().Single(c => c.Text == "Experimental Text Render").Checked);
-            chatOption.IsChecked = false; await Settle(window);
-            check("text render: chat control synchronizes Preferences and restores standard", preferences.Experimental.IsChecked == false &&
-                !mainOption.Checked && !store.Load().ExperimentalTextRender && hides == 2 && MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().All(t => !Glyphs(t).Any()));
+            LauncherChecks.Toggle(chatOption); await Settle(window);
+            check("text render: chat control synchronizes Preferences and restores standard", mode.IsChecked == false &&
+                !store.Load().ExperimentalTextRender && hides == 2 && MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().All(t => !Glyphs(t).Any()));
             Action revoke = () => controller.SetPreparingComposerImage(true);
             controller.TextRenderChanging += revoke;
             try {
                 bool changed = controller.SetExperimentalTextRender(true);
                 check("text render: image preparation starting during apply rejects the switch without save or hide",
-                    controller.PreparingComposerImage && !changed && !mainOption.Enabled && !chatOption.IsEnabled && !store.Load().ExperimentalTextRender && hides == 2);
+                    controller.PreparingComposerImage && !changed && !mode.IsEnabled && !chatOption.IsEnabled && !store.Load().ExperimentalTextRender && hides == 2);
             } finally { controller.TextRenderChanging -= revoke; controller.SetPreparingComposerImage(false); }
             browser.Pause = true; var sending = controller.SendTextAsync("Synthetic pending request");
-            check("text render: pending response disables both controls and rejects changes", !mainOption.Enabled && !chatOption.IsEnabled && !controller.SetExperimentalTextRender(true) && !store.Load().ExperimentalTextRender && hides == 2);
+            check("text render: pending response disables both controls and rejects changes", !mode.IsEnabled && !chatOption.IsEnabled && !controller.SetExperimentalTextRender(true) && !store.Load().ExperimentalTextRender && hides == 2);
             browser.Release.TrySetResult(true); await sending; await Settle(window);
-            check("text render: rejected mode never applies after completion", !store.Load().ExperimentalTextRender && !mainOption.Checked && chatOption.IsChecked == false && mainOption.Enabled && chatOption.IsEnabled);
+            check("text render: rejected mode never applies after completion", !store.Load().ExperimentalTextRender && mode.IsChecked == false && chatOption.IsChecked == false && mode.IsEnabled && chatOption.IsEnabled);
             controller.SetExperimentalTextRender(true); window.Hide(); await Settle(window);
             check("text render: external hide cancels deferred reveal", !window.IsVisible && !history.HoldingTextPresentation);
             window.Show(); await Settle(window);
@@ -228,9 +227,9 @@ internal static class TextRenderSelfTest
             bool reopenedWhileClosed = false;
             void ObserveVisibility(object sender, DependencyPropertyChangedEventArgs e) { if (window.IsVisible) reopenedWhileClosed = true; }
             window.IsVisibleChanged += ObserveVisibility;
-            try { mainOption.Checked = false; await Settle(window); }
+            try { LauncherChecks.Toggle(mode); await Settle(window); }
             finally { window.IsVisibleChanged -= ObserveVisibility; }
-            check("text render: Settings saves the mode without reopening a dismissed chat even when reveal is allowed",
+            check("text render: Preferences saves the mode without reopening a dismissed chat even when reveal is allowed",
                 !store.Load().ExperimentalTextRender && !reopenedWhileClosed && !window.IsVisible && !history.HoldingTextPresentation);
             window.Show(); await Settle(window);
             var returned = MemorySelfTest.Visuals(history).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, readingTurn));
@@ -241,12 +240,7 @@ internal static class TextRenderSelfTest
             allowed = true; window.Show(); await Settle(window);
             controller.SetExperimentalTextRender(false); controller.SetExperimentalTextRender(true); await conversation.ClearSavedHistoryAsync(); await Settle(window);
             check("text render: newer mode and clear history invalidate obsolete visuals", window.IsVisible && store.Load().ExperimentalTextRender && conversation.History.Count == 0 && !MemorySelfTest.Visuals(history).OfType<ReadOnlyMessageText>().Any(t => t.Text.Length > 0));
-        } finally { preferences.Release(); window.Close(); }
-    }
-    static IEnumerable<System.Windows.Forms.Control> Controls(System.Windows.Forms.Control root)
-    {
-        yield return root;
-        foreach (System.Windows.Forms.Control child in root.Controls) foreach (var item in Controls(child)) yield return item;
+        } finally { window.Close(); }
     }
     static async Task Settle(Window window) { for (int i = 0; i < 25; i++) { window.UpdateLayout(); await Task.Delay(20); } }
 
