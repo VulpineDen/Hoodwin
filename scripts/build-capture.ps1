@@ -1,6 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
-$gameFoxRoot = Split-Path -Parent $PSScriptRoot
+$hoodwinRoot = Split-Path -Parent $PSScriptRoot
 $nativeOutput = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $nativeOutput | Out-Null
 $programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
@@ -14,7 +14,7 @@ $compiler = Join-Path $vcRoot.FullName 'bin/Hostx64/x64/cl.exe'
 $nativeArgs = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/LD','/DUNICODE','/D_UNICODE','/DNOMINMAX',
     ('/I' + (Join-Path $vcRoot.FullName 'include')))
 foreach ($part in @('ucrt','shared','um','winrt')) { $nativeArgs += '/I' + (Join-Path $sdkVersion.FullName $part) }
-$nativeArgs += @((Join-Path $gameFoxRoot 'src/GameFox/Capture/Native/Capture.cpp'), ('/Fo' + (Join-Path $nativeOutput 'Capture.obj')),
+$nativeArgs += @((Join-Path $hoodwinRoot 'src/Hoodwin/Capture/Native/Capture.cpp'), ('/Fo' + (Join-Path $nativeOutput 'Capture.obj')),
     '/link', ('/OUT:' + (Join-Path $nativeOutput 'HdrCaptureNative.dll')),('/IMPLIB:' + (Join-Path $nativeOutput 'HdrCaptureNative.lib')),
     ('/LIBPATH:' + (Join-Path $vcRoot.FullName 'lib/x64')))
 foreach ($part in @('ucrt','um')) { $nativeArgs += '/LIBPATH:' + (Join-Path $sdkRoot ('Lib/' + $sdkVersion.Name + '/' + $part + '/x64')) }

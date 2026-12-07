@@ -1,34 +1,34 @@
 [CmdletBinding()]
 param(
-    [string]$GameFoxRoot,
+    [string]$HoodwinRoot,
     [string]$Group = 'all',
     [ValidateRange(1, 3600)][int]$TimeoutSeconds = 180,
     [switch]$NoRestore
 )
 $ErrorActionPreference = 'Stop'
 $runnerRoot = Split-Path -Parent $PSScriptRoot
-if (!$GameFoxRoot) { $GameFoxRoot = $runnerRoot }
-$testProject = Join-Path $runnerRoot 'tests/GameFox.Tests/GameFox.Tests.csproj'
+if (!$HoodwinRoot) { $HoodwinRoot = $runnerRoot }
+$testProject = Join-Path $runnerRoot 'tests/Hoodwin.Tests/Hoodwin.Tests.csproj'
 $headless = @('connection-failures', 'recovery-actions', 'runtime-assets', 'codex', 'hermes', 'openclaw')
 $catalog = @(
-    'layout', 'hdr', 'clipboard', 'preview', 'reconnect', 'connection-failures', 'lifecycle',
-    'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render',
+    'layout', 'hdr', 'clipboard', 'preview', 'preview-placement', 'reconnect', 'connection-failures', 'lifecycle',
+    'recovery-actions', 'hdr-native', 'service', 'placement', 'markdown', 'text-render', 'send-shortcut',
     'history-position', 'reopen', 'selection', 'data', 'scroll', 'memory', 'identity',
-    'attachment', 'region', 'capture', 'notification', 'setup', 'webview-recovery',
+    'attachment', 'region', 'capture', 'notification', 'notice-placement', 'overlay-palette', 'setup', 'startup', 'preferences', 'gear', 'webview-recovery',
     'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
     'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes', 'openclaw'
 )
 $selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -eq $Group })
 if (!$selected.Count) { throw "Unknown group '$Group'. Available groups: all, $($catalog -join ', ')" }
 
-$GameFoxRoot = (Resolve-Path -LiteralPath $GameFoxRoot).ProviderPath
+$HoodwinRoot = (Resolve-Path -LiteralPath $HoodwinRoot).ProviderPath
 $started = [DateTime]::UtcNow
 $runId = $started.ToString('yyyyMMdd-HHmmssZ') + '-' + [guid]::NewGuid().ToString('N')
-$runDir = Join-Path $GameFoxRoot "artifacts/test-runs/$runId"
-$bin = Join-Path $GameFoxRoot "build/tests/runs/$runId/bin"
+$runDir = Join-Path $HoodwinRoot "artifacts/test-runs/$runId"
+$bin = Join-Path $HoodwinRoot "build/tests/runs/$runId/bin"
 [IO.Directory]::CreateDirectory($runDir) | Out-Null
-if (!('GameFoxReportOutput' -as [type])) {
-    Add-Type -Path (Join-Path $runnerRoot 'tests/GameFox.Tests/Runner/ReportOutput.cs')
+if (!('HoodwinReportOutput' -as [type])) {
+    Add-Type -Path (Join-Path $runnerRoot 'tests/Hoodwin.Tests/Runner/ReportOutput.cs')
 }
 $writeErrors = @{}
 $terminal = $Host.Name -eq 'ConsoleHost' -and ![Console]::IsOutputRedirected
@@ -41,7 +41,7 @@ $rows = @(foreach ($name in $selected) {
 })
 $report = [ordered]@{
     schemaVersion = 1; runId = $runId; startedUtc = $started.ToString('o'); finishedUtc = $null
-    status = 'incomplete'; durationMs = 0; error = $null; gameFox = $null
+    status = 'incomplete'; durationMs = 0; error = $null; hoodwin = $null
     runner = [ordered]@{ version = ([xml](Get-Content -Raw $testProject)).Project.PropertyGroup.Version
         scriptSha256 = (Get-FileHash $PSCommandPath).Hash; source = $null; assemblySha256 = $null }
     environment = [ordered]@{ os = [Environment]::OSVersion.VersionString; architecture = $env:PROCESSOR_ARCHITECTURE
@@ -57,7 +57,7 @@ function Write-RunFile([string]$Name, [string]$Content, [switch]$Final) {
     $previous = $writeErrors[$Name]
     for ($attempt = 0; ; $attempt++) {
         try {
-            [GameFoxReportOutput]::WriteFile($path, $Content)
+            [HoodwinReportOutput]::WriteFile($path, $Content)
         }
         catch {
             $cause = $_.Exception.GetBaseException()
@@ -83,10 +83,10 @@ function Write-TerminalLine([string]$Text, [ConsoleColor]$Color, [uri]$Link) {
     $previous = [Console]::ForegroundColor
     try {
         [Console]::ForegroundColor = $Color
-        if ($Link) { [GameFoxReportOutput]::WriteLinkControl($Link.AbsoluteUri) }
+        if ($Link) { [HoodwinReportOutput]::WriteLinkControl($Link.AbsoluteUri) }
         Write-Output $Text
     } finally {
-        if ($Link) { [GameFoxReportOutput]::WriteLinkControl('') }
+        if ($Link) { [HoodwinReportOutput]::WriteLinkControl('') }
         [Console]::ForegroundColor = $previous
     }
 }
@@ -102,8 +102,8 @@ function Write-GroupResult($Row, [switch]$ForTerminal) {
     Write-TerminalLine $line $color
 }
 function Get-ReportSummary([switch]$ForTerminal) {
-    "GameFox tests $($report.runner.version) | $($report.status) | $($report.durationMs) ms"
-    "GameFox $($report.gameFox.revision) | dirty=$($report.gameFox.dirty) | $GameFoxRoot"
+    "Hoodwin tests $($report.runner.version) | $($report.status) | $($report.durationMs) ms"
+    "Hoodwin $($report.hoodwin.revision) | dirty=$($report.hoodwin.dirty) | $HoodwinRoot"
     "Build $($report.build.status) | $($report.build.durationMs) ms"
     foreach ($row in $rows) {
         Write-GroupResult $row -ForTerminal:$ForTerminal
@@ -122,7 +122,7 @@ function Save-Report([switch]$Final) {
 function Get-SourceState([string]$Root, [switch]$Optional) {
     if (!(Test-Path -LiteralPath (Join-Path $Root '.git'))) {
         if ($Optional) { return [ordered]@{ root = $Root; revision = $null; dirty = $null; changes = @() } }
-        throw "GameFoxRoot must be the root of a Git checkout: $Root"
+        throw "HoodwinRoot must be the root of a Git checkout: $Root"
     }
     $revision = & git -C $Root rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw "Cannot identify the Git revision in $Root" }
@@ -145,7 +145,7 @@ function Invoke-OwnedProcess($State, $File, [string[]]$Arguments, $Folder, $Limi
     $info.EnvironmentVariables.Remove('WEBVIEW2_USER_DATA_FOLDER')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $child = $null
-    $job = [GameFoxTestJob]::new()
+    $job = [HoodwinTestJob]::new()
     $output = [IO.File]::Create((Join-Path $Folder 'stdout.log'))
     $errors = [IO.File]::Create((Join-Path $Folder 'stderr.log'))
     try {
@@ -157,7 +157,7 @@ function Invoke-OwnedProcess($State, $File, [string[]]$Arguments, $Folder, $Limi
             $child.StandardError.BaseStream.CopyToAsync($errors)
         )
         $State.pid = $child.Id
-        if ($Desktop) { [void][GameFoxTestJob]::AllowSetForegroundWindow($child.Id) }
+        if ($Desktop) { [void][HoodwinTestJob]::AllowSetForegroundWindow($child.Id) }
         Save-Report
         $remainingMs = [int][Math]::Max(0L, $deadline - $timer.ElapsedMilliseconds)
         if (!$child.WaitForExit($remainingMs)) {
@@ -189,8 +189,8 @@ function Read-Group($Row, $Folder) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing group.json after PID $($Row.pid) exited with $($Row.exitCode)" }
     $data = Get-Content -Raw -Encoding UTF8 -LiteralPath $path | ConvertFrom-Json
     if ($data.group -cne $Row.name -or $data.status -notin @('passed','failed','incomplete','timed-out') -or
-        $null -eq $data.results -or $data.gameFoxAssembly -ne (Join-Path $bin 'GameFox.dll')) {
-        throw 'Invalid group report or unexpected GameFox assembly'
+        $null -eq $data.results -or $data.hoodwinAssembly -ne (Join-Path $bin 'Hoodwin.dll')) {
+        throw 'Invalid group report or unexpected Hoodwin assembly'
     }
     $Row.results = @($data.results)
     foreach ($check in $Row.results) {
@@ -216,20 +216,20 @@ $ownsLease = $false
 Write-Output "Run directory: $runDir"
 try {
     Save-Report
-    $report.gameFox = Get-SourceState $GameFoxRoot
+    $report.hoodwin = Get-SourceState $HoodwinRoot
     $report.runner.source = Get-SourceState $runnerRoot -Optional
     $report.environment.sdk = (& dotnet --version)
     if ($LASTEXITCODE -ne 0) { throw 'The .NET SDK is unavailable' }
-    if (!('GameFoxTestJob' -as [type])) {
-        Add-Type -Path (Join-Path $runnerRoot 'tests/GameFox.Tests/Runner/WindowsProcess.cs')
+    if (!('HoodwinTestJob' -as [type])) {
+        Add-Type -Path (Join-Path $runnerRoot 'tests/Hoodwin.Tests/Runner/WindowsProcess.cs')
     }
-    $report.environment.inputDesktop = [Environment]::UserInteractive -and $report.environment.sessionId -ne 0 -and [GameFoxTestJob]::HasInputDesktop()
-    $lease = [Threading.Mutex]::new($false, 'Local\GameFox.ExternalTests')
+    $report.environment.inputDesktop = [Environment]::UserInteractive -and $report.environment.sessionId -ne 0 -and [HoodwinTestJob]::HasInputDesktop()
+    $lease = [Threading.Mutex]::new($false, 'Local\Hoodwin.ExternalTests')
     try { $ownsLease = $lease.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsLease = $true }
     if (!$ownsLease) { throw 'Another test runner owns this Windows session' }
 
-    $buildArgs = @('build', $testProject, '-c', 'Release', '-o', $bin, "-p:GameFoxRoot=$GameFoxRoot", '--nologo', '--disable-build-servers')
-    if ($GameFoxRoot -ne $runnerRoot) { $buildArgs += '-t:Rebuild' }
+    $buildArgs = @('build', $testProject, '-c', 'Release', '-o', $bin, "-p:HoodwinRoot=$HoodwinRoot", '--nologo', '--disable-build-servers')
+    if ($HoodwinRoot -ne $runnerRoot) { $buildArgs += '-t:Rebuild' }
     if ($NoRestore) { $buildArgs += '--no-restore' }
     Invoke-OwnedProcess $report.build 'dotnet' $buildArgs $runDir 600
     if ($report.build.exitCode -ne 0) {
@@ -237,8 +237,8 @@ try {
         throw 'Build failed. See stdout.log and stderr.log.'
     }
     $report.build.status = 'passed'
-    $report.gameFox.assemblySha256 = (Get-FileHash (Join-Path $bin 'GameFox.dll')).Hash
-    $report.runner.assemblySha256 = (Get-FileHash (Join-Path $bin 'GameFox.Tests.dll')).Hash
+    $report.hoodwin.assemblySha256 = (Get-FileHash (Join-Path $bin 'Hoodwin.dll')).Hash
+    $report.runner.assemblySha256 = (Get-FileHash (Join-Path $bin 'Hoodwin.Tests.dll')).Hash
     $groupNumber = 0
     foreach ($row in $rows) {
         $groupNumber++
@@ -256,8 +256,8 @@ try {
         $row.reason = 'Started without a terminal report'
         try {
             $workerArgs = @($row.name, $folder)
-            if ($row.name -eq 'runtime-assets') { $workerArgs += $GameFoxRoot }
-            Invoke-OwnedProcess $row (Join-Path $bin 'GameFox.Tests.exe') $workerArgs $folder $TimeoutSeconds -Desktop:$row.requiresDesktop
+            if ($row.name -eq 'runtime-assets') { $workerArgs += $HoodwinRoot }
+            Invoke-OwnedProcess $row (Join-Path $bin 'Hoodwin.Tests.exe') $workerArgs $folder $TimeoutSeconds -Desktop:$row.requiresDesktop
             Read-Group $row $folder
         } catch {
             $row.reason = $_.Exception.Message

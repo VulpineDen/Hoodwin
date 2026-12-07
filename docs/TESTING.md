@@ -1,10 +1,18 @@
-# GameFox test environment
+# Hoodwin test environment
 
-Use this guide to run GameFox's local Windows tests and review their evidence.
+Use this guide to run Hoodwin's local Windows tests and review their evidence.
 Start with one group during development. For a full verification run, retain the
 run directory and its `report.json` for review.
 
 [Run a test](#run-a-test) · [Review the result](#review-the-result) · [Investigate a problem](#investigate-a-problem) · [Choose a group](#fixture-map)
+
+## Accepted 0.8.0 baseline
+
+On 2026-12-07 the full Windows regression passed on clean product and runner
+revision `94a305c`. The x64 Release build succeeded, all 44 groups finished
+successfully and all 2,161 checks passed. The preceding run on `4ef0dcf`
+had 2,260 checks in the same 44 groups. The difference comes from retiring
+legacy layout assertions and consolidating checks on the current UI.
 
 ## Run a test
 
@@ -32,7 +40,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1 -Group co
 
 **Full suite**
 
-Double-click [Test GameFox All.cmd](../Test%20GameFox%20All.cmd) in the
+Double-click [Test Hoodwin All.cmd](../Test%20Hoodwin%20All.cmd) in the
 checkout you want to test, or run the equivalent PowerShell command.
 
 ```powershell
@@ -42,15 +50,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1 -Group al
 | Parameter | Default | When to use it |
 | --- | --- | --- |
 | `-Group` | `all` | Select a single name from the [fixture map](#fixture-map) or run every group. |
-| `-GameFoxRoot` | Checkout containing the script | Give the root of another compatible Git checkout to test its GameFox code. The test code and report generator come from the script's tree. Results are written under the target checkout. |
+| `-HoodwinRoot` | Checkout containing the script | Give the root of another compatible Git checkout to test its Hoodwin code. The test code and report generator come from the script's tree. Results are written under the target checkout. |
 | `-TimeoutSeconds` | `180` per group | Set a worker deadline of 1–3600 seconds. The build has its own 600-second deadline. |
 | `-NoRestore` | Off | Skip NuGet restore if this project graph has already been restored for the selected checkout. The runner still builds the projects. |
 
 ### Temporary build files
 
-A direct `dotnet build tests/GameFox.Tests/GameFox.Tests.csproj` writes binaries
-under `build/tests/GameFox.Tests/bin/` and compiler and NuGet intermediates
-under `build/tests/GameFox.Tests/obj/`. These paths are relative to the checkout
+A direct `dotnet build tests/Hoodwin.Tests/Hoodwin.Tests.csproj` writes binaries
+under `build/tests/Hoodwin.Tests/bin/` and compiler and NuGet intermediates
+under `build/tests/Hoodwin.Tests/obj/`. These paths are relative to the checkout
 containing the test sources. The PowerShell runner uses the same intermediates
 and places each run's binaries in `build/tests/runs/<run-id>/bin/` in the
 target checkout. Its HTML, JSON and logs stay in `artifacts/test-runs/<run-id>/`.
@@ -78,9 +86,9 @@ Keep the directory together when moving it.
    attention. The two check totals at the top count recorded assertions.
    Skipped or unstarted work contributes no assertions.
 4. **Inspect the underlying evidence.** Follow `group.json` for measurements and
-   the loaded `GameFox.dll` path. For example, `layout` records client and button
-   bounds in five window states. In `setup`, open the available `setup-layout-*.png`
-   links to inspect the Settings window at the recorded sizes. The check journal
+   the loaded `Hoodwin.dll` path. For example, `layout` records client and button
+   bounds in five window states. In `setup`, the `launcher` subdirectory
+   contains screenshots of the signed-out, ready, connected and scaled launcher. The check journal
    shows how far a worker got. Build and worker log links open the relevant logs.
 5. **Compare the intended coverage.** Use a previous accepted report for the same
    groups. Match group, check name and outcome for the revisions under review.
@@ -101,7 +109,7 @@ For older schema-version-1 runs or an interrupted runner with a saved
 directory printed by the runner when prompted.
 
 ```powershell
-$runDirectory = Read-Host 'Full path to the GameFox run directory'
+$runDirectory = Read-Host 'Full path to the Hoodwin run directory'
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\export-test-report.ps1 -RunDirectory $runDirectory
 if ($LASTEXITCODE -eq 0) { Invoke-Item -LiteralPath (Join-Path $runDirectory 'report.html') }
 ```
@@ -158,10 +166,10 @@ test failure keeps its exit code. HTML export requires finalized JSON.
 ## How a run works
 
 The [PowerShell runner](../scripts/test.ps1) captures the target Git revision
-and working-tree state and builds [GameFox.Tests](../tests/GameFox.Tests/GameFox.Tests.csproj)
-in Release. Its one-way `ProjectReference` targets `src/GameFox/GameFox.csproj`
-in the selected checkout. That checkout must grant friend access to `GameFox.Tests`.
-The test executable exercises the same `GameFox.dll` that accompanies `GameFox.exe`.
+and working-tree state and builds [Hoodwin.Tests](../tests/Hoodwin.Tests/Hoodwin.Tests.csproj)
+in Release. Its one-way `ProjectReference` targets `src/Hoodwin/Hoodwin.csproj`
+in the selected checkout. That checkout must grant friend access to `Hoodwin.Tests`.
+The test executable exercises the same `Hoodwin.dll` that accompanies `Hoodwin.exe`.
 
 One runner owns the Windows session at a time. It runs selected groups sequentially,
 each in its own working directory and process. Windows jobs bound the lifetime of
@@ -180,7 +188,9 @@ Choose any group in the middle column with `-Group`.
 | Local build layout | `runtime-assets` | Headless. Compares all four scripts read through the product loader with the target checkout's source text and checks executable-relative storage and the absence of loose scripts. |
 | NovaForm layout mode | `layout` | Interactive desktop. Five minimized, normal, minimum-size and restored cases on the actual transport form. The browser stays uninitialized. |
 | SetupSelfTest controller and journal fixtures | `connection-failures`, `recovery-actions` | No interactive desktop required. Deadline cancellation, log redaction and file locks, interrupted receipts and explicit recovery using local files and fake transports. |
-| SetupSelfTest, stages 2 and 3, identity and lifecycle | `setup`, `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Settings controls, bitmap layouts, overlays and hotkeys. Identity also uses a mapped WebView. Connection and session checks use simulated sign-in, processes and exchanges. |
+| Launcher and owned windows | `setup`, `startup`, `preferences`, `gear` | Desktop. Provider cards, Codex file and folder selection, connection, tray, settings persistence, shortcuts, About and sign-out. Provider UI uses isolated CLI, Gateway and sign-in fixtures. |
+| Service, attachment, identity and lifecycle | `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Connection and session checks use synthetic processes, journals and exchanges. Attachment exercises hotkeys. Identity also uses a mapped WebView. |
+| Overlay display and input | `preview-placement`, `notice-placement`, `overlay-palette`, `send-shortcut` | Desktop. Preview and notification placement, overlay rendering, message backgrounds and composer shortcuts. |
 | History, selection and presentation | `data`, `memory`, `scroll`, `history-position`, `reopen`, `placement`, `selection`, `markdown`, `text-render` | Desktop. Realized WinForms/WPF controls, layout, selection, focus and popup positioning. Markdown includes local DOM extraction. Text rendering includes the composer fixture. |
 | Image, region, native capture, stages 4 and 5 | `hdr`, `hdr-native`, `clipboard`, `preview`, `region`, `capture`, `notification` | Desktop. Synthetic frames and clipboard providers, region selection and overlays. Foreground, minimize/restore and pixel capture need an available display. `hdr-native` also needs desktop duplication. |
 | WebView harness recovery, hidden transcript, hidden browser and idle phases | `webview-recovery`, `webview-transcript`, `webview-host`, `webview-idle` | Desktop and WebView2. Intercepted or locally mapped pages, isolated profiles, hidden production host, current-turn ownership, images, browser release and recreation. |
@@ -188,12 +198,12 @@ Choose any group in the middle column with `-Group`.
 | Provider transports | `codex`, `hermes`, `openclaw` | Headless. Local protocol fixtures cover provider selection, owned turns, streaming, cancellation and image delivery. |
 | ChatGPT new conversation | `webview-new-chat` | Desktop and WebView2. New-chat routes, the permanent conversation ID and the connection handshake on intercepted pages. |
 
-The [external project](../tests/GameFox.Tests/GameFox.Tests.csproj) references
+The [external project](../tests/Hoodwin.Tests/Hoodwin.Tests.csproj) references
 the product through MSBuild. The former WebView harness consumes the embedded adapters
-and product types. The [application fixtures](../tests/GameFox.Tests/Application/)
+and product types. The [application fixtures](../tests/Hoodwin.Tests/Application/)
 own their fake browsers and process sources, visual-tree and rendering helpers,
 synthetic HDR frames, clipboard data and window hosts. Lifecycle measurement and Markdown live checks use these helpers from the
-[developer probes](../tests/GameFox.Tests/Probes/), which have a separate explicit entry point. Saved-history replay, optional native-input probes and live probes
+[developer probes](../tests/Hoodwin.Tests/Probes/), which have a separate explicit entry point. Saved-history replay, optional native-input probes and live probes
 are outside the synthetic suite. The explicit probe root holds its own `private/`
 and evidence. Use a separate fixture directory for these probes so that their
 outputs stay outside the local application bundle. Agree personal-history reads, real games,
