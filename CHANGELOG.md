@@ -1,5 +1,64 @@
 # Hoodwin changelog
 
+## 0.8.0 — 2026-12-07
+
+### Added
+
+- Choose ChatGPT, local Codex, Hermes or OpenClaw in the main window. Each
+  provider remembers its own selection. Its card shows the access status and
+  the assistant's name once the handshake confirms it.
+- Opt in to **FOX IT! automatically on startup** to connect to the restored
+  conversation. **Automatically minimize to tray** controls both the ready
+  notification and hiding the launcher when chat access is verified and the
+  background handshake starts. An automatic connection failure opens the
+  launcher with the reason.
+- Open **Preferences** from the gear menu. General, Overlay, Memory and Debug
+  save changes automatically and explain each setting. Record overlay hotkeys
+  directly and swap conflicting assignments. The menu also includes account
+  sign-out, About and Exit.
+- Drag the lower edge of the in-game chat to see more history. Hoodwin remembers
+  its height. Choose a left, center or right position for the response popup
+  along the bottom of the game window.
+- See what the responding agent is doing when the provider reports activity,
+  including thinking, searching the web and writing. Paste an image from
+  Windows clipboard history into a draft. Optional adaptive compression
+  reduces large opaque attachments before sending.
+
+### Changed
+
+- GameFox is now **Hoodwin**. The executable, build and launch scripts,
+  resources and provider handshake use the new name. The fox face and
+  **FOX IT!** remain part of the interface. The renamed build was qualified
+  with a fresh profile.
+- Sign in, choose a conversation or prepare **+ New chat**, then press
+  **FOX IT!**. Cancel a connection attempt or disconnect to edit the
+  destination. Both actions preserve sign-in. ChatGPT opens its official
+  sign-in form, Hermes opens the selected Webapp, and OpenClaw supports
+  credential retry and device pairing in its sign-in window.
+- Chat, preview and popup share the launcher's graphite surfaces and orange
+  controls. The capture preview and history image viewer center on the
+  visible game client and occupy about half its area. Popups and in-game
+  notices follow the game as it moves or resizes.
+- **Enter** sends and **Shift+Enter** inserts a line break in chat. Turn on
+  **Use Ctrl+Enter to send** for the previous bindings. **Coloured emoji**
+  is available in chat and Preferences. Message backgrounds and the input
+  field can use the same transparency as the chat window.
+
+### Fixed
+
+- Cancelling after a new-chat request has been sent waits for the provider's
+  result. A confirmed chat stays selected for the next connection. A saved
+  conversation that disappears leaves the selection empty.
+- Signing out disconnects the selected account and preserves other accounts
+  and local history. Local Codex credentials remain under the external
+  client's control.
+
+### Removed
+
+- Retired the old setup, settings and chat picker windows and their
+  layout-only assertions. The launcher owns the Codex executable and folder
+  dialogs. UI regression checks now exercise the launcher and Preferences.
+
 ## 0.5.0 — 2026-12-01
 
 ### Added

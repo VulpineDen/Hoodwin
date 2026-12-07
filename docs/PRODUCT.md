@@ -1,31 +1,53 @@
 # Current product behavior
 
-Hoodwin is a Windows x64 overlay for text and images in borderless games. Choose
-a conversation in Settings, then attach the overlay to the foreground game.
+Hoodwin is a Windows x64 game overlay for text, images and streaming replies.
+Choose a conversation in the main window, press **FOX IT!**, then attach to
+the foreground game.
 
 ## Providers and conversations
 
 | Provider | Selection and connection |
 | --- | --- |
-| ChatGPT Web | Sign in through Hoodwin's WebView2. Pick a chat from the sidebar, enter its URL or ID, or create one. |
-| Local Codex | Hoodwin discovers the installed CLI or accepts a manually selected executable that supports App Server over stdio. Pick a thread or create one, then choose a supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
-| Hermes | Connect to a Gateway Webapp, choose an accessible profile and session, or create a chat. Settings exposes reasoning levels when the Gateway and model support them. |
-| OpenClaw | Connect to a Gateway WebSocket, sign in and complete device pairing if required. Choose an agent and session, or create one. The Gateway supplies the model and available reasoning levels. Remote connections use `wss`. |
+| ChatGPT Web | Sign in through the official form in WebView2. Pick a chat from the list, enter its URL or ID, or prepare a new chat. |
+| Local Codex | Hoodwin discovers a CLI that supports App Server over stdio. The launcher can also open a file picker for the executable and a folder picker for a new thread. Choose a thread, workspace, supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
+| Hermes | Test the Gateway Webapp address, sign in on the selected server, then choose a profile, session and supported reasoning level. A sign-in error can be corrected in the same window. |
+| OpenClaw | Test the Gateway WebSocket address. The sign-in window accepts a token or password and can recheck device pairing after approval. Choose an agent, session and supported reasoning level. The Gateway supplies the model. Remote connections use `wss`. |
 
-Browsing or cancelling the picker preserves the current connection. Confirming
-a different destination ends observation of the old turn, detaches the game
-and connects to the selected chat. After the switch, attach to the game again.
-A new provider chat has its own persistent identity even with local history saving off.
+Selecting a provider checks access and restores its choices. Conversation,
+model and reasoning become available after authorization where supported.
+A missing chat leaves Conversation empty. A missing agent selects the first
+available agent and clears the chat. Each card shows its status and displays
+the assistant's name after a successful identity handshake.
+
+**+ New chat** temporarily disables the conversation picker. Turn it off to
+return to the list. **FOX IT!** creates the chat. If you cancel after Hoodwin
+has requested creation, it waits for the result and selects the confirmed chat
+for next time. Restarting restores the last selected chat with **+ New chat** off.
 
 ## Connection and game sessions
 
-Hoodwin automatically connects on startup when the saved destination and
-credentials are available. Connect, Reconnect and active connection changes
-perform a background handshake. Settings shows the connection state and offers
-Disconnect. Sign-in and recovery prompts appear when action is needed.
-The handshake timeout is adjustable in Settings from 1 to 300 seconds
-and defaults to 15 seconds. An interrupted or unconfirmed send is never
-automatically submitted again.
+The primary button shows **Sign in**, **FOX IT!**, **Cancel** or **Disconnect**
+according to the selected provider's state. During a connection attempt or an
+active connection, the provider and destination controls are locked.
+**Cancel** and **Disconnect** preserve sign-in. To change destinations,
+disconnect, edit the selection and press **FOX IT!** again.
+
+**FOX IT! automatically on startup** defaults off. When enabled, Hoodwin opens
+the launcher, verifies the restored selection and connects to it. A failure
+returns to the launcher with the reason. **Automatically minimize to tray**
+defaults on. For both manual and automatic connections it hides the launcher
+and shows the ready notification when access to the chat is verified and the
+background handshake starts. Attach is available at that point. The handshake
+timeout in **Preferences → General → Connection** defaults to 15 seconds
+(range 1–300). An edit takes effect on the next handshake.
+
+The gear menu contains **Preferences**, **Sign Out**, **About** and **Exit**.
+Sign Out ends the selected account's connection and returns it to Sign in.
+Other accounts and local history are preserved. Local Codex uses credentials
+managed by the external client, so Sign Out is disabled there.
+Preferences has General, Overlay, Memory and Debug tabs with help under each
+setting. Switches save immediately. Valid numeric edits save on Enter or
+when focus leaves the field.
 
 Attach selects the foreground game's process and prepares its chat. In ChatGPT
 Web the connection and gameplay WebViews share one signed-in profile. The
@@ -47,16 +69,26 @@ The handshake explains the prefix to the provider and stays outside the feed.
 | Ctrl+Alt+F9 | Open or hide chat |
 | Ctrl+Alt+F10 | Open full-client capture preview |
 | Ctrl+Alt+F11 | Select a client region, then open capture preview |
-| Enter / Shift+Enter in chat | Insert a newline |
-| Ctrl+Enter / Send in chat | Submit the current text and/or image |
+| Enter / Send in chat | Submit the current text and/or image |
+| Shift+Enter in chat | Insert a newline |
 | Enter in capture preview | Attach the previewed image to chat |
 | Esc in region selection / capture preview / history viewer | Cancel selection / cancel capture / close viewing |
 
-The tray provides Settings, Overlay On/Off and Exit. All four hotkeys are configurable;
-Overlay Off disables them and hides panels while receipt continues. Escape-to-game is off by default.
+Enable **Use Ctrl+Enter to send** in **Preferences → Overlay** to send with
+Ctrl+Enter and insert a newline with Enter. Enter in a capture preview stages
+the image for review. Each of the four overlay hotkeys can be recorded in
+Preferences. When a combination is already assigned, you can swap the two
+assignments. The tray offers **Open Hoodwin**, **Overlay On/Off** and **Exit**.
+Overlay Off hides the panels and disables the hotkeys while receipt continues.
+Escape-to-game defaults off.
 
-Drag the chat header, including its blank area and top edge, to move it. One saved
-relative position applies across games and adapts to available display geometry.
+Drag the chat header to move it and the lower grip to change its height.
+Only the history grows. The preferred position and height are saved across
+restarts and fit to the game's available client area. Chat, image preview
+and response popups use graphite surfaces and orange controls. The
+**Translucent message backgrounds** setting applies to messages and the
+composer together.
+
 Message text remains selectable, with Ctrl+C and a single Copy context-menu action;
 images are outside text selection. Assistant responses support readable formatting
 and tables; URLs are inert, visible and copyable. User text remains literal.
@@ -67,13 +99,18 @@ chat and consumes that click. If a preview is open, it fully releases that previ
 including cancelling a capture. Hiding chat preserves its draft and active response.
 Overlay windows do not appear separately in Alt+Tab.
 
-When chat is hidden during an ordinary response, a passive lower-right popup streams
-the same answer. It grows upward with a fixed bottom edge, within a height limit.
-Its default dismissal delay is 12 seconds after completion, configurable from 3 to
-120 seconds. Hidden time counts; viewing a completed answer in chat consumes its
-notification. Service exchanges do not appear in Hoodwin history or response popups.
+During an ordinary response, the chat shows the named agent's activity when
+the provider confirms it, such as thinking, searching the web or writing.
+With chat hidden, the first displayable reply text, image or image-availability
+notice opens the passive popup. Its default position is the bottom right of
+the visible game client. Choose bottom left or bottom center in Preferences
+to move it, including while it is visible. The popup and in-game system
+notices follow the game window. Popup animation can be switched off.
+The default dismissal delay is 12 seconds after completion, adjustable from
+3 to 120 seconds. Hidden time counts. Viewing a completed answer consumes
+its notification. Service exchanges stay outside the feed and popup.
 
-Auto-scroll defaults on, shared by Settings > Overlay and the chat pill switch, saved
+Auto-scroll defaults on, shared by Preferences → Overlay and the chat pill switch, saved
 immediately. Off preserves reading position through updates/reopening. A newly restored
 session initially opens at its newest messages regardless. While following a reply,
 fast text updates and completion keep the latest text in view. With Auto-scroll
@@ -81,9 +118,9 @@ off, the reading position holds as text wraps and images finish loading.
 
 ## Drafts, screenshots and image viewing
 
-The composer accepts text and one image. Explicit Ctrl+V pastes a clipboard image
-into its thumbnail slot; another image replaces it, and removal preserves text.
-Ordinary text paste remains available. There is no clipboard polling or file picker.
+The composer accepts text and one image. Use Ctrl+V or select an image from
+Windows clipboard history (Win+V) to paste it into the draft. Another image
+replaces it, and removal preserves text. Ordinary text paste remains available.
 Send immediately clears the composer and freezes its submitted payload. Subsequent
 text edits, image paste and captures belong to the independent next draft.
 
@@ -92,17 +129,26 @@ and hides Hoodwin windows first. Region selection has configurable dimming from 
 to 100%, default 50%, with the selected area fully bright. Cancellation during a
 drag is final; losing the target, foreground or valid geometry cancels selection.
 
+The capture preview and history image viewer center on the part of the game
+client visible on its monitor. Their outer frame occupies about half that
+area and follows the game as it moves or resizes.
+
 Capture preview provides Cancel/Esc, metadata, HDR correction and Attach to chat/Enter.
 Attachment transfers the exact image, replacing the composer's image while preserving
 text; it sends nothing. Opening chat directly cancels capture. Capture/Attach remain
 available during a response; only main-chat Send submits. No separate capture draft
 remains behind chat. Alt+Tab and Overlay Off temporarily hide a retained preview.
 
-HDR correction defaults off and is shared by Settings and preview. A retained
-HDR-compatible source allows changing correction without recapture; SDR-display
-captures bypass conversion. Captures use PNG when it fits, otherwise JPEG at original
-dimensions first and resizing only as needed. Preview reports format, size and any
-resizing. Capture is bounded to 64 million pixels and outgoing images to 8 MiB.
+HDR correction defaults off and is shared by Preferences and preview. A
+retained HDR-compatible source allows changing correction without recapture.
+SDR-display captures bypass conversion. **Compress images before sending**
+defaults on and applies when a pasted or captured image is prepared. Within
+the provider's size limit, small PNGs and images with transparency stay
+lossless. A large opaque image uses full-resolution JPEG if it saves at
+least 25%. Over-limit images use JPEG quality reduction and then resizing
+as needed with either setting. Preview reports the prepared format and size.
+Capture is bounded to 64 million pixels and outgoing images to 8 MiB or a
+lower limit advertised by the provider.
 
 Double left-clicking a history image opens it above chat once its pixels are ready.
 The viewer has metadata and Close/Esc, without HDR/Attach/Send. Closing or clicking
@@ -118,8 +164,8 @@ retryable states without blocking readable text or completion indefinitely.
 
 Saving local history defaults on for new installations. Upgrades keep the
 existing preference. One chronological Hoodwin feed holds ordinary exchanges
-across games, agents, providers and chats. It starts fresh with 0.5.0 and
-ignores older per-chat archives. Hoodwin does not import provider transcripts.
+across games, agents, providers and chats. Only turns observed by Hoodwin
+enter this feed. Provider transcripts stay with the provider.
 
 **History depth** retains the newest 50 turns by default. Each turn includes
 one user submission, its observed reply and their images. Increasing depth
@@ -146,7 +192,7 @@ and open in the image viewer. A failed image keeps its place and shows an
 unavailable state. Other images and the text can still be viewed. Images
 retained with a saved turn can be opened after restart.
 
-Experimental Text Render defaults off and is shared by Settings/chat. Color emoji
+**Coloured emoji** defaults off and is shared by Preferences and chat. Color emoji
 in both message roles, the popup and typed/pasted drafts preserve original Unicode.
 After settings load, the mode can be changed before attaching a game, while offline
 and with the overlay off. Both switches are disabled while an ordinary message
@@ -157,9 +203,13 @@ closed. Prior chat input ownership returns only while the refresh remains valid.
 
 ## Limits
 
-Website automation depends on page behavior, sign-in and service availability; it is
-not an official ChatGPT API. Exclusive fullscreen and exhaustive game/anti-cheat/display
-compatibility are not established. HDR capture must fit entirely on one unrotated
-monitor; display HDR does not identify a game's HDR mode. Experimental emoji retains
-library caches and may fall back for incomplete/unsupported sequences; exhaustive
-IME coverage is unverified.
+ChatGPT Web depends on the website, sign-in and service availability.
+Game and anti-cheat compatibility, exclusive fullscreen and exhaustive IME
+coverage remain unverified. HDR capture must fit on one unrotated monitor.
+Display HDR alone cannot identify a game's HDR mode. The emoji renderer
+retains library caches and may fall back for unsupported sequences.
+
+The 0.8.0 rename was qualified with a fresh profile. Migration of settings,
+authorizations and history from GameFox was outside that qualification.
+Movement between physical monitors with different DPI was not tested
+separately. Alt+Tab while editing a draft remains a follow-up.

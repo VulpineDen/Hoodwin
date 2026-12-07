@@ -1,9 +1,10 @@
 # Hoodwin
 
 A Windows gaming assistant for text, images and streaming replies in a game overlay.
-Choose ChatGPT Web, local Codex, Hermes or OpenClaw in Settings. Attach to a game
-to send messages and screenshots to the selected conversation. One local Hoodwin
-feed follows you across games and providers.
+In the main window, choose ChatGPT Web, local Codex, Hermes or OpenClaw. Sign in
+where required, select a conversation or prepare a new one, then press **FOX IT!**.
+Use **Ctrl+Alt+F8** to attach to the foreground game and **Ctrl+Alt+F9** to open
+chat. One local Hoodwin feed follows you across games and providers.
 
 ## Build and run
 

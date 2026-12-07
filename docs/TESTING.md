@@ -6,6 +6,14 @@ run directory and its `report.json` for review.
 
 [Run a test](#run-a-test) · [Review the result](#review-the-result) · [Investigate a problem](#investigate-a-problem) · [Choose a group](#fixture-map)
 
+## Accepted 0.8.0 baseline
+
+On 2026-12-07 the full Windows regression passed on clean product and runner
+revision `94a305c`. The x64 Release build succeeded, all 44 groups finished
+successfully and all 2,161 checks passed. The preceding run on `4ef0dcf`
+had 2,260 checks in the same 44 groups. The difference comes from retiring
+legacy layout assertions and consolidating checks on the current UI.
+
 ## Run a test
 
 1. Open PowerShell in the checkout root on Windows. The runner uses
