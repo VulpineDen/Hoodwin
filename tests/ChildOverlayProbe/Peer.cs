@@ -8,7 +8,7 @@ internal static class Peer
         using var form = new Form
         {
             AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi,
-            Text = "GameFox probe — Alt+Tab companion",
+            Text = "Hoodwin probe — Alt+Tab companion",
             StartPosition = FormStartPosition.Manual,
             ClientSize = new Size(355, 170),
             BackColor = Color.FromArgb(33, 75, 58), ForeColor = Color.White

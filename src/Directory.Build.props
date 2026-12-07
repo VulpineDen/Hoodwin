@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
+    <PathMap Condition="'$(Configuration)' == 'Release' and '$(PathMap)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))=/_/Hoodwin</PathMap>
     <BaseOutputPath>$(MSBuildThisFileDirectory)../build/app/$(MSBuildProjectName)/bin/</BaseOutputPath>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/app/$(MSBuildProjectName)/obj/</BaseIntermediateOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>

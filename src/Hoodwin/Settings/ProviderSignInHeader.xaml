@@ -1,0 +1,35 @@
+<UserControl x:Class="Hoodwin.Desktop.ProviderSignInHeader"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    FontFamily="Segoe UI" Foreground="#F3F4F7" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <UserControl.Resources><ResourceDictionary Source="PreferencesStyles.xaml"/></UserControl.Resources>
+  <Grid>
+    <Grid.Background>
+      <LinearGradientBrush StartPoint="0,1" EndPoint="1,0">
+        <GradientStop Color="#191E25" Offset="0"/>
+        <GradientStop Color="#342D2B" Offset=".55"/>
+        <GradientStop Color="#202329" Offset="1"/>
+      </LinearGradientBrush>
+    </Grid.Background>
+    <Grid Margin="20,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Image x:Name="Fox" Width="49" Height="44" Stretch="Uniform"/>
+        <TextBlock Text="Hoodwin" FontWeight="Bold" FontSize="26" Margin="9,0,0,0" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Border Grid.Column="1" Width="1" Height="30" Background="#84858A" Margin="16,0"/>
+      <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+        <TextBlock x:Name="ProviderTitle" FontSize="19" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Site" Style="{StaticResource Help}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <Button x:Name="CloseButton" Grid.Column="3" Content="Close" MinWidth="76" VerticalAlignment="Center"/>
+    </Grid>
+    <Border Height="1" VerticalAlignment="Bottom">
+      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="#41464D" Offset="0"/><GradientStop Color="#AC7439" Offset=".55"/><GradientStop Color="#41464D" Offset="1"/>
+      </LinearGradientBrush></Border.Background>
+    </Border>
+  </Grid>
+</UserControl>

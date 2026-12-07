@@ -1,14 +1,14 @@
 # Current product behavior
 
-GameFox is a Windows x64 overlay for text and images in borderless games. Choose
+Hoodwin is a Windows x64 overlay for text and images in borderless games. Choose
 a conversation in Settings, then attach the overlay to the foreground game.
 
 ## Providers and conversations
 
 | Provider | Selection and connection |
 | --- | --- |
-| ChatGPT Web | Sign in through GameFox's WebView2. Pick a chat from the sidebar, enter its URL or ID, or create one. |
-| Local Codex | GameFox discovers the installed CLI or accepts a manually selected executable that supports App Server over stdio. Pick a thread or create one, then choose a supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
+| ChatGPT Web | Sign in through Hoodwin's WebView2. Pick a chat from the sidebar, enter its URL or ID, or create one. |
+| Local Codex | Hoodwin discovers the installed CLI or accepts a manually selected executable that supports App Server over stdio. Pick a thread or create one, then choose a supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
 | Hermes | Connect to a Gateway Webapp, choose an accessible profile and session, or create a chat. Settings exposes reasoning levels when the Gateway and model support them. |
 | OpenClaw | Connect to a Gateway WebSocket, sign in and complete device pairing if required. Choose an agent and session, or create one. The Gateway supplies the model and available reasoning levels. Remote connections use `wss`. |
 
@@ -19,7 +19,7 @@ A new provider chat has its own persistent identity even with local history savi
 
 ## Connection and game sessions
 
-GameFox automatically connects on startup when the saved destination and
+Hoodwin automatically connects on startup when the saved destination and
 credentials are available. Connect, Reconnect and active connection changes
 perform a background handshake. Settings shows the connection state and offers
 Disconnect. Sign-in and recovery prompts appear when action is needed.
@@ -35,7 +35,7 @@ next draft remains editable. Losing the attached game cancels the queued send.
 Attaching, detaching and exiting a game send no service notices.
 
 An ordinary Send includes the attached process name followed by the user's
-text, for example `[GameFox | game=Cyberpunk2077] Hello`. An image sent without
+text, for example `[Hoodwin | game=Cyberpunk2077] Hello`. An image sent without
 a caption carries the prefix alone. **Hide game prefix in chat** defaults on.
 The handshake explains the prefix to the provider and stays outside the feed.
 
@@ -71,7 +71,7 @@ When chat is hidden during an ordinary response, a passive lower-right popup str
 the same answer. It grows upward with a fixed bottom edge, within a height limit.
 Its default dismissal delay is 12 seconds after completion, configurable from 3 to
 120 seconds. Hidden time counts; viewing a completed answer in chat consumes its
-notification. Service exchanges do not appear in GameFox history or response popups.
+notification. Service exchanges do not appear in Hoodwin history or response popups.
 
 Auto-scroll defaults on, shared by Settings > Overlay and the chat pill switch, saved
 immediately. Off preserves reading position through updates/reopening. A newly restored
@@ -88,7 +88,7 @@ Send immediately clears the composer and freezes its submitted payload. Subseque
 text edits, image paste and captures belong to the independent next draft.
 
 Capture includes visible third-party overlays inside the foreground game's client
-and hides GameFox windows first. Region selection has configurable dimming from 0
+and hides Hoodwin windows first. Region selection has configurable dimming from 0
 to 100%, default 50%, with the selected area fully bright. Cancellation during a
 drag is final; losing the target, foreground or valid geometry cancels selection.
 
@@ -117,9 +117,9 @@ caps. Temporary disk spill is used even with saving off. Missing images expose
 retryable states without blocking readable text or completion indefinitely.
 
 Saving local history defaults on for new installations. Upgrades keep the
-existing preference. One chronological GameFox feed holds ordinary exchanges
+existing preference. One chronological Hoodwin feed holds ordinary exchanges
 across games, agents, providers and chats. It starts fresh with 0.5.0 and
-ignores older per-chat archives. GameFox does not import provider transcripts.
+ignores older per-chat archives. Hoodwin does not import provider transcripts.
 
 **History depth** retains the newest 50 turns by default. Each turn includes
 one user submission, its observed reply and their images. Increasing depth
@@ -133,7 +133,7 @@ history** removes retained local turns and images, including the legacy
 archive. An unfinished exchange can continue, but clearing excludes it from
 the saved feed. The provider keeps its own conversation.
 
-GameFox observes only its own active submission. If observation breaks after
+Hoodwin observes only its own active submission. If observation breaks after
 submission, the feed retains any reply text already seen and marks the turn
 as interrupted. When delivery is uncertain the feed indicates that uncertainty.
 Reconnect retires old receipts without looking up earlier replies or resending

@@ -1,0 +1,202 @@
+using System.Windows.Forms.Integration;
+using System.Runtime.InteropServices;
+using Hoodwin.Desktop;
+
+internal sealed class LauncherForm : HoodwinForm
+{
+    static readonly Size MinimumClientSizeDip = new(554, 600);
+    readonly LauncherView view;
+    readonly SetupController controller;
+    HoodwinForm? codexLogin;
+    PreferencesForm? preferences;
+    AboutForm? about;
+    bool minimumUpdateQueued;
+    event Action<string>? StartupFailed;
+    bool captionClose;
+    bool hiddenForHandshake;
+
+    internal LauncherForm(SetupController controller, Action exit, Func<IWin32Window, string?>? chooseFolder = null, OverlayHotkeys? hotkeys = null)
+    {
+        this.controller = controller;
+        Text = "Hoodwin";
+        AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = MinimumClientSizeDip;
+        BackColor = LauncherBackground;
+        view = new LauncherView(controller, () =>
+        {
+            if (preferences == null || preferences.IsDisposed) preferences = new PreferencesForm(controller, hotkeys);
+            if (!preferences.Visible) preferences.Show(this);
+            if (preferences.WindowState == FormWindowState.Minimized) preferences.WindowState = FormWindowState.Normal;
+            preferences.Activate();
+        }, () =>
+        {
+            if (about == null || about.IsDisposed) about = new AboutForm(this);
+            about.Open();
+        }, exit, () => (chooseFolder ?? ChatPickerForm.ChooseCodexFolder)(this),
+            () => MainSettingsForm.BrowseCodexAsync(this, controller, inPicker: true));
+        Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
+        view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
+        controller.Changed += ShowCodexLogin;
+    }
+
+    internal async Task StartAsync()
+    {
+        OpenLauncher();
+        var failure = await view.StartAsync();
+        if (failure == null || IsDisposed || controller.EndingApplication) return;
+        OpenLauncher();
+        StartupFailed?.Invoke(failure);
+        using var dialog = new StartupErrorForm(failure);
+        dialog.ShowDialog(this);
+    }
+
+    internal void OpenLauncher() { hiddenForHandshake = false; Show(); WindowState = FormWindowState.Normal; Activate(); }
+    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning)
+    {
+        ConnectionState lastState = controller.State;
+        controller.ReadyForAttachment += OnReady;
+        controller.ConnectionVerified += FinishHandshake;
+        controller.Changed += OnStateChanged;
+        StartupFailed += notifyAttention;
+        FormClosing += OnClose;
+        Disposed += (_, _) =>
+        {
+            controller.ReadyForAttachment -= OnReady;
+            controller.ConnectionVerified -= FinishHandshake;
+            controller.Changed -= OnStateChanged;
+            StartupFailed -= notifyAttention;
+            FormClosing -= OnClose;
+        };
+        void OnReady()
+        {
+            if (!controller.Settings.MinimizeToTrayWhenReady) return;
+            notifyReady();
+            if (Visible)
+            {
+                hiddenForHandshake = true;
+                Hide();
+            }
+        }
+        void FinishHandshake() => hiddenForHandshake = false;
+        void OnStateChanged()
+        {
+            var previous = lastState;
+            lastState = controller.State;
+            if (previous != lastState && controller.ConnectionNeedsAttention && !controller.EndingApplication &&
+                !controller.CancellingConnection && !view.RestoringConnection)
+            {
+                if (hiddenForHandshake) OpenLauncher();
+                notifyAttention(controller.Message);
+            }
+        }
+        void OnClose(object? sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            Hide();
+            if (captionClose && !view.RestoringConnection && !controller.EndingApplication) notifyStillRunning();
+        }
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        const int WmNonClientLeftButtonDown = 0x00A1, WmNonClientHitTest = 0x0084, HitCloseButton = 20;
+        const int WmSystemCommand = 0x0112, SystemClose = 0xF060, SystemCommandMask = 0xFFF0;
+        bool captionCommand = message.Msg == WmSystemCommand && ((long)message.WParam & SystemCommandMask) == SystemClose &&
+            message.LParam != 0 && message.LParam != -1 && SendMessageW(Handle, WmNonClientHitTest, 0, message.LParam) == HitCloseButton;
+        if (captionCommand || message.Msg == WmNonClientLeftButtonDown && message.WParam == HitCloseButton)
+        {
+            // Windows tracks the caption press and sends Close only if it is released on the button.
+            bool previous = captionClose;
+            captionClose = true;
+            try { base.WndProc(ref message); }
+            finally { captionClose = previous; }
+        }
+        else base.WndProc(ref message);
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern nint SendMessageW(nint window, int message, nint wParam, nint lParam);
+
+    void QueueMinimumSizeUpdate()
+    {
+        if (minimumUpdateQueued || !IsHandleCreated || Disposing || IsDisposed || view == null) return;
+        minimumUpdateQueued = true;
+        BeginInvoke(UpdateMinimumSize);
+    }
+
+    void UpdateMinimumSize()
+    {
+        minimumUpdateQueued = false;
+        if (Disposing || IsDisposed || WindowState == FormWindowState.Minimized) return;
+
+        var workArea = Screen.FromHandle(Handle).WorkingArea;
+        // The WPF page reports its full height, including wrapped status text and recovery actions.
+        var pageHeightDip = Math.Max(MinimumClientSizeDip.Height, view.Page.ActualHeight);
+        var minimumClient = new Size(LogicalToDeviceUnits(MinimumClientSizeDip.Width),
+            (int)Math.Ceiling(pageHeightDip * DeviceDpi / DesignDpi));
+        var natural = SizeFromClientSize(minimumClient);
+        var minimum = new Size(Math.Min(natural.Width, workArea.Width), Math.Min(natural.Height, workArea.Height));
+        if (MinimumSize == minimum) return;
+        bool wasOnScreen = workArea.Contains(Bounds);
+        MinimumSize = minimum;
+        if (WindowState != FormWindowState.Normal) return;
+        var bounds = Bounds;
+        if (natural.Width > workArea.Width) { bounds.X = workArea.Left; bounds.Width = workArea.Width; }
+        if (natural.Height > workArea.Height) { bounds.Y = workArea.Top; bounds.Height = workArea.Height; }
+        if (wasOnScreen)
+            bounds.Location = new Point(Math.Min(bounds.X, workArea.Right - bounds.Width), Math.Min(bounds.Y, workArea.Bottom - bounds.Height));
+        if (Bounds != bounds) Bounds = bounds;
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        QueueMinimumSizeUpdate();
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        QueueMinimumSizeUpdate();
+    }
+
+    void ShowCodexLogin()
+    {
+        if (!controller.SigningIn || !controller.PickerUsesCodex)
+        {
+            codexLogin?.Close();
+            return;
+        }
+        if (codexLogin != null) return;
+        const int MessagePaddingPixels = 20;
+        codexLogin = new HoodwinForm { Text = "Sign in to local Codex", StartPosition = FormStartPosition.CenterParent,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, BackColor = BackColor, ForeColor = Color.White };
+        codexLogin.Controls.Add(new Label { AutoSize = true, Padding = new Padding(MessagePaddingPixels),
+            Text = "Complete sign-in in the browser opened by local Codex.\nThis window closes when Codex reports the result." });
+        codexLogin.FormClosing += (_, e) =>
+        {
+            if (e.CloseReason != CloseReason.UserClosing || !controller.SigningIn) return;
+            e.Cancel = true;
+            controller.CancelCodexLogin();
+        };
+        codexLogin.FormClosed += (_, _) => codexLogin = null;
+        codexLogin.Show(this);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        UseDarkTitleBar();
+        QueueMinimumSizeUpdate();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
+        base.Dispose(disposing);
+    }
+}

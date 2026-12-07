@@ -1,0 +1,14 @@
+<UserControl x:Class="Hoodwin.Desktop.HermesSignInFeedback"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    FontFamily="Segoe UI" UseLayoutRounding="True">
+  <UserControl.Resources><ResourceDictionary Source="PreferencesStyles.xaml"/></UserControl.Resources>
+  <Border Background="#232830" BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="16,5">
+    <DockPanel>
+      <Button x:Name="Retry" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0"
+              Content="Reload sign-in page"/>
+      <TextBlock x:Name="Message" VerticalAlignment="Center" Style="{StaticResource Feedback}"
+                 Margin="0" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+  </Border>
+</UserControl>

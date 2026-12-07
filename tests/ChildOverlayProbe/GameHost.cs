@@ -35,7 +35,7 @@ internal static class GameHost
             this.session = session;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "GameFox probe — synthetic game";
+            Text = "Hoodwin probe — synthetic game";
             ClientSize = new Size(720, 470);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(34, 52, 65);

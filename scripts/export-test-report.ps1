@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $directory = (Resolve-Path -LiteralPath $RunDirectory).ProviderPath
 $run = Get-Content -LiteralPath (Join-Path $directory 'report.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($run.schemaVersion -ne 1 -or !$run.runId -or !$run.groups.Count) {
-    throw 'Expected a GameFox schema-version-1 run report with selected groups.'
+    throw 'Expected a Hoodwin schema-version-1 run report with selected groups.'
 }
 
 function Format-Text($Value) {
@@ -89,6 +89,13 @@ $groupBlocks = foreach ($group in $run.groups) {
     else { '<p class="muted">No checks recorded.</p>' }
     '</div></details>'
 }
+$productSource = $run.hoodwin
+if (!$productSource) {
+    # Earlier schema-1 reports also store exactly one top-level checkout record.
+    $productSource = $run.PSObject.Properties.Value | Where-Object {
+        $_ -is [PSCustomObject] -and $_.PSObject.Properties['root'] -and $_.PSObject.Properties['revision']
+    } | Select-Object -First 1
+}
 $metadata = @(
     '<dl class="facts">'
     Format-Field 'Run ID' $run.runId
@@ -103,7 +110,7 @@ $metadata = @(
     Format-Field 'Windows session' $run.environment.sessionId
     Format-Field 'Input desktop available' $run.environment.inputDesktop
     '</dl>'
-    Format-Source 'GameFox' $run.gameFox
+    Format-Source 'Hoodwin' $productSource
     Format-Source 'Test system' $run.runner.source
     '<dl class="facts">'
     Format-Field 'Runner assembly SHA-256' $run.runner.assemblySha256
@@ -115,13 +122,13 @@ $checkpoint = if (!$run.finishedUtc) { '<p class="notice">Last saved checkpoint.
 $problem = if ($run.error) { "<h2>Run error</h2><pre>$(Format-Text $run.error)</pre>" }
 $issueLinks = if ($attention.Count) { "<nav class='links' aria-label='Groups needing review'>Review: $($attention -join ' ')</nav>" }
 $buildExit = if ($null -ne $run.build.exitCode) { " &middot; Exit code $(Format-Text $run.build.exitCode)" }
-$revision = if ($run.gameFox.revision) { Format-Text $run.gameFox.revision.Substring(0, [Math]::Min(12, $run.gameFox.revision.Length)) } else { 'unavailable' }
-$tree = if ($run.gameFox.dirty -eq $true) { ' &middot; modified tree' } elseif ($run.gameFox.dirty -eq $false) { ' &middot; clean tree' }
+$revision = if ($productSource.revision) { Format-Text $productSource.revision.Substring(0, [Math]::Min(12, $productSource.revision.Length)) } else { 'unavailable' }
+$tree = if ($productSource.dirty -eq $true) { ' &middot; modified tree' } elseif ($productSource.dirty -eq $false) { ' &middot; clean tree' }
 
 $html = @"
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GameFox test report | $(Format-Text $run.status) | $(Format-Text $run.runId)</title>
+<title>Hoodwin test report | $(Format-Text $run.status) | $(Format-Text $run.runId)</title>
 <style>
 * { box-sizing: border-box }
 body { margin: 0; background: #f4f5f1; color: #1a302d; font: 16px/1.5 Inter, "Segoe UI", sans-serif }
@@ -150,7 +157,7 @@ pre { font: 13px/1.5 Consolas, monospace; background: #f3f4f0; padding: 10px 12p
 dd, strong, .checks li span { overflow-wrap: anywhere }
 @media (max-width: 600px) { main { padding: 12px 10px } .totals { grid-template-columns: 1fr 1fr } .metrics { margin: 0 } .facts div { grid-template-columns: 1fr; gap: 0 } }
 </style></head><body><main>
-<header><div class="top"><h1>GameFox test report</h1>$(Format-State $run.status)</div>
+<header><div class="top"><h1>Hoodwin test report</h1>$(Format-State $run.status)</div>
 <p>Revision $revision$tree &middot; $(Format-Utc $run.startedUtc)</p>$checkpoint
 <dl class="totals"><div><dt>Groups passed</dt><dd>$passedGroups / $($run.groups.Count)</dd></div>
 <div><dt>Checks passed</dt><dd>$passedChecks</dd></div><div><dt>Checks failed</dt><dd>$failedChecks</dd></div>
@@ -163,8 +170,8 @@ dd, strong, .checks li span { overflow-wrap: anywhere }
 </main></body></html>
 "@
 $output = Join-Path $directory 'report.html'
-if (!('GameFoxReportOutput' -as [type])) {
-    Add-Type -Path (Join-Path $PSScriptRoot '../tests/GameFox.Tests/Runner/ReportOutput.cs')
+if (!('HoodwinReportOutput' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot '../tests/Hoodwin.Tests/Runner/ReportOutput.cs')
 }
-[GameFoxReportOutput]::WriteFile($output, $html)
+[HoodwinReportOutput]::WriteFile($output, $html)
 Write-Output $output

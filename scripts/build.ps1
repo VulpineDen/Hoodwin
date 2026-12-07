@@ -1,11 +1,11 @@
 param([switch]$NoRestore)
 $ErrorActionPreference = 'Stop'
-$gameFoxRoot = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $gameFoxRoot 'src/GameFox/GameFox.csproj'
-$app = Join-Path $gameFoxRoot 'artifacts/app'
+$hoodwinRoot = Split-Path -Parent $PSScriptRoot
+$project = Join-Path $hoodwinRoot 'src/Hoodwin/Hoodwin.csproj'
+$app = Join-Path $hoodwinRoot 'artifacts/app'
 $private = Join-Path $app 'private'
-$legacyPrivate = Join-Path $gameFoxRoot 'artifacts/private'
-$build = Join-Path $gameFoxRoot 'build/app'
+$legacyPrivate = Join-Path $hoodwinRoot 'artifacts/private'
+$build = Join-Path $hoodwinRoot 'build/app'
 $work = Join-Path $build 'release-update'
 $candidate = Join-Path $work 'candidate'
 $previous = Join-Path $work 'previous'
@@ -44,9 +44,9 @@ function Move-RuntimeEntry($from, $to, [string]$name) {
 }
 
 function Assert-AppStopped {
-    $running = Get-Process -Name GameFox,GameFox.Transport.Poc -ErrorAction SilentlyContinue |
+    $running = Get-Process -Name Hoodwin -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith("$app\", [StringComparison]::OrdinalIgnoreCase) }
-    if ($running) { throw 'Exit GameFox from the tray and run the build again.' }
+    if ($running) { throw 'Exit Hoodwin from the tray and run the build again.' }
 }
 
 function Restore-PreviousRuntime {
@@ -93,8 +93,8 @@ try {
         '--nologo', '-p:CopyOutputSymbolsToPublishDirectory=false', '-p:PublishReferencesDocumentationFiles=false')
     if ($NoRestore) { $argsPublish += '--no-restore' }
     & dotnet @argsPublish
-    if ($LASTEXITCODE -ne 0) { throw 'GameFox publish failed.' }
-    foreach ($name in 'GameFox.exe','GameFox.dll','GameFox.deps.json','GameFox.runtimeconfig.json',
+    if ($LASTEXITCODE -ne 0) { throw 'Hoodwin publish failed.' }
+    foreach ($name in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.deps.json','Hoodwin.runtimeconfig.json',
             'HdrCaptureNative.dll','runtimes/win-x64/native/WebView2Loader.dll') {
         if (![IO.File]::Exists((Join-Path $candidate $name))) { throw "Missing published file: $name" }
     }
@@ -102,14 +102,13 @@ try {
     Assert-AppStopped
 
     $obsolete = @('ChatAdapter.js', 'InspectPage.js', 'SetupAdapter.js', 'ServiceAdapter.js',
-        'GameFox.pdb', 'GameFox.Transport.Poc.exe', 'GameFox.Transport.Poc.dll', 'GameFox.Transport.Poc.pdb',
-        'GameFox.Transport.Poc.deps.json', 'GameFox.Transport.Poc.runtimeconfig.json',
+        'Hoodwin.pdb',
         'Microsoft.Web.WebView2.Core.xml', 'Microsoft.Web.WebView2.WinForms.xml',
         'Capture.obj', 'HdrCaptureNative.exp', 'HdrCaptureNative.lib')
     # Remove the old entry point first. Expose the new one only after its data and dependencies are ready.
-    $dependencies = @((Get-ChildItem -Force -LiteralPath $candidate).Name | Where-Object { $_ -ne 'GameFox.exe' })
+    $dependencies = @((Get-ChildItem -Force -LiteralPath $candidate).Name | Where-Object { $_ -ne 'Hoodwin.exe' })
     if ('private' -in $dependencies -or 'bin' -in $dependencies) { throw 'Unexpected data directory in publish output.' }
-    $oldNames = @('GameFox.exe', 'bin') + $dependencies + $obsolete
+    $oldNames = @('Hoodwin.exe', 'bin') + $dependencies + $obsolete
     foreach ($name in $oldNames) {
         $path = Join-Path $app $name
         if (Test-Path -LiteralPath $path) {
@@ -121,7 +120,7 @@ try {
     [IO.Directory]::CreateDirectory($app) | Out-Null
     [IO.Directory]::CreateDirectory($previous) | Out-Null
     $migrate = [IO.Directory]::Exists($legacyPrivate)
-    $transaction = @{ rollbackOrder = @('GameFox.exe') + $dependencies; migrate = $migrate }
+    $transaction = @{ rollbackOrder = @('Hoodwin.exe') + $dependencies; migrate = $migrate }
     [IO.File]::WriteAllText("$pending.tmp", ($transaction | ConvertTo-Json))
     [IO.File]::Move("$pending.tmp", $pending)
     try {
@@ -136,7 +135,7 @@ try {
         } else {
             [IO.Directory]::CreateDirectory($private) | Out-Null
         }
-        foreach ($name in ($dependencies + 'GameFox.exe')) {
+        foreach ($name in ($dependencies + 'Hoodwin.exe')) {
             Move-RuntimeEntry $candidate $app $name
         }
         [IO.File]::Delete($pending)
@@ -144,7 +143,7 @@ try {
         Restore-PreviousRuntime
         throw
     }
-    Write-Host "GameFox is ready: $(Join-Path $app 'GameFox.exe')"
+    Write-Host "Hoodwin is ready: $(Join-Path $app 'Hoodwin.exe')"
 } finally {
     try {
         if ([IO.File]::Exists($pending)) { Write-Warning "Rerun the build to finish rollback from $previous" }

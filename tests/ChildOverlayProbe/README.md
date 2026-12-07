@@ -1,6 +1,6 @@
 # Child overlay probe
 
-This standalone Windows experiment hosts a WPF chat in a synthetic game's client area. The game and chat run in different processes. The third visible role is the comparison application for Alt+Tab. It runs in its own process as well. The prototype uses synthetic text and has no GameFox project reference.
+This standalone Windows experiment hosts a WPF chat in a synthetic game's client area. The game and chat run in different processes. The third visible role is the comparison application for Alt+Tab. It runs in its own process as well. The prototype uses synthetic text and has no Hoodwin project reference.
 
 ## Run it
 

@@ -6,7 +6,7 @@ artifacts/
 **/browser-profile/
 **/*profile*/
 **/sessions/
-!/src/GameFox/Sessions/
+!/src/Hoodwin/Sessions/
 **/staged/
 **/received/
 **/bin/

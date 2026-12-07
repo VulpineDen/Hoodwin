@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
+    <PathMap Condition="'$(Configuration)' == 'Release' and '$(PathMap)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))=/_/Hoodwin</PathMap>
     <BaseOutputPath>$(MSBuildThisFileDirectory)../build/tests/$(MSBuildProjectName)/bin/</BaseOutputPath>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../build/tests/$(MSBuildProjectName)/obj/</BaseIntermediateOutputPath>
     <!-- Older checkouts may still have generated sources at the original paths. -->

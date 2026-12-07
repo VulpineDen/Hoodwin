@@ -1,4 +1,4 @@
-# GameFox changelog
+# Hoodwin changelog
 
 ## 0.5.0 — 2026-12-01
 
@@ -8,9 +8,8 @@
   Gateway WebSocket in Settings. Select an existing conversation or create a
   persistent one. The picker offers provider-specific agent, profile, model
   and reasoning controls where supported.
-- Each ordinary message carries the attached game's process name, for example
-  `[GameFox | game=Cyberpunk2077]`. The prefix is hidden in GameFox by default
-  and can be shown in Settings.
+- Each ordinary message carries the attached game's process name. The overlay
+  hides this prefix by default. Settings can show it.
 - Chat, image preview and saved history support ordered galleries of provider
   attachments and embedded public web images. An unavailable image has its own
   status. Plain links stay selectable and copyable.
@@ -34,7 +33,7 @@
 ### Fixed
 
 - ChatGPT recognizes a newly created conversation and keeps its permanent ID.
-  After the player chats in the same conversation outside GameFox, the overlay
+  After the player chats in the same conversation outside the overlay, the overlay
   can receive the next reply associated with its own submission.
 - The chat keeps its scroll position during rapid streaming, completion and
   late image layout. Capture can start from a focused chat on the first hotkey press.
@@ -46,6 +45,6 @@
 
 ## 0.1.0 — 2026-11-20
 
-GameFox connects a Windows game overlay to a selected ChatGPT conversation,
+The application connects a Windows game overlay to a selected ChatGPT conversation,
 with text and image messages, streaming replies, in-game screenshots and
 optional local chat history.

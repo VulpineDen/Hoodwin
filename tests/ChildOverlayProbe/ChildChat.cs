@@ -37,7 +37,7 @@ internal static class ChildChat
         if (dpi == 0 || GetWindowThreadProcessId(parent, out uint parentPid) == 0 || parentPid == Environment.ProcessId)
             throw new InvalidOperationException("The child requires a live game window in another process.");
         int Pixels(int dip) => (int)Math.Round(dip * dpi / 96.0);
-        var parameters = new HwndSourceParameters("GameFox probe child chat", Pixels(PanelWidth), Pixels(PanelHeight))
+        var parameters = new HwndSourceParameters("Hoodwin probe child chat", Pixels(PanelWidth), Pixels(PanelHeight))
         {
             ParentWindow = parent,
             WindowStyle = child | visible | clipSiblings,
