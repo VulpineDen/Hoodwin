@@ -76,7 +76,13 @@ internal static partial class LauncherChecks
             bool Locked() => !view.Provider.IsEnabled && !view.CodexAgent.IsEnabled && !view.CodexModels.IsEnabled &&
                 !view.CodexEfforts.IsEnabled && !view.BrowseCli.IsEnabled && !view.NewChat.IsEnabled &&
                 !view.Conversation.IsEnabled && !view.AnotherFolder.IsEnabled;
-            Task Ready() => Until(() => controller.PickerReady && view.Primary.Content.Equals("FOX IT!") && view.Conversation.IsEnabled);
+            Task Ready() => Until(() => controller.CanEditDestination && controller.PickerReady &&
+                view.Primary.Content.Equals("FOX IT!") && view.Conversation.IsEnabled);
+            // Disconnect appears when the handshake finishes. The primary action then unstages
+            // creation and renders the confirmed selection before the next player action.
+            Task Connected() => Until(() => controller.LauncherConnected && !controller.ConnectingFromLauncher &&
+                view.Primary.Content.Equals("Disconnect") && view.Primary.IsEnabled && view.NewChat.IsChecked == false &&
+                view.Conversation.SelectedItem is ChatChoice selected && selected.Id == controller.Settings.ConversationId);
             // The test apphost dispatches CLI arguments to the isolated stdio fixture.
             var cliDirectory = Directory.CreateDirectory(Path.Combine(root, "fixture-cli")).FullName;
             var executable = Path.Combine(cliDirectory, "codex.exe");
@@ -205,7 +211,7 @@ internal static partial class LauncherChecks
             check("Handshake locks all Codex settings and shows Cancel after access verification",
                 Locked() && view.Primary.Content.Equals("Cancel") && controller.CanAttach && view.CodexModels.SelectedItem is CodexModel { Name: "fixture-vision" });
             Release("handshake");
-            await Until(() => view.Primary.Content.Equals("Disconnect"));
+            await Connected();
             Capture(view, root, "connected");
             check("Codex card shows the handshake name", view.CardState.Text == "Assistant · Fixture Codex");
             check("Connected Codex and its startup preference fit together", LauncherFits(view, view));
@@ -273,7 +279,7 @@ internal static partial class LauncherChecks
                     view.NewChat.IsChecked == false && view.Conversation.SelectedItem is ChatChoice selected && selected.Id == id &&
                     view.Status.Text == "Ready to connect" && Count("thread/start") == starts && Count("turn/start") == turns + 1);
                 Invoke(view.Primary);
-                await Until(() => view.Primary.Content.Equals("Disconnect"));
+                await Connected();
                 check(stage + " retry handshakes the same thread once", store.Load().ConversationId == id &&
                     Count("thread/start") == starts && Count("turn/start") == turns + 2);
                 Invoke(view.Primary);
@@ -320,7 +326,7 @@ internal static partial class LauncherChecks
             view.CodexEfforts.SelectedItem = "low";
             turns = Count("turn/start");
             Invoke(view.Primary);
-            await Until(() => view.Primary.Content.Equals("Disconnect"));
+            await Connected();
             check("Confirmed custom creation connects one named thread with one introduction and one handshake",
                 view.CardState.Text == "Assistant · Fixture Text" &&
                 store.Load().ConversationId is { } created && created != existing && store.Load().WorkingDirectory == custom &&
@@ -362,7 +368,7 @@ internal static partial class LauncherChecks
             turns = Count("turn/start");
             Mode("normal");
             Invoke(view.Primary);
-            await Until(() => view.Primary.Content.Equals("Disconnect"));
+            await Connected();
             check("Recovered materialized chat is named and connected with the staged model and no duplicate introduction",
                 unnamed != null && store.Load().ConversationId == unnamed && store.Load().ConversationTitle == ServiceCoordinator.SuggestedTitle &&
                 controller.ChatModelChoice == new CodexModelChoice("text-model", "low") &&
