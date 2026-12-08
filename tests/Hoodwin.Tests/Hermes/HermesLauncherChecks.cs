@@ -164,6 +164,9 @@ internal static partial class LauncherChecks
             view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
             Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled &&
             gateway.Launches == 1 && gateway.Count("profiles.list") == listsBeforeLogin + 1 && gateway.Count("prompt.submit") == 0);
+#if HOODWIN_LOCALIZATION
+        await CheckGatewayCardLanguagesAsync(window, view, root, () => gateway.Requests.Count, check);
+#endif
         Logout();
         await SignedOut();
         check("Sign Out before FOX IT! clears only the selected grant", !signOut.IsEnabled && gateway.Count("prompt.submit") == 0);

@@ -92,7 +92,7 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
             authRequired = true;
             PairingPending = ex.PairingPending;
             AccessNotice = PairingPending ? UiMessage.Resource("PairPending") :
-                UiMessage.WithDetail("ClawAccessDenied", ex).ToString();
+                UiMessage.WithDetail("ClawAccessDenied", ex);
             return false;
         }
         catch { CloseSocket(); throw; }

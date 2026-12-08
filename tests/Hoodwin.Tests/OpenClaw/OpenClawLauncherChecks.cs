@@ -70,6 +70,9 @@ internal static partial class LauncherChecks
             view.Provider.SelectedItem is ProviderRow { Name: "OpenClaw", Icon.PixelWidth: > 0 } &&
             view.GatewayCard.IsVisible && view.GatewayUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("access denied") &&
             !view.NewChat.IsEnabled && !view.GatewayAgents.IsEnabled && gateway.Count("connect") == 1);
+#if HOODWIN_LOCALIZATION
+        await CheckGatewayCardLanguagesAsync(window, view, root, () => gateway.Calls.Count, check);
+#endif
         foreach (var address in new[] { "https://localhost/", "ws://remote.invalid/" })
         {
             view.GatewayUrl.Text = address;

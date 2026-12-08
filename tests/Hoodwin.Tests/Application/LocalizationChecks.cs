@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Hoodwin.Localization;
+using Hoodwin.Desktop;
+using System.Windows.Automation;
 using W = System.Windows;
 using C = System.Windows.Controls;
 
@@ -20,6 +22,47 @@ internal static partial class LauncherChecks
 
     static partial void StartLocalizationChecks(string directory, Action<string, bool> check, ref Task work) =>
         work = CheckLanguagesAsync(directory, check);
+
+    static async Task CheckGatewayCardLanguagesAsync(LauncherForm window, LauncherView launcher,
+        string directory, Func<int> requests, Action<string, bool> check)
+    {
+        var (form, preferences) = OpenPreferences(window, launcher);
+        var provider = (ProviderRow)launcher.Provider.SelectedItem;
+        bool claw = provider.Transport is OpenClawProvider;
+        var address = launcher.GatewayUrl.Text;
+        var agent = launcher.GatewayAgents.SelectedItem;
+        var before = requests();
+        try
+        {
+            foreach (var language in UiLanguage.Choices)
+            {
+                preferences.LanguagePicker.SelectedValue = language.Tag;
+                await System.Windows.Threading.Dispatcher.Yield();
+                var text = UiLanguage.Read(language.Tag);
+                var expectedStatus = claw
+                    ? string.Format(text["MessageDetail"], text["ClawAccessDenied"],
+                        string.Format(text["DeniedMethod"], "OpenClaw", "connect", "AUTH_TOKEN_MISSING"))
+                    : text["ReadySelect"];
+                check(provider.Name + " updates its open card captions and accessible names in " + language.Tag,
+                    launcher.GatewayUrlLabel.Text == text[claw ? "GatewayUrl" : "ServerUrl"] &&
+                    launcher.GatewayAgentLabel.Text == text[claw ? "Agent" : "AgentProfile"] &&
+                    AutomationProperties.GetName(launcher.GatewayUrl) == text[claw ? "WebSocketUrl" : "HermesWebUrl"] &&
+                    AutomationProperties.GetName(launcher.GatewayAgents) == text[claw ? "ClawAgent" : "HermesProfile"] &&
+                    AutomationProperties.GetName(launcher.GatewayLevels) == text[claw ? "ClawReasoning" : "HermesReasoning"]);
+                check(provider.Name + " renders its current status in " + language.Tag + " from the existing result",
+                    launcher.CardState.Text == text[claw ? "AuthRequired" : "SignedIn"] &&
+                    launcher.Status.Text == expectedStatus && launcher.GatewayUrl.Text == address &&
+                    launcher.GatewayAgents.SelectedItem == agent && requests() == before &&
+                    (claw || Equals(launcher.GatewayLevels.SelectedItem, text["ProfileDefault"] + " (high)")));
+                if (language.Tag == (claw ? "el" : "es")) Capture(launcher, directory, "localized-card");
+            }
+        }
+        finally
+        {
+            preferences.LanguagePicker.SelectedValue = "en";
+            form.Close();
+        }
+    }
 
     static async Task CheckLanguagesAsync(string directory, Action<string, bool> check)
     {

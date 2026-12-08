@@ -13,11 +13,14 @@ internal static partial class LauncherChecks
     internal static PreferencesView PreferencesContent(PreferencesForm form) =>
         (PreferencesView)form.Controls.OfType<ElementHost>().Single().Child;
 
-    static (PreferencesForm Form, PreferencesView View) OpenPreferences(StartupRun run)
+    static (PreferencesForm Form, PreferencesView View) OpenPreferences(StartupRun run) =>
+        OpenPreferences(run.Window, run.View);
+
+    static (PreferencesForm Form, PreferencesView View) OpenPreferences(LauncherForm window, LauncherView launcher)
     {
-        var item = run.View.Gear.ContextMenu.Items.OfType<C.MenuItem>().Single(i => Equals(i.Header, "Preferences"));
+        var item = launcher.Gear.ContextMenu.Items.OfType<C.MenuItem>().Single(i => Equals(i.Header, "Preferences"));
         item.RaiseEvent(new RoutedEventArgs(C.MenuItem.ClickEvent));
-        var form = run.Window.OwnedForms.OfType<PreferencesForm>().Single();
+        var form = window.OwnedForms.OfType<PreferencesForm>().Single();
         var view = PreferencesContent(form);
         view.UpdateLayout();
         return (form, view);

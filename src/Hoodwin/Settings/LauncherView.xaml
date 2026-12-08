@@ -96,7 +96,7 @@
           <TextBlock Grid.Row="1" x:Name="CardBody" Margin="0,10,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
         </Grid>
         <StackPanel x:Name="GatewayCard" Visibility="Collapsed">
-          <TextBlock x:Name="GatewayUrlLabel" Text="{loc:Loc ServerUrl}" Margin="0,0,0,4"/>
+          <TextBlock x:Name="GatewayUrlLabel" Margin="0,0,0,4"/>
           <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border CornerRadius="7" Background="#262930" BorderThickness="1">
               <Border.Style><Style TargetType="Border">
@@ -105,21 +105,21 @@
                   <Setter Property="BorderBrush" Value="White"/>
                 </Trigger></Style.Triggers>
               </Style></Border.Style>
-              <TextBox x:Name="GatewayUrl" AutomationProperties.Name="{loc:Loc HermesWebUrl}" MinHeight="34" Padding="8,3"
+              <TextBox x:Name="GatewayUrl" MinHeight="34" Padding="8,3"
                        Background="Transparent" BorderThickness="0" Foreground="White" CaretBrush="White"
                        VerticalContentAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True"/>
             </Border>
             <Button x:Name="TestGateway" Grid.Column="1" Content="{loc:Loc Test}" MinWidth="65" Margin="8,0,0,0"/>
           </Grid>
           <Grid Margin="0,8,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,5,0"><TextBlock x:Name="GatewayAgentLabel" Text="{loc:Loc AgentProfile}" Margin="0,0,0,4"/>
-              <ComboBox x:Name="GatewayAgents" AutomationProperties.Name="{loc:Loc HermesProfile}"
+            <StackPanel Margin="0,0,5,0"><TextBlock x:Name="GatewayAgentLabel" Margin="0,0,0,4"/>
+              <ComboBox x:Name="GatewayAgents"
                         ToolTip="{Binding SelectedItem.Title, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True">
                 <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
               </ComboBox>
             </StackPanel>
             <StackPanel Grid.Column="1" Margin="5,0,0,0"><TextBlock Text="{loc:Loc Reasoning}" Margin="0,0,0,4"/>
-              <ComboBox x:Name="GatewayLevels" AutomationProperties.Name="{loc:Loc HermesReasoning}"
+              <ComboBox x:Name="GatewayLevels"
                         ToolTip="{Binding SelectedItem, RelativeSource={RelativeSource Self}}" ToolTipService.ShowOnDisabled="True"/>
             </StackPanel>
           </Grid>

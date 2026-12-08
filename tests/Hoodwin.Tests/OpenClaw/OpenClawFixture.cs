@@ -124,7 +124,8 @@ internal sealed class OpenClawFixture : IDisposable
             var agent = p.Field("agentId") ?? "";
             var key = p.Field("key") ?? p.Field("sessionKey") ?? "";
             Task Result(object payload) => Write(new { type = "res", id, ok = true, payload });
-            Task Refuse(string code) => Write(new { type = "res", id, ok = false, error = new { code } });
+            Task Refuse(string code, string? detail = null) =>
+                Write(new { type = "res", id, ok = false, error = new { code, details = detail == null ? null : new { code = detail } } });
             object[] Levels(params string[] ids) => Mode == "no-reasoning" ? [] : ids.Select(id => (object)new { id, label = id.ToUpperInvariant() }).ToArray();
             object Row(string k) => new { key = k, agentId = agent, sessionId = Sessions[(agent,k)], displayName = "Same title",
                 model = "fixture", modelProvider = "test", thinkingLevels = Levels("low", "high", "session-only"),
@@ -142,7 +143,7 @@ internal sealed class OpenClawFixture : IDisposable
                     Signatures++;
                     if (auth.Field("deviceToken") == "fixture-grant") ReturningDevices++;
                     if (Mode == "needs-pair") { await Refuse("NOT_PAIRED"); break; }
-                    if (Mode == "denied") { await Refuse("UNAUTHORIZED"); break; }
+                    if (Mode == "denied") { await Refuse("UNAUTHORIZED", "AUTH_TOKEN_MISSING"); break; }
                     string[] methods = ["agents.list","sessions.list","sessions.describe","sessions.messages.subscribe","sessions.create","models.list","artifacts.download","sessions.patch","chat.send","chat.abort"];
                     string[] scopes = Mode switch { "read-only" => ["operator.read"], "session-writer" => ["operator.read", "operator.sessions.write"], _ => ["operator.read", "operator.write"] };
                     await Result(new { type = "hello-ok", protocol = 4, features = new { methods = methods.Where(m =>

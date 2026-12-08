@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Controls;
 
 namespace Hoodwin.Desktop;
 
@@ -90,11 +91,11 @@ public partial class LauncherView
         if (gatewayScope == null) return;
         RestoreGatewaySelection();
         bool claw = Current is OpenClawProvider;
-        GatewayUrlLabel.Text = claw ? UiLanguage.Get("GatewayUrl") : UiLanguage.Get("ServerUrl");
-        GatewayAgentLabel.Text = claw ? UiLanguage.Get("Agent") : UiLanguage.Get("AgentProfile");
-        AutomationProperties.SetName(GatewayUrl, claw ? UiLanguage.Get("WebSocketUrl") : UiLanguage.Get("HermesWebUrl"));
-        AutomationProperties.SetName(GatewayAgents, claw ? UiLanguage.Get("ClawAgent") : UiLanguage.Get("HermesProfile"));
-        AutomationProperties.SetName(GatewayLevels, claw ? UiLanguage.Get("ClawReasoning") : UiLanguage.Get("HermesReasoning"));
+        GatewayUrlLabel.SetBinding(TextBlock.TextProperty, UiLanguage.Binding(claw ? "GatewayUrl" : "ServerUrl"));
+        GatewayAgentLabel.SetBinding(TextBlock.TextProperty, UiLanguage.Binding(claw ? "Agent" : "AgentProfile"));
+        GatewayUrl.SetBinding(AutomationProperties.NameProperty, UiLanguage.Binding(claw ? "WebSocketUrl" : "HermesWebUrl"));
+        GatewayAgents.SetBinding(AutomationProperties.NameProperty, UiLanguage.Binding(claw ? "ClawAgent" : "HermesProfile"));
+        GatewayLevels.SetBinding(AutomationProperties.NameProperty, UiLanguage.Binding(claw ? "ClawReasoning" : "HermesReasoning"));
     }
 
     void RestoreGatewaySelection()
