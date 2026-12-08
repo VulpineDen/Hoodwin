@@ -62,6 +62,14 @@
                 <TextBlock x:Name="CompressionMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
+            <Button x:Name="OpenDataFolder" Content="Open data folder" Command="ApplicationCommands.Open"
+                    ToolTip="{Binding CommandParameter, RelativeSource={RelativeSource Self}}"
+                    HorizontalAlignment="Left" Margin="0,16,0,0">
+              <Button.CommandBindings>
+                <CommandBinding Command="ApplicationCommands.Open" Executed="OpenDataFolderExecuted"/>
+              </Button.CommandBindings>
+            </Button>
+            <TextBlock x:Name="DataFolderMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
         </ScrollViewer>
       </local:PreferencesTabItem>

@@ -10,6 +10,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     const int OperationDrainTimeoutMs = 10_000;
     const int OperationDrainPollIntervalMs = 20;
     internal StartupTiming Timing { get; } = startupTiming ?? new();
+    internal string DataDirectory => store.DataDirectory;
     internal string DiagnosticsDirectory => profile?.Diagnostics ?? store.DataDirectory;
     string RecoveryDirectory => profile?.Recovery ?? store.DataDirectory;
     readonly CancellationTokenSource _lifetime = new();

@@ -17,6 +17,7 @@ public partial class PreferencesView : W.UserControl
     {
         this.controller = controller;
         InitializeComponent();
+        OpenDataFolder.CommandParameter = controller.DataDirectory;
         Fox.Source = LauncherView.Artwork("fox-header-preferences");
         TimeoutHint.Text = $"Maximum time to wait for the next handshake ({HandshakeLimits.MinSeconds}–{HandshakeLimits.MaxSeconds} seconds).";
         DimmingHint.Text = $"Darken the area outside your selection, from {RegionSelection.MinDimmingPercent}% (clear) to {RegionSelection.MaxDimmingPercent}% (black).";
@@ -107,6 +108,14 @@ public partial class PreferencesView : W.UserControl
         controller.Changed += Render;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
         Render();
+    }
+
+    void OpenDataFolderExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        try { WindowsFolder.Open((string)e.Parameter); DataFolderMessage.Text = ""; }
+        catch (Exception ex) when (IsPreferenceError(ex) || ex is System.ComponentModel.Win32Exception)
+        { DataFolderMessage.Text = "Could not open the data folder. " + ex.Message; }
+        e.Handled = true;
     }
 
     internal void Release()

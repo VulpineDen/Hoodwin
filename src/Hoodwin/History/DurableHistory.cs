@@ -232,7 +232,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     }
     public void OpenFolder()
     {
-        NoLinks(Root); Directory.CreateDirectory(Root);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + Root + "\"") { UseShellExecute = true });
+        NoLinks(Root);
+        WindowsFolder.Open(Root);
     }
 }

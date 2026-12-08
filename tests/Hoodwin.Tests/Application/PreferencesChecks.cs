@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
+using System.Windows.Input;
 using Hoodwin.Desktop;
 using ElementHost = System.Windows.Forms.Integration.ElementHost;
 using C = System.Windows.Controls;
@@ -53,6 +54,8 @@ internal static partial class LauncherChecks
             check("General Connection shows the enabled-by-default image compression switch",
                 Visuals<C.CheckBox>(connectionOptions).Contains(view.CompressImages) && view.CompressImages.IsChecked == true &&
                 Equals(view.CompressImages.Content, "Compress images before sending"));
+            if (typeof(SetupController).Assembly.GetType("WindowsFolder") != null)
+                await CheckDataFolderAsync(view, store.DataDirectory, check);
 
             await CheckTimeoutInputAsync(run, store, check);
             (form, view) = OpenPreferences(run);
@@ -149,6 +152,35 @@ internal static partial class LauncherChecks
         check("Disabling diagnostics stops writes immediately and saves the choice",
             !store.Load().DebugStartupTimingEnabled && !restarted.Controller.Timing.Enabled && trace.Length == lengthWhenDisabled);
         await restarted.Controller.PrepareExitAsync();
+    }
+
+    static async Task CheckDataFolderAsync(PreferencesView view, string profile, Action<string, bool> check)
+    {
+        var button = (C.Button)view.FindName("OpenDataFolder");
+        var message = (C.TextBlock)view.FindName("DataFolderMessage");
+        check("Open data folder is the last action on General", Equals(button.Content, "Open data folder") &&
+            Visuals<C.Button>((FrameworkElement)view.GeneralScroll.Content).Last() == button);
+
+        // Observe the actual button command without opening an Explorer window during regression.
+        string? destination = null;
+        void Observe(object sender, ExecutedRoutedEventArgs args)
+        {
+            destination = (string)args.Parameter;
+            args.Handled = true;
+        }
+        CommandManager.AddPreviewExecutedHandler(button, Observe);
+        try {
+            Invoke(button);
+            await Until(() => destination != null);
+            check("The button opens the current fixture profile root", destination == profile && Equals(button.ToolTip, profile));
+        } finally { CommandManager.RemovePreviewExecutedHandler(button, Observe); }
+
+        button.CommandParameter = Path.Combine(profile, "settings.json");
+        try {
+            Invoke(button);
+            await Until(() => message.Text.Contains("Could not open the data folder"));
+            check("An unavailable data directory shows feedback on General", view.GeneralTab.IsSelected && message.IsVisible);
+        } finally { button.CommandParameter = profile; }
     }
 
     static void CheckSettingHints(PreferencesForm form, PreferencesView view, string directory, Action<string, bool> check)
