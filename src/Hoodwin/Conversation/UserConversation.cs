@@ -43,14 +43,22 @@ internal sealed class UserConversation : IDisposable
     public void MarkHistoryOpened() => _awaitingFirstView = false;
     public ChatTurn? RestoredHistoryTail { get; private set; }
     readonly SemaphoreSlim _archiveGate = new(1);
-    public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null, System.Net.Http.HttpClient? imageClient = null)
+    public UserConversation(IUserBrowser browser, HoodwinProfile profile)
+        : this(browser, Path.Combine(profile.Recovery, "user-journal.json"), profile.HistorySpill, profile.Root, null, null, null) { }
+
+    public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null,
+        System.Net.Http.HttpClient? imageClient = null)
+        : this(browser, path, path + ".history", Path.GetDirectoryName(Path.GetFullPath(path))!, limits, readImage, imageClient) { }
+
+    UserConversation(IUserBrowser browser, string path, string historyRoot, string profileRoot, HistoryLimits? limits,
+        Func<string, Task<byte[]>>? readImage, System.Net.Http.HttpClient? imageClient)
     {
         _browser = browser;
         _imageClient = imageClient;
         _path = path;
-        _historyRoot = _path + ".history";
+        _historyRoot = historyRoot;
         Buffer = new(_historyRoot, limits, readImage); Buffer.StatusChanged += Notify;
-        Archive = DurableHistory.ForProfile(Path.GetDirectoryName(Path.GetFullPath(_path))!);
+        Archive = DurableHistory.ForProfile(profileRoot);
     }
     void Notify() => Changed?.Invoke();
     internal void RefreshPresentation() => Notify();

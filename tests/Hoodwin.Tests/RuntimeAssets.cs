@@ -23,7 +23,13 @@ internal static class RuntimeAssets
         }
         var bundle = Path.GetDirectoryName(typeof(BrowserScripts).Assembly.Location)!;
         report.Check("The bundle contains no loose browser scripts", !Directory.EnumerateFiles(bundle, "*.js").Any());
+#if HOODWIN_SHARED_PROFILE
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        report.Check("Application data resolves to the current Windows user's Hoodwin folder",
+            HoodwinProfile.CurrentUser().Root == Path.Combine(local, "Hoodwin"));
+#else
         report.Check("Private data resolves beside the executable", HoodwinApplication.PrivateDirectory == Path.Combine(bundle, "private"));
+#endif
         CheckFoxIdentity(bundle, report);
     }
 

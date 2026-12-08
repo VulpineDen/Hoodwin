@@ -61,7 +61,7 @@ internal static class TestProgram
     static void RunDesktopGroup(string group, string directory, GroupReport report)
     {
         if (group == "layout") {
-            using var form = LayoutChecks.Create();
+            using var form = LayoutChecks.Create(directory);
             RunWindow(form, () => LayoutChecks.RunAsync(form, report));
         } else if (group.StartsWith("webview-", StringComparison.Ordinal)) {
             using var form = new WebViewHarness(directory, report);

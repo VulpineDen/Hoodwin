@@ -16,7 +16,7 @@ internal sealed class CaptureDiagnostics(string path, AttachedWindow target, Fun
 {
     const int LogFormatVersion = 1, LogNewlineBytes = 2;
     internal const long MaxLogBytes = 256 * 1024;
-    public static string DefaultPath => Path.Combine(HoodwinApplication.PrivateDirectory, "screenshot-diagnostics.jsonl");
+    public const string FileName = "screenshot-diagnostics.jsonl";
     readonly string attempt = Guid.NewGuid().ToString("N");
     public bool LastWriteSucceeded { get; private set; }
 

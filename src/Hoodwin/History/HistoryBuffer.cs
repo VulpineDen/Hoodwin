@@ -248,14 +248,16 @@ internal sealed class HistoryBuffer : IDisposable
             if (strictCleanup) throw;
         } finally { io.Release(); }
     }
-    public void Dispose()
+    public void Dispose() => _ = CloseAsync();
+    public Task CloseAsync()
     {
-        if (disposed) return;
+        if (disposed) return closing;
         disposed = true;
         foreach (var turn in Turns) turn.ReleaseHistory();
         _turns.Clear(); _visible.Clear(); pins.Clear();
-        _ = DisposeStoreAsync();
+        return closing = DisposeStoreAsync();
     }
+    Task closing = Task.CompletedTask;
     async Task DisposeStoreAsync()
     {
         await Images.ResetAsync(dispose: true);
@@ -281,8 +283,9 @@ internal sealed class SessionHistoryStore : IDisposable
     public SessionHistoryStore(string root, long quota)
     {
         this.quota = quota;
-        root = Path.GetFullPath(root); Directory.CreateDirectory(root);
-        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("History root cannot be a link.");
+        root = Path.GetFullPath(root);
+        DurableHistory.NoLinks(root);
+        Directory.CreateDirectory(root);
         CleanOrphans(root);
         directory = Path.Combine(root, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
         lease = new(Path.Combine(directory, "lease"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -293,7 +296,9 @@ internal sealed class SessionHistoryStore : IDisposable
         foreach (var candidate in Directory.EnumerateDirectories(root)) {
             if (!Guid.TryParseExact(Path.GetFileName(candidate), "N", out _) || (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0 || !File.Exists(Path.Combine(candidate, "lease"))) continue;
             try {
-                using (new FileStream(Path.Combine(candidate, "lease"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) { }
+                var marker = Path.Combine(candidate, "lease");
+                DurableHistory.NoLinks(marker);
+                using (new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
                 DeleteOwnedDirectory(root, candidate);
             } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
@@ -301,11 +306,15 @@ internal sealed class SessionHistoryStore : IDisposable
     static void DeleteOwnedDirectory(string root, string candidate)
     {
         var full = Path.GetFullPath(candidate);
+        DurableHistory.NoLinks(full);
         if (!string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
             !Guid.TryParseExact(Path.GetFileName(full), "N", out _) || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("Invalid temporary history directory.");
         // Flat, owned directories only. Never recursively follow links or unexpected subdirectories.
-        foreach (var file in Directory.EnumerateFiles(full)) File.Delete(file);
+        var marker = Path.Combine(full, "lease");
+        foreach (var file in Directory.EnumerateFiles(full))
+            if (!file.Equals(marker, StringComparison.OrdinalIgnoreCase)) File.Delete(file);
+        File.Delete(marker);
         Directory.Delete(full);
     }
     string Write(Action<BinaryWriter> write)

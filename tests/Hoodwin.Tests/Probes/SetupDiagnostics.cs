@@ -87,7 +87,7 @@ internal sealed class SetupDiagnostics : Form
 
     internal static async Task ValidateDeletedChatAsync(string root)
     {
-        using var singleton = new Mutex(true, @"Local\Hoodwin.Stage1", out var exclusive);
+        using var singleton = Hoodwin.Tests.ManualProbes.AcquireApplicationMutex(out var exclusive);
         if (!exclusive) throw new IOException("Exit Hoodwin before testing its browser profile.");
         var privateDir = Path.Combine(root, "private");
         var saved = new SettingsStore(Path.Combine(privateDir, "settings.json")).Load();

@@ -41,7 +41,7 @@ internal sealed class OverlayController : IDisposable
     {
         this.controller = controller; this.processes = processes; this.report = report;
         this.capture = capture ?? ((window, source) => ScreenshotCapture.CaptureSource(window, source, null));
-        this.diagnosticsPath = diagnosticsPath ?? CaptureDiagnostics.DefaultPath;
+        this.diagnosticsPath = diagnosticsPath ?? Path.Combine(controller.DiagnosticsDirectory, CaptureDiagnostics.FileName);
         chat = new(controller) { ShowActivated = false }; chat.CloseRequested += CloseChat;
         gameWindowEvents = new(chat.Dispatcher, RefreshOverlayPlacement);
         chat.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();

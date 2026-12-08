@@ -5,11 +5,13 @@ internal enum ConnectionState { Starting, Checking, SignInRequired, SessionUnkno
 
 internal sealed partial class SetupController(ProviderCatalog providers, SettingsStore store,
     ServiceCoordinator? services = null, GameSessions? games = null, UserConversation? conversation = null, bool manageLifecycle = false,
-    TimeSpan? handshakeTimeout = null, StartupTiming? startupTiming = null) : IDisposable
+    TimeSpan? handshakeTimeout = null, StartupTiming? startupTiming = null, HoodwinProfile? profile = null) : IDisposable
 {
     const int OperationDrainTimeoutMs = 10_000;
     const int OperationDrainPollIntervalMs = 20;
     internal StartupTiming Timing { get; } = startupTiming ?? new();
+    internal string DiagnosticsDirectory => profile?.Diagnostics ?? store.DataDirectory;
+    string RecoveryDirectory => profile?.Recovery ?? store.DataDirectory;
     readonly CancellationTokenSource _lifetime = new();
     CancellationTokenSource? _operation;
     enum MessageOperation { None, Send, DiscardImage }
@@ -170,6 +172,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             Settings = store.Load();
             if (InstalledCodex is { } local)
             {
+                local.CleanStagedImages();
                 local.Cli.ManualPath = Settings.CodexExecutable;
                 local.SavedChoice = (account, chat) => Settings.CodexChatModels.GetValueOrDefault(account + "/" + chat);
                 local.NewChatChoice = account => Settings.CodexModelDefaults.GetValueOrDefault(account);
@@ -182,7 +185,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 await conversation.InitializeHistoryAsync(Settings.HistoryDepth, Settings.HistoryPreload);
             }
             if (conversation != null) await conversation.Buffer.ConfigureAsync(Settings.HistoryTextMemoryMiB, Settings.HistoryImageMemoryMiB);
-            Timing.SetEnabled(Settings.DebugStartupTimingEnabled, store.DataDirectory);
+            Timing.SetEnabled(Settings.DebugStartupTimingEnabled, DiagnosticsDirectory);
             services?.Load();
             conversation?.Load(preserveInterruptedImage: manageLifecycle);
             if (!manageLifecycle && games != null) games.Detached += LegacySessionDetached;
@@ -341,7 +344,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public void SetDebugTiming(bool enabled)
     {
         Settings = store.Save(Settings with { DebugStartupTimingEnabled = enabled });
-        Timing.SetEnabled(enabled, store.DataDirectory);
+        Timing.SetEnabled(enabled, DiagnosticsDirectory);
         Changed?.Invoke();
     }
 
@@ -563,7 +566,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         catch (Exception ex)
         {
             var request = services?.Pending;
-            ConnectionFailureLog.WriteOnce(store.DataDirectory, ex, new(
+            ConnectionFailureLog.WriteOnce(DiagnosticsDirectory, ex, new(
                 ex is HandshakeTimeoutException ? "handshake_timeout" : ex is OperationCanceledException ? "cancelled" : "transport_error",
                 phase.ToString(), request?.Id, request?.Kind ?? (game == null ? "connection" : "game"), elapsed.ElapsedMilliseconds,
                 request?.MayHaveSent == true, request?.MessageId != null));
@@ -753,7 +756,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             _sessionAvailable = true;
             if (selection == null) { Set(ConnectionState.ChooseChat, "Signed in. Select an existing chat or start a new chat."); return; }
             var preparation = selection.Id == null && services?.Pending == null
-                ? await provider.PrepareCreationAsync(selection, explicitNewChat, store.DataDirectory, pending.Token) : null;
+                ? await provider.PrepareCreationAsync(selection, explicitNewChat, RecoveryDirectory, pending.Token) : null;
             pending.Token.ThrowIfCancellationRequested();
             services?.ChangeSelection(selection.Id);
             var sameChat = manageLifecycle && selection.Id != null && selection.Id == Settings.ConversationId;
@@ -908,6 +911,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 await conversation.SaveHistoryAsync();
             }
             if (provider.RetainsConnectionForGameplay) await Connection.ReleaseAsync(_lifetime.Token);
+            if (conversation != null) await conversation.Buffer.CloseAsync();
         }
         catch { _preparingExit = false; Changed?.Invoke(); throw; }
     }

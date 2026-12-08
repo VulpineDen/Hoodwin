@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITransportProvider
+internal sealed class CodexProvider(CodexCli cli, string dataDirectory, string? temporaryDirectory = null) : ITransportProvider
 {
     internal const string Id = "codex";
     internal static readonly ProviderScope Local = new(Id, "local", "local");
@@ -21,6 +21,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     public IDestinationChannel Gameplay => channel;
     public IDestinationChannel OpenPicker() => new CodexChannel(cli, picker: true);
     internal string DefaultWorkingDirectory => Path.GetFullPath(Path.Combine(dataDirectory, "codex-workspace"));
+    string InputDirectory => Path.Combine(temporaryDirectory ?? dataDirectory, "codex-input");
     public string EnsureDefaultWorkingDirectory() => Directory.CreateDirectory(DefaultWorkingDirectory).FullName;
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<ProviderAgent>>([new("local", "Local Codex")]);
@@ -107,9 +108,32 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
         finally { active = null; channel.Exchanging = false; }
     }
 
+    internal void CleanStagedImages()
+    {
+        if (!Directory.Exists(InputDirectory)) return;
+        try
+        {
+            DurableHistory.NoLinks(InputDirectory);
+            foreach (var file in Directory.EnumerateFiles(InputDirectory))
+            {
+                if (Path.GetExtension(file) is not (".png" or ".jpg") ||
+                    !Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _)) continue;
+                try
+                {
+                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                    // Closing this exclusive handle removes an orphan. In-use inputs remain with their reader.
+                    using var orphan = new FileStream(file, new FileStreamOptions {
+                        Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.None, Options = FileOptions.DeleteOnClose });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Retry at the next startup. */ }
+    }
+
     async Task<FileStream> StageImageAsync(ServiceRequest request, CancellationToken token)
     {
-        var folder = Directory.CreateDirectory(Path.Combine(dataDirectory, "codex-input")).FullName;
+        var folder = Directory.CreateDirectory(InputDirectory).FullName;
         var path = Path.Combine(folder, Guid.NewGuid().ToString("N") + (request.ImageMime == "image/jpeg" ? ".jpg" : ".png"));
         var file = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite,
             Share = FileShare.Read | FileShare.Delete, Options = FileOptions.Asynchronous | FileOptions.DeleteOnClose });

@@ -177,7 +177,7 @@ internal sealed partial class SetupController
         var queued = conversation?.Waiting;
         var turns = conversation?.History.Where(t => t.Id == user?.Id || t.Id == queued?.Turn.Id).Distinct().ToArray() ?? [];
         bool excludeUser = user != null && (user.ExcludeFromHistory || turns.Any(turn => turn.Id == user.Id && turn.ArchiveExcluded));
-        var folder = Path.Combine(store.DataDirectory, "recovery-records", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
+        var folder = Path.Combine(RecoveryDirectory, "recovery-records", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         var snapshots = new List<object>();
         int imageIndex = 0;

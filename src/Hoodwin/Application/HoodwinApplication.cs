@@ -10,22 +10,20 @@ internal sealed class HoodwinApplication : ApplicationContext
     bool exiting;
     bool exitRequested;
 
-    internal static string PrivateDirectory => Path.Combine(AppContext.BaseDirectory, "private");
-
-    public HoodwinApplication()
+    public HoodwinApplication(HoodwinProfile storage)
     {
-        var privateDir = PrivateDirectory;
         var timing = new StartupTiming();
-        var profile = new BrowserProfile(Path.Combine(privateDir, "browser-profile"));
+        var profile = new BrowserProfile(storage.Browser);
         var browser = new SetupBrowser(profile, startupTiming: timing);
         var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
-        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), privateDir), new HermesProvider(new HermesAccess(privateDir)),
-            new OpenClawProvider(new OpenClawAccess(privateDir)));
+        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), storage.Root, storage.Temporary),
+            new HermesProvider(new HermesAccess(storage.Providers)), new OpenClawProvider(new OpenClawAccess(storage.Providers)));
         var processes = new WindowsGameProcesses();
-        controller = new(providers, new SettingsStore(Path.Combine(privateDir, "settings.json")),
-            services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
-            games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
-            conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
+        controller = new(providers, new SettingsStore(storage.Settings),
+            services: new ServiceCoordinator(providers, Path.Combine(storage.Recovery, "service-journal.json")),
+            games: new GameSessions(processes, Path.Combine(storage.Recovery, "game-sessions.json")),
+            conversation: new UserConversation(providers, storage),
+            manageLifecycle: true, startupTiming: timing, profile: storage);
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Hoodwin", null, (_, _) => ShowSettings());
         overlayItem = new ToolStripMenuItem("Overlay On") { CheckOnClick = false };

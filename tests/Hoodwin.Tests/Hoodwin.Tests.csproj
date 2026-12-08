@@ -12,6 +12,9 @@
     <HoodwinRoot Condition="'$(HoodwinRoot)' == ''">$(MSBuildThisFileDirectory)../..</HoodwinRoot>
     <RestorePackagesPath>$(HoodwinRoot)/.cache/nuget</RestorePackagesPath>
   </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Application/HoodwinProfile.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_SHARED_PROFILE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(HoodwinRoot)/src/Hoodwin/Hoodwin.csproj" />
     <!-- PowerShell loads these helpers independently of the managed build. -->

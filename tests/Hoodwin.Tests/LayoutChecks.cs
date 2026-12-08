@@ -1,6 +1,11 @@
 internal static class LayoutChecks
 {
-    internal static NovaForm Create() => new(minimized: true) { Opacity = 0, ShowInTaskbar = false };
+    internal static NovaForm Create(string directory) =>
+#if HOODWIN_SHARED_PROFILE
+        new(new HoodwinProfile(directory), minimized: true) { Opacity = 0, ShowInTaskbar = false };
+#else
+        new(minimized: true) { Opacity = 0, ShowInTaskbar = false };
+#endif
 
     internal static async Task RunAsync(NovaForm form, GroupReport report)
     {

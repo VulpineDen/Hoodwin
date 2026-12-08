@@ -4,6 +4,14 @@ namespace Hoodwin.Tests;
 internal static class ManualProbes
 {
     internal static string ArtifactsRoot { get; private set; } = null!;
+    internal static Mutex AcquireApplicationMutex(out bool exclusive)
+    {
+#if HOODWIN_SHARED_PROFILE
+        return new Mutex(true, HoodwinProfile.SessionMutexName, out exclusive);
+#else
+        return new Mutex(true, @"Local\Hoodwin.Stage1", out exclusive);
+#endif
+    }
 
     // Explicit saved-data replays retain their own read budget independently of
     // the product feed's depth and per-window preload.
@@ -50,6 +58,10 @@ internal static class ManualProbes
         }
 
         Func<string, Action<string, bool>, Task> run = mode switch {
+#if HOODWIN_SHARED_PROFILE
+            "--profile-create" or "--profile-reopen" when args.Length == 3 => (directory, check) =>
+                ReleaseProfileChecks.RunAsync(ArtifactsRoot, directory, mode == "--profile-create", check),
+#endif
             "--chatgpt-picker" when args.Length == 3 => ChatGptPickerLiveCheck.RunAsync,
             "--chatgpt-sign-out" when args.Length == 3 => ChatGptSignOutLiveCheck.RunAsync,
             "--chatgpt-sign-out-state" when args.Length == 3 => ChatGptSessionStateProbe.RunAsync,

@@ -43,7 +43,8 @@ internal sealed class NovaForm : HoodwinForm
         GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
         return pid == Environment.ProcessId;
     }
-    string PrivateDir => HoodwinApplication.PrivateDirectory;
+    readonly HoodwinProfile profile;
+    string PrivateDir => profile.ManualTransport;
     string EvidenceDir => Path.Combine(PrivateDir, "transport-evidence");
     string CommandDir => Path.Combine(PrivateDir, "commands");
     static string Json(object? value) => JsonSerializer.Serialize(value);
@@ -58,8 +59,9 @@ internal sealed class NovaForm : HoodwinForm
         var b = new Button { Text = text, AutoSize = true, Margin = new Padding(ButtonMargin) };
         b.Click += action; controls.Controls.Add(b); return b;
     }
-    public NovaForm(bool minimized)
+    public NovaForm(HoodwinProfile profile, bool minimized)
     {
+        this.profile = profile;
         var initialWindowSize = new Size(1350, 900);
         var minimumWindowSize = new Size(1000, 650);
         const int CompanionWidth = 540;
@@ -140,7 +142,7 @@ internal sealed class NovaForm : HoodwinForm
     {
         try {
             Directory.CreateDirectory(CommandDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(PrivateDir, "browser-profile"));
+            var env = await CoreWebView2Environment.CreateAsync(null, profile.Browser);
             await web.EnsureCoreWebView2Async(env);
             web.CoreWebView2.Settings.AreHostObjectsAllowed = false;
             web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;

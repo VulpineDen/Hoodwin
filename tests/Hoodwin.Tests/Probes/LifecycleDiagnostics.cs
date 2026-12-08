@@ -27,7 +27,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
         report = Path.Combine(root, "evidence", handshakeOnly ? (localOnly ? "handshake-local.json" : "handshake-measurement.json") : localOnly ? "lifecycle-local.json" : "lifecycle-measurement.json");
         Directory.CreateDirectory(Path.GetDirectoryName(report)!);
         var timing = new StartupTiming();
-        using var singleton = new Mutex(true, "Local\\Hoodwin.Stage1", out bool exclusive);
+            using var singleton = Hoodwin.Tests.ManualProbes.AcquireApplicationMutex(out bool exclusive);
         try {
             if (!exclusive) throw new IOException("Close the main Hoodwin before measuring its browser profile.");
             if (Environment.GetCommandLineArgs().Contains("--lifecycle-release-local")) { await CheckLocalRelease(work); return; }
