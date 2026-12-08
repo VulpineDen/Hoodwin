@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "모든 게임과 채팅의 새 대화를 재시작 후에도 보관합니다. 꺼도 기존 기록은 유지됩니다.",
   "RefreshSize": "크기 새로 고침",
   "OpenHistoryFolder": "기록 폴더 열기",
-  "ClearHistory": "기록 지우기…",
+  "ClearHistory": "기록 지우기",
   "ClearHistoryConfirm": "현재 채팅에서 끝난 대화를 포함해 저장된 모든 대화와 이미지를 영구 삭제할까요? 초안과 제공자의 대화는 유지됩니다.",
   "DeleteHistory": "기록 삭제",
   "RetrySaving": "기록 저장 재시도",

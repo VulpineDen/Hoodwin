@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "Bewahrt neue Dialogrunden aller Spiele und Chats über Neustarts hinweg. Gespeicherte Einträge bleiben beim Ausschalten erhalten.",
   "RefreshSize": "Größe aktualisieren",
   "OpenHistoryFolder": "Verlaufsordner öffnen",
-  "ClearHistory": "Verlauf löschen…",
+  "ClearHistory": "Verlauf löschen",
   "ClearHistoryConfirm": "Alle gespeicherten Dialogrunden und Bilder einschließlich der abgeschlossenen im aktuellen Chat endgültig löschen? Entwürfe und Unterhaltungen beim Anbieter bleiben erhalten.",
   "DeleteHistory": "Verlauf löschen",
   "RetrySaving": "Verlauf erneut speichern",

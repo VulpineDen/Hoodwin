@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "Conserve les nouveaux échanges de tous les jeux et discussions entre les sessions. Désactiver cette option conserve les échanges déjà enregistrés.",
   "RefreshSize": "Actualiser la taille",
   "OpenHistoryFolder": "Ouvrir le dossier d’historique",
-  "ClearHistory": "Effacer l’historique…",
+  "ClearHistory": "Effacer l’historique",
   "ClearHistoryConfirm": "Supprimer définitivement les échanges et images enregistrés, y compris les échanges terminés de cette discussion ? Les brouillons et les conversations chez le fournisseur sont conservés.",
   "DeleteHistory": "Supprimer l’historique",
   "RetrySaving": "Réessayer l’enregistrement",

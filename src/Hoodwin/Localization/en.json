@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "Keep new exchanges from all games and conversations across restarts. Turning this off keeps previously saved turns.",
   "RefreshSize": "Refresh size",
   "OpenHistoryFolder": "Open history folder",
-  "ClearHistory": "Clear history…",
+  "ClearHistory": "Clear history",
   "ClearHistoryConfirm": "Permanently delete all saved Hoodwin turns and images, including completed entries in the current chat? Drafts and provider conversations are kept.",
   "DeleteHistory": "Delete history",
   "RetrySaving": "Retry saving history",

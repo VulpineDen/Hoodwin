@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "重启后保留所有游戏和对话中的新交流。关闭后仍保留已保存的记录。",
   "RefreshSize": "刷新大小",
   "OpenHistoryFolder": "打开历史记录文件夹",
-  "ClearHistory": "清除历史记录…",
+  "ClearHistory": "清除历史记录",
   "ClearHistoryConfirm": "永久删除所有已保存的 Hoodwin 对话轮次和图像，包括当前聊天中已完成的记录？草稿和提供方的对话会保留。",
   "DeleteHistory": "删除历史记录",
   "RetrySaving": "重试保存历史记录",

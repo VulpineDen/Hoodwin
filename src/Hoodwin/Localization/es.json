@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "Conserva los nuevos intercambios al reiniciar, en todos los juegos y conversaciones. Desactivarlo conserva los ya guardados.",
   "RefreshSize": "Actualizar tamaño",
   "OpenHistoryFolder": "Abrir carpeta del historial",
-  "ClearHistory": "Borrar historial…",
+  "ClearHistory": "Borrar historial",
   "ClearHistoryConfirm": "¿Eliminar permanentemente todos los turnos e imágenes guardados, incluidos los completados en el chat actual? Se conservan los borradores y las conversaciones del proveedor.",
   "DeleteHistory": "Eliminar historial",
   "RetrySaving": "Reintentar guardar el historial",

@@ -100,7 +100,7 @@
   "SaveHistoryHelp": "全ゲーム・会話の新しいやりとりを次回も使えるように保存します。オフにしても保存済みの履歴は残ります。",
   "RefreshSize": "サイズを更新",
   "OpenHistoryFolder": "履歴フォルダーを開く",
-  "ClearHistory": "履歴を消去…",
+  "ClearHistory": "履歴を消去",
   "ClearHistoryConfirm": "現在のチャットの完了分を含め、保存済みのすべてのやりとりと画像を完全に削除しますか？下書きとプロバイダー側の会話は残ります。",
   "DeleteHistory": "履歴を削除",
   "RetrySaving": "履歴の保存を再試行",
