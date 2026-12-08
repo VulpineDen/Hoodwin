@@ -67,8 +67,8 @@ public partial class PreferencesView
         Recorder.BeginRecording();
         recording = shortcut;
         shortcut.Button.Tag = "Recording";
-        shortcut.Button.Content = "Press shortcut…";
-        SetShortcutMessage("Hold Ctrl, Alt, Shift or Win and press a letter, digit or function key (F1–F24). Esc cancels.");
+        shortcut.Button.Content = UiLanguage.Get("PressShortcut");
+        SetShortcutMessage(UiLanguage.Get("RecordKeys"));
     }
 
     void SetShortcutMessage(string message)
@@ -122,7 +122,7 @@ public partial class PreferencesView
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or
             Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
         {
-            if (chord == null) shortcut.Button.Content = modifiers == 0 ? "Press shortcut…" : HotkeySpec.ModifierPrefix(modifiers) + "…";
+            if (chord == null) shortcut.Button.Content = modifiers == 0 ? UiLanguage.Get("PressShortcut") : HotkeySpec.ModifierPrefix(modifiers) + "…";
             return;
         }
         int mainKey = KeyInterop.VirtualKeyFromKey(key);
@@ -131,7 +131,7 @@ public partial class PreferencesView
             var candidate = new HotkeySpec(modifiers, mainKey);
             if (!candidate.Valid)
             {
-                SetShortcutMessage("Use at least one modifier with A–Z, 0–9 or F1–F24. Esc cancels.");
+                SetShortcutMessage(UiLanguage.Get("KeyRules"));
                 return;
             }
             chord = candidate;
@@ -144,7 +144,7 @@ public partial class PreferencesView
         {
             // Windows can deliver only key-up when another window owns the global shortcut.
             var restoreError = StopRecording();
-            SetShortcutMessage(restoreError ?? $"Hoodwin did not receive {missed.DisplayName}. Windows or another app may be using it.");
+            SetShortcutMessage(restoreError ?? UiLanguage.Format("MissedKey", missed.DisplayName));
         }
     }
 
@@ -159,7 +159,7 @@ public partial class PreferencesView
         }
         if (StopRecording() is { } error) { SetShortcutMessage(error); return; }
         proposedSwap = new(source, source.Read(settings), other, candidate);
-        SetShortcutMessage($"{candidate.DisplayName} is already used by {AutomationProperties.GetName(other.Button)}. Swap it with {source.Read(settings).DisplayName}?");
+        SetShortcutMessage(UiLanguage.Format("SwapKeys", candidate.DisplayName, AutomationProperties.GetName(other.Button), source.Read(settings).DisplayName));
         SwapShortcut.Visibility = Visibility.Visible;
         SwapShortcut.Focus();
     }
@@ -172,7 +172,7 @@ public partial class PreferencesView
         swap.Source.Button.Focus();
         if (swap.Source.Read(settings) != swap.Original || swap.Other.Read(settings) != swap.Requested)
         {
-            SetShortcutMessage("The shortcuts have changed. Record the combination again.");
+            SetShortcutMessage(UiLanguage.Get("ShortcutChanged"));
             return;
         }
         Recorder.BeginRecording();
@@ -189,7 +189,7 @@ public partial class PreferencesView
                 controller.SetHotkeys(next.AttachHotkey, next.ChatHotkey, next.SendEscapeToGame,
                     screenshot: next.ScreenshotHotkey, region: next.RegionHotkey);
         }
-        catch (Exception ex) when (IsPreferenceError(ex)) { error = "Could not save shortcut. " + ex.Message; }
+        catch (Exception ex) when (IsPreferenceError(ex)) { error = UiMessage.WithDetail("SaveShortcutError", ex).ToString(); }
         finally
         {
             if (StopRecording() is { } restoreError) error = (error + " " + restoreError).Trim();

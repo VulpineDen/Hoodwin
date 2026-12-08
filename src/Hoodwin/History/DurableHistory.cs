@@ -24,7 +24,8 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     const long MaxIndexBytes = 64L * 1024 * 1024, MaxTurnJsonBytes = 768L * 1024 * 1024;
     internal sealed record Index(int Version, List<IndexEntry> Turns);
     internal sealed record Media(string Id, string State, string? File, long Length, int Width, int Height,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UnavailableReason = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UnavailableReason = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImageNotice? Notice = null);
     internal sealed record Turn(int Version, string Id, string Chat, string Question, string Answer,
         string? AgentName, string? ImageName, Media? Sent, Media[] Received, bool Markdown, HistoryOrigin? Origin, string? GeneratedPrefix = null,
         OrdinaryTurnFailure? Failure = null);
@@ -44,22 +45,22 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     {
         for (var item = new FileInfo(Path.GetFullPath(path)); item != null; item = item.Directory == null ? null : new FileInfo(item.Directory.FullName))
             if ((File.Exists(item.FullName) || Directory.Exists(item.FullName)) && (File.GetAttributes(item.FullName) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("History paths cannot contain links.");
+                throw UiMessage.Resource("HistoryNoLinks").AsException(text => new IOException(text));
     }
     static T ReadJson<T>(string path, long maximum)
     {
         NoLinks(path);
         using var stream = File.OpenRead(path);
-        if (stream.Length > maximum) throw new InvalidDataException("Saved history exceeds its file limit.");
-        try { return JsonSerializer.Deserialize<T>(stream) ?? throw new InvalidDataException("Empty saved history."); }
-        catch (JsonException ex) { throw new InvalidDataException("Saved history is damaged. Its files have been preserved.", ex); }
+        if (stream.Length > maximum) throw UiMessage.Resource("HistoryFileLimit").AsException(text => new InvalidDataException(text));
+        try { return JsonSerializer.Deserialize<T>(stream) ?? throw UiMessage.Resource("HistoryEmpty").AsException(text => new InvalidDataException(text)); }
+        catch (JsonException ex) { throw UiMessage.Resource("BadSavedHistory").AsException(text => new InvalidDataException(text, ex)); }
     }
     static void WriteJson<T>(string path, T value, long maximum = MaxTurnJsonBytes)
     {
         NoLinks(path); NoLinks(path + ".tmp");
         using (var stream = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None)) {
             JsonSerializer.Serialize(stream, value, Json);
-            if (stream.Length > maximum) throw new IOException("Saved history metadata limit reached. Existing files are preserved.");
+            if (stream.Length > maximum) throw UiMessage.Resource("MetaLimit").AsException(text => new IOException(text));
             stream.Flush(true);
         }
         WindowsFileReplacement.Commit(path);
@@ -74,7 +75,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             index.Turns.Any(t => t == null || t.Chat == null || string.IsNullOrEmpty(t.Id) || !ValidKey(t.Folder) || t.Folder != Key(t.Id) ||
                 t.TextBytes < HistoryLimits.TurnOverheadBytes || (t.Failure is { } failure && !Enum.IsDefined(failure))) ||
             index.Turns.Select(t => t.Id).Distinct().Count() != index.Turns.Count)
-            throw new InvalidDataException("Invalid saved-history index. Files have been preserved.");
+            throw UiMessage.Resource("BadSavedIndex").AsException(text => new InvalidDataException(text));
         return index;
     }
     public async Task SaveAsync(HistoryBuffer buffer, IEnumerable<ChatTurn> turns,
@@ -106,7 +107,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
                     var file = Path.Combine(staging, "images", name);
                     await Task.Run(() => { NoLinks(file); using var stream = File.Create(file); stream.Write(bytes); stream.Flush(true); });
                 }
-                return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight, image.UnavailableReason);
+                return new(image.Id, bytes == null ? "unavailable" : "ready", name, bytes?.LongLength ?? 0, image.PixelWidth, image.PixelHeight, image.UnavailableReason, image.Notice);
             }
             var sent = turn.SentImage == null ? null : await Export(turn.SentImage);
             var received = new List<Media>();
@@ -164,18 +165,18 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
         var saved = ReadJson<Turn>(Path.Combine(directory, "turn.json"), Math.Min(MaxTurnJsonBytes, entry.TextBytes * JsonExpansionFactor + JsonMetadataAllowanceBytes));
         if (saved.Version != TurnFormatVersion || saved.Id != entry.Id || saved.Chat != entry.Chat || saved.Failure != entry.Failure || saved.Question == null || saved.Answer == null ||
             saved.Received == null || Cost(saved) != entry.TextBytes)
-            throw new InvalidDataException("Invalid saved-history turn. Files have been preserved.");
+            throw UiMessage.Resource("BadSavedTurn").AsException(text => new InvalidDataException(text));
         ResponseImage Import(Media media)
         {
             if (media == null || string.IsNullOrEmpty(media.Id) || media.State is not ("ready" or "unavailable") || media.Length < 0 || media.Length > ImageSelection.MaxBytes)
-                throw new InvalidDataException("Invalid saved image metadata.");
+                throw UiMessage.Resource("SavedImageMetadata").AsException(text => new InvalidDataException(text));
             string? path = null;
             if (media.State == "ready") {
                 if (string.IsNullOrEmpty(media.File) || Path.GetFileName(media.File) != media.File || media.File.Contains(':') || media.File.Contains('\\') || media.File.Contains('/'))
-                    throw new InvalidDataException("Invalid saved image path.");
+                    throw UiMessage.Resource("SavedImagePath").AsException(text => new InvalidDataException(text));
                 path = Path.Combine(directory, "images", media.File); NoLinks(path);
             }
-            var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length, UnavailableReason = media.UnavailableReason };
+            var image = new ResponseImage(media.Id, media.State) { ArchiveFile = path, EncodedLength = media.Length, UnavailableReason = media.UnavailableReason, Notice = media.Notice };
             image.SetDimensions(media.Width, media.Height); return image;
         }
         return new ChatTurn(saved.Id, saved.Chat, saved.Question, saved.GeneratedPrefix) { Response = saved.Answer, ResponseMarkdown = saved.Markdown, Complete = true, Failure = saved.Failure,
@@ -186,7 +187,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     {
         NoLinks(path);
         using var stream = File.OpenRead(path);
-        if (stream.Length <= 0 || stream.Length > ImageSelection.MaxBytes) throw new InvalidDataException("Invalid saved image size.");
+        if (stream.Length <= 0 || stream.Length > ImageSelection.MaxBytes) throw UiMessage.Resource("SavedImageSize").AsException(text => new InvalidDataException(text));
         var bytes = new byte[checked((int)stream.Length)]; stream.ReadExactly(bytes); return bytes;
     }
     public Task<long> SizeAsync() => Task.Run(() => Inventory(Root).Files.Sum(f => new FileInfo(f).Length));
@@ -217,7 +218,7 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
             NoLinks(directory); directories.Add(directory);
             foreach (var path in Directory.EnumerateFileSystemEntries(directory)) {
                 if (!Path.GetFullPath(path).StartsWith(root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("History path is outside its root.");
+                    throw UiMessage.Resource("WrongHistoryPath").AsException(text => new IOException(text));
                 NoLinks(path);
                 if (Directory.Exists(path)) pending.Push(path); else files.Add(path);
             }

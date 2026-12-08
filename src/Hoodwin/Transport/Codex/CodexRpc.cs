@@ -4,10 +4,10 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
-internal sealed class CodexRpcException(string method, string description) : IOException(
+internal sealed class CodexRpcException(string method, string description) : LocalizedIOException(
     description.Contains("active writer", StringComparison.OrdinalIgnoreCase)
-        ? "This chat is in use. Please quit the Codex desktop app, then press FOX IT! again."
-        : $"Codex rejected {method}.")
+        ? UiMessage.Resource("CodexInUse")
+        : UiMessage.Resource("CodexDeniedMethod", method))
 {
     public bool WriterConflict { get; } = description.Contains("active writer", StringComparison.OrdinalIgnoreCase);
 }
@@ -37,8 +37,8 @@ internal sealed class CodexRpc : IDisposable
         var info = CodexCli.Command(executable, "app-server", "--stdio");
         info.RedirectStandardInput = true;
         info.StandardInputEncoding = new UTF8Encoding(false);
-        try { process = Process.Start(info) ?? throw new IOException("Could not start the local Codex App Server."); }
-        catch (System.ComponentModel.Win32Exception ex) { throw new IOException("The local Codex App Server could not be started. Check the CLI installation.", ex); }
+        try { process = Process.Start(info) ?? throw UiMessage.Resource("CodexStartError").AsException(text => new IOException(text)); }
+        catch (System.ComponentModel.Win32Exception ex) { throw UiMessage.Resource("CheckCli").AsException(text => new IOException(text, ex)); }
         // Drain diagnostics independently. They can contain paths or conversation content.
         process.ErrorDataReceived += (_, _) => { };
         process.BeginErrorReadLine();
@@ -56,7 +56,7 @@ internal sealed class CodexRpc : IDisposable
     public async Task<JsonElement> CallAsync(string method, object parameters, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (Closed) throw new EndOfStreamException("The Codex connection closed.");
+        if (Closed) throw UiMessage.Resource("CodexClosed").AsException(text => new EndOfStreamException(text));
         var id = Interlocked.Increment(ref nextId);
         var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = reply;

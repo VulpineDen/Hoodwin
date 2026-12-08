@@ -41,7 +41,7 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     public GameSession? Current { get; private set; }
     // Legacy controllers observe direct detach calls from the external fixtures.
     public event Action? Detached;
-    public string Status => Current == null ? "No target attached. Use the attachment hotkey in the game."
+    public string Status => Current == null ? UiLanguage.Get("NoGameHint")
         : "Attached: " + Current.Name + " | Session: " + Current.Id[..DisplayedSessionIdLength];
     void Save(GameSessionData next)
     {
@@ -54,8 +54,8 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
         if (loaded) return;
         if (File.Exists(path))
         {
-            data = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path)) ?? throw new InvalidDataException("Empty game-session file.");
-            if (data.Sessions == null) throw new InvalidDataException("Invalid game-session file.");
+            data = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path)) ?? throw UiMessage.Resource("GameFileEmpty").AsException(text => new InvalidDataException(text));
+            if (data.Sessions == null) throw UiMessage.Resource("BadGameFile").AsException(text => new InvalidDataException(text));
         }
         // Old selected processes and name mappings are intentionally not restored.
         loaded = true;
@@ -70,9 +70,9 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     {
         Load();
         var actual = processes.Find(process.Pid);
-        if (actual?.Key != process.Key) throw new InvalidOperationException("The target process exited or cannot be inspected. Attach again.");
+        if (actual?.Key != process.Key) throw UiMessage.Resource("ProcessExited").AsException(text => new InvalidOperationException(text));
         var name = actual.Executable;
-        if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("The target process name is unavailable.");
+        if (string.IsNullOrWhiteSpace(name)) throw UiMessage.Resource("ProcessNoName").AsException(text => new InvalidOperationException(text));
         var old = data.Sessions.FirstOrDefault(s => s.ProcessKey == actual.Key);
         var session = old == null ? new GameSession(Guid.NewGuid().ToString("N"), actual.Key, name)
             : old with { Name = name, Revision = old.Revision + (old.Name == name ? 0 : 1) };

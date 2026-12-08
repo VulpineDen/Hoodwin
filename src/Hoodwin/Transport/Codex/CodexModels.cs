@@ -30,7 +30,7 @@ internal sealed record CodexModel(string Id, string Name, string Label, string? 
                     item.TryGetProperty("isDefault", out var preferred) && preferred.ValueKind == JsonValueKind.True);
             }
             cursor = page.Field("nextCursor");
-            if (cursor != null && !seen.Add(cursor)) throw new InvalidDataException("Codex returned a repeated model-list cursor.");
+            if (cursor != null && !seen.Add(cursor)) throw UiMessage.Resource("CodexCursor").AsException(text => new InvalidDataException(text));
         } while (cursor != null);
         return result.Values.ToArray();
     }

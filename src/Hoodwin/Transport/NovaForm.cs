@@ -16,9 +16,9 @@ internal sealed class NovaForm : HoodwinForm
     readonly WebView2 web = new() { Dock = DockStyle.Fill };
     readonly TextBox reply = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
     readonly TextBox comment = new() { Multiline = true, Height = InitialCommentHeight, Dock = DockStyle.Top, Text = "Опиши изображение и прочитай текст на нём." };
-    readonly Label status = new() { AutoSize = false, Height = InitialStatusHeight, Dock = DockStyle.Top, Text = "Запуск браузера…" };
+    readonly Label status = new() { AutoSize = false, Height = InitialStatusHeight, Dock = DockStyle.Top, Text = UiLanguage.Get("StartingBrowser") };
     readonly Label address = new() { AutoSize = false, Height = AddressHeight, Dock = DockStyle.Top };
-    readonly Label selected = new() { AutoSize = false, Height = InitialSelectionHeight, Dock = DockStyle.Top, Text = "Картинка не выбрана" };
+    readonly Label selected = new() { AutoSize = false, Height = InitialSelectionHeight, Dock = DockStyle.Top, Text = UiLanguage.Get("NoImage") };
     readonly FlowLayoutPanel controls = new() { Dock = DockStyle.Fill, AutoSize = false, WrapContents = true, AutoScroll = true };
     readonly System.Windows.Forms.Timer commands = new() { Interval = CommandPollIntervalMs };
     readonly System.Windows.Forms.Timer focusTimer = new() { Interval = ForegroundSampleIntervalMs };
@@ -73,7 +73,7 @@ internal sealed class NovaForm : HoodwinForm
         const int SendDelaySeconds = 10;
         const int HostTimeoutSeconds = 240;
         startMinimized = minimized;
-        Text = "Hoodwin — Transport PoC";
+        Text = "Hoodwin — " + UiLanguage.Get("TransportTitle");
         Width = initialWindowSize.Width; Height = initialWindowSize.Height; MinimumSize = minimumWindowSize;
         // A fixed companion column has no splitter-distance invariant when minimized.
         var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
@@ -97,40 +97,40 @@ internal sealed class NovaForm : HoodwinForm
         companionPanel.Controls.Add(layout);
         Controls.Add(shell);
         if (minimized) WindowState = FormWindowState.Minimized;
-        Button("Открыть целевой чат", (_, _) => { if (!busy) web.CoreWebView2?.Navigate("https://chatgpt.com/c/" + target); });
-        Button("Использовать открытый чат", (_, _) => {
+        Button(UiLanguage.Get("OpenTarget"), (_, _) => { if (!busy) web.CoreWebView2?.Navigate("https://chatgpt.com/c/" + target); });
+        Button(UiLanguage.Get("UseOpenChat"), (_, _) => {
             if (busy || web.Source == null || web.Source.Host != "chatgpt.com") return;
             var parts = web.Source.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length == 2 && parts[0] == "c" && Guid.TryParse(parts[1], out _)) {
-                target = parts[1]; status.Text = "Выбран чат: " + target; Log("target_selected", new { target });
+                target = parts[1]; status.Text = UiLanguage.Format("ChosenChat", target); Log("target_selected", new { target });
             }
         });
-        Button("Выбрать картинку", (_, _) => {
+        Button(UiLanguage.Get("ChooseImage"), (_, _) => {
             if (busy) return;
-            using var picker = new OpenFileDialog { Filter = "Изображения|*.png;*.jpg;*.jpeg;*.webp", Multiselect = false };
+            using var picker = new OpenFileDialog { Filter = UiLanguage.Get("Image") + "|*.png;*.jpg;*.jpeg;*.webp", Multiselect = false };
             if (picker.ShowDialog(this) == DialogResult.OK) { delayed.Stop(); clipboardImage = null; imagePath = picker.FileName; selected.Text = Path.GetFileName(imagePath); }
         });
-        Button("Из буфера", (_, _) => { if (busy) return; try { SelectClipboard(); } catch(Exception ex) { Fail(ex); } });
-        Button("Убрать картинку", (_, _) => { if (!busy) ClearImage(); });
-        Button("Отправить", async (_, _) => {
+        Button(UiLanguage.Get("Clipboard"), (_, _) => { if (busy) return; try { SelectClipboard(); } catch(Exception ex) { Fail(ex); } });
+        Button(UiLanguage.Get("RemoveImage"), (_, _) => { if (!busy) ClearImage(); });
+        Button(UiLanguage.Get("Send"), async (_, _) => {
             if (busy) return;
             try { delayed.Stop(); await SendSafe(CurrentImage(), comment.Text); } catch(Exception ex) { Fail(ex); }
         });
-        Button($"Отправить через {SendDelaySeconds} с", (_, _) => {
+        Button(UiLanguage.Format("DelaySend", SendDelaySeconds), (_, _) => {
             if (busy) return;
             try {
-                if (string.IsNullOrWhiteSpace(comment.Text)) throw new InvalidOperationException("Введите сообщение.");
+                if (string.IsNullOrWhiteSpace(comment.Text)) throw new InvalidOperationException(UiLanguage.Get("EnterMessage"));
                 delayedImage = CurrentImage(); delayedText = comment.Text; delayedTarget = target;
-                ticks = SendDelaySeconds; delayed.Start(); status.Text = $"Отправка через {SendDelaySeconds} с. Переключитесь в другое окно или сверните Nova.";
+                ticks = SendDelaySeconds; delayed.Start(); status.Text = UiLanguage.Format("DelayHint", SendDelaySeconds);
             } catch(Exception ex) { Fail(ex); }
         });
-        Button("Отменить таймер", (_, _) => { delayed.Stop(); status.Text = "Таймер отменён."; });
-        Button("Проверить страницу", async (_, _) => {
+        Button(UiLanguage.Get("CancelTimer"), (_, _) => { delayed.Stop(); status.Text = UiLanguage.Get("TimerOff"); });
+        Button(UiLanguage.Get("CheckPage"), async (_, _) => {
             try { status.Text = await Probe(); } catch (Exception ex) { Fail(ex); }
         });
-        delayed.Tick += async (_, _) => { if (--ticks <= 0) { delayed.Stop(); if(target != delayedTarget) {status.Text="Чат изменён — отправка отменена.";return;} var image=delayedImage; delayedImage=null; await SendSafe(image, delayedText); } };
+        delayed.Tick += async (_, _) => { if (--ticks <= 0) { delayed.Stop(); if(target != delayedTarget) {status.Text=UiLanguage.Get("TargetChanged");return;} var image=delayedImage; delayedImage=null; await SendSafe(image, delayedText); } };
         focusTimer.Tick += (_, _) => { if (busy) focusSeen |= OwnForeground(); };
-        timeoutTimer.Tick += (_, _) => { if (busy && (DateTime.UtcNow - started).TotalSeconds > HostTimeoutSeconds) Finish("timeout", "Время ожидания истекло. Повторной отправки не было."); };
+        timeoutTimer.Tick += (_, _) => { if (busy && (DateTime.UtcNow - started).TotalSeconds > HostTimeoutSeconds) Finish("timeout", UiLanguage.Get("TimedOutNoResend")); };
         commands.Tick += async (_, _) => await ReadCommand();
     }
     internal void StartTransport()
@@ -148,14 +148,14 @@ internal sealed class NovaForm : HoodwinForm
             web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
             web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
             web.CoreWebView2.NavigationStarting += (_, e) => {
-                if (busy) { e.Cancel = true; Finish("navigation_blocked", "Во время испытания запрошена смена страницы. Отправка остановлена."); }
+                if (busy) { e.Cancel = true; Finish("navigation_blocked", UiLanguage.Get("NavigationStopped")); }
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https") e.Cancel = true;
             };
             web.CoreWebView2.SourceChanged += (_, _) => {
                 if (Uri.TryCreate(web.CoreWebView2.Source, UriKind.Absolute, out var uri)) address.Text = uri.GetLeftPart(UriPartial.Path);
             };
             web.CoreWebView2.NavigationCompleted += (_, e) => {
-                status.Text = e.IsSuccess ? "Войдите в ChatGPT вручную, затем откройте целевой чат." : "Ошибка загрузки: " + e.WebErrorStatus;
+                status.Text = e.IsSuccess ? UiLanguage.Get("ManualChatGpt") : UiLanguage.Format("PageLoadError", e.WebErrorStatus);
                 Log("navigation", new { success = e.IsSuccess, error = e.WebErrorStatus.ToString(), host = web.Source?.Host });
             };
             web.CoreWebView2.NewWindowRequested += (_, e) => {
@@ -174,7 +174,7 @@ internal sealed class NovaForm : HoodwinForm
     bool AtTarget() => web.Source?.Scheme == "https" && web.Source.Host == "chatgpt.com" && web.Source.AbsolutePath.TrimEnd('/') == "/c/" + target;
     async Task<string> Probe()
     {
-        if (web.CoreWebView2 == null) return "Браузер ещё не готов";
+        if (web.CoreWebView2 == null) return UiLanguage.Get("BrowserNotReady");
         if (web.Source?.Host != "chatgpt.com") return Json(new { host = web.Source?.Host, authPage = true });
         return await web.CoreWebView2.ExecuteScriptAsync(BrowserScripts.InspectPage);
     }
@@ -182,15 +182,15 @@ internal sealed class NovaForm : HoodwinForm
     void ClearImage()
     {
         delayed.Stop(); delayedImage = null; clipboardImage = null; imagePath = "";
-        selected.Text = "Без картинки — будет отправлен только текст";
+        selected.Text = UiLanguage.Get("TextOnly");
     }
     void SelectClipboard()
     {
         var image = ManualTransportImage.FromClipboard();
         delayed.Stop(); delayedImage = null; imagePath = ""; clipboardImage = image;
         const int BytesPerKiB = 1024;
-        selected.Text = "Картинка из буфера • " + (image.Bytes.Length / BytesPerKiB) + " КБ • в памяти";
-        status.Text = "Картинка выбрана. Добавьте комментарий и нажмите «Отправить».";
+        selected.Text = UiLanguage.Format("ClipboardSize", image.Bytes.Length / BytesPerKiB);
+        status.Text = UiLanguage.Get("AddCaption");
     }
     async Task SendSafe(ImageSelection? image, string text)
     {
@@ -198,20 +198,20 @@ internal sealed class NovaForm : HoodwinForm
     }
     async Task Recover(string messageId)
     {
-        if (busy || !AtTarget()) throw new InvalidOperationException("Для восстановления откройте целевой чат и дождитесь окончания текущей операции.");
+        if (busy || !AtTarget()) throw new InvalidOperationException(UiLanguage.Get("WaitTarget"));
         await web.CoreWebView2.ExecuteScriptAsync(BrowserScripts.Chat);
         operation = "recover"; anchorMessageId = messageId; testId = Guid.NewGuid().ToString("N"); updateCount = 0;
         started = DateTime.UtcNow; busy = true; focusSeen = OwnForeground(); focusTimer.Start(); timeoutTimer.Start();
         Log("recovery_started", new { target, messageId });
         string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.recover(" + Json(new { id=testId, target, messageId }) + ")");
         using var parsed = JsonDocument.Parse(result);
-        if (!parsed.RootElement.GetProperty("accepted").GetBoolean()) { Finish("recovery_unavailable", "Ответ ещё не найден на странице."); throw new InvalidOperationException(result); }
+        if (!parsed.RootElement.GetProperty("accepted").GetBoolean()) { Finish("recovery_unavailable", UiLanguage.Get("NoReplyPage")); throw new InvalidOperationException(result); }
     }
     async Task Send(ImageSelection? image, string text)
     {
-        if (busy) throw new InvalidOperationException("Предыдущее испытание ещё идёт.");
-        if (!AtTarget()) throw new InvalidOperationException("В браузере должен быть открыт выбранный целевой чат.");
-        if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("Введите сообщение.");
+        if (busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
+        if (!AtTarget()) throw new InvalidOperationException(UiLanguage.Get("TargetMustOpen"));
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException(UiLanguage.Get("EnterMessage"));
         string adapter = BrowserScripts.Chat;
         await web.CoreWebView2.ExecuteScriptAsync(adapter);
         operation = "send"; anchorMessageId = ""; testId = Guid.NewGuid().ToString("N"); updateCount = 0; reply.Clear();
@@ -221,8 +221,8 @@ internal sealed class NovaForm : HoodwinForm
         var payload = new { id = testId, target, text, name = image?.Name, mime = image?.Mime, data = image == null ? null : Convert.ToBase64String(image.Bytes) };
         string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.start(" + Json(payload) + ")");
         using var parsed = JsonDocument.Parse(result);
-        if (!parsed.RootElement.TryGetProperty("accepted", out var accept) || !accept.GetBoolean()) throw new InvalidOperationException("Страница не приняла подготовку: " + result);
-        status.Text = image == null ? "Отправляю текст…" : "Картинка передана странице; ожидаю загрузку и отправку…";
+        if (!parsed.RootElement.TryGetProperty("accepted", out var accept) || !accept.GetBoolean()) throw new InvalidOperationException(UiLanguage.Format("PageRejected", result));
+        status.Text = image == null ? UiLanguage.Get("Sending") : UiLanguage.Get("WaitUpload");
     }
     void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -239,10 +239,10 @@ internal sealed class NovaForm : HoodwinForm
                 reply.Text = m.GetProperty("text").GetString() ?? "";
                 updateCount++;
                 if (updateCount == 1) Log("first_reply", new { elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds });
-                status.Text = "Получаю ответ… обновлений: " + updateCount;
-            } else if (kind == "complete") Finish("complete", "Ответ получен.");
-            else if (kind == "error") Finish("page_error", m.GetProperty("reason").GetString() ?? "Ошибка страницы");
-            else if (kind == "phase") { string phase = m.GetProperty("phase").GetString() ?? ""; status.Text = phase; Log("phase", new { phase, elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds }); }
+                status.Text = UiLanguage.Format("ReplyUpdates", updateCount);
+            } else if (kind == "complete") Finish("complete", UiLanguage.Get("ReplyReceived"));
+            else if (kind == "error") Finish("page_error", m.GetProperty("reason").GetString() ?? UiLanguage.Get("PageError"));
+            else if (kind == "phase") { string phase = m.GetProperty("phase").GetString() ?? ""; if (phase is "PhaseRecovered" or "PhaseSend" or "PhaseInChat" or "PhaseImage" or "PhaseText") status.Text = UiLanguage.Get(phase); Log("phase", new { phase, elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds }); }
         } catch (JsonException) { }
     }
     void Finish(string result, string message)
@@ -250,7 +250,7 @@ internal sealed class NovaForm : HoodwinForm
         if (!busy) return;
         busy = false; focusTimer.Stop(); timeoutTimer.Stop();
         _ = web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc?.cancel?.(" + Json(testId) + ")");
-        status.Text = message + " Фокус Nova во время теста: " + (focusSeen ? "да" : "не замечен");
+        status.Text = message + " " + UiLanguage.Get(focusSeen ? "FocusSeen" : "NoFocus");
         var summary = new { testId, operation, attachmentSource, anchorMessageId, result, target, elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds, updates = updateCount, replyChars = reply.Text.Length, novaForegroundObserved = focusSeen, minimizedAtEnd = WindowState == FormWindowState.Minimized };
         Log("test_finished", summary);
         File.WriteAllText(Path.Combine(EvidenceDir, "last-result.json"), Json(summary));
@@ -277,12 +277,12 @@ internal sealed class NovaForm : HoodwinForm
                 await Send(string.IsNullOrWhiteSpace(file) ? null : ManualTransportImage.FromFile(file), q.GetProperty("comment").GetString()!);
                 result = new { ok = true, testId };
             } else if (op == "send_clipboard") {
-                if(busy) throw new InvalidOperationException("Предыдущая отправка ещё идёт.");
+                if(busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
                 SelectClipboard();
                 await Send(CurrentImage(), q.GetProperty("comment").GetString()!);
                 result = new { ok = true, testId, source = "clipboard", temporaryImageFileCreated = false };
             } else if (op == "clear_image") {
-                if(busy) throw new InvalidOperationException("Предыдущая отправка ещё идёт.");
+                if(busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
                 ClearImage(); result = new { ok = true, imageSelected = false };
             } else result = new { ok = false, error = "Unknown operation" };
             File.WriteAllText(Path.Combine(CommandDir, "response.json"), Json(result));

@@ -46,7 +46,7 @@ internal sealed class LauncherForm : HoodwinForm
         {
             using var dialog = new FolderBrowserDialog
             {
-                Description = "Working folder for the new Codex chat",
+                Description = UiLanguage.Get("SelectWorkspace"),
                 UseDescriptionForTitle = true
             };
             return ShowOwned(dialog) == DialogResult.OK ? dialog.SelectedPath : null;
@@ -56,7 +56,7 @@ internal sealed class LauncherForm : HoodwinForm
         {
             using var dialog = new OpenFileDialog
             {
-                Title = "Select the local Codex CLI",
+                Title = UiLanguage.Get("SelectCodexFile"),
                 Filter = "Codex CLI (codex.exe)|codex.exe",
                 CheckFileExists = true,
                 RestoreDirectory = true
@@ -70,10 +70,10 @@ internal sealed class LauncherForm : HoodwinForm
     {
         OpenLauncher();
         var failure = await view.StartAsync();
-        if (failure == null || IsDisposed || controller.EndingApplication) return;
+        if (failure is not { } reason || IsDisposed || controller.EndingApplication) return;
         OpenLauncher();
-        StartupFailed?.Invoke(failure);
-        using var dialog = new StartupErrorForm(failure);
+        StartupFailed?.Invoke(reason.ToString());
+        using var dialog = new StartupErrorForm(reason);
         dialog.ShowDialog(this);
     }
 
@@ -197,11 +197,17 @@ internal sealed class LauncherForm : HoodwinForm
         }
         if (codexLogin != null) return;
         const int MessagePaddingPixels = 20;
-        codexLogin = new HoodwinForm { Text = "Sign in to local Codex", StartPosition = FormStartPosition.CenterParent,
+        codexLogin = new HoodwinForm { StartPosition = FormStartPosition.CenterParent,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, BackColor = BackColor, ForeColor = Color.White };
-        codexLogin.Controls.Add(new Label { AutoSize = true, Padding = new Padding(MessagePaddingPixels),
-            Text = "Complete sign-in in the browser opened by local Codex.\nThis window closes when Codex reports the result." });
+        var instructions = new Label { AutoSize = true, Padding = new Padding(MessagePaddingPixels) };
+        codexLogin.Controls.Add(instructions);
+        var login = codexLogin;
+        login.Localize(() =>
+        {
+            login.Text = UiLanguage.Get("LocalCodexLogin");
+            instructions.Text = UiLanguage.Get("CodexLoginHelp");
+        });
         codexLogin.FormClosing += (_, e) =>
         {
             if (e.CloseReason != CloseReason.UserClosing || !controller.SigningIn) return;

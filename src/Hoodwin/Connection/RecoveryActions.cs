@@ -15,7 +15,7 @@ internal sealed partial class SetupController
     {
         if (!CanOpenRecoveryBrowser) return;
         try { (InspectGameplay ? Gameplay : Connection).ShowSignIn(); }
-        catch (Exception ex) { ConnectionFailed(ConnectionState.ServiceError, "The ChatGPT page could not be opened. " + ex.Message); }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.ServiceError, UiMessage.WithDetail("ChatPageFailed", ex)); }
     }
 
     public Task ReconnectAsync() => RestartConnectionAsync();
@@ -28,7 +28,7 @@ internal sealed partial class SetupController
         // The current reset already owns cleanup. Let it finish without opening a browser.
         _disconnectRequested = true;
         var finished = _resetFinished.Task;
-        Set(ConnectionState.Checking, "Disconnecting…");
+        Set(ConnectionState.Checking, UiMessage.Resource("Disconnecting"));
         return finished;
     }
 
@@ -38,20 +38,20 @@ internal sealed partial class SetupController
         var finished = _resetFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _disconnectRequested = disconnect;
         _connectionActive = !disconnect;
-        HandshakeStatus = disconnect ? "Not checked" : "Checking…";
+        handshakeNotice = disconnect ? UiMessage.Resource("NotChecked") : UiMessage.Resource("Checking");
         try
         {
             _connectionReady.TrySetResult(false);
             services?.Invalidate();
             Cancel();
-            Set(ConnectionState.Checking, disconnect ? "Disconnecting…" : "", settingsProgress: disconnect ? null : "Connecting…");
+            Set(ConnectionState.Checking, disconnect ? UiMessage.Resource("Disconnecting") : "", settingsProgress: disconnect ? null : UiMessage.Resource("ConnectingStatus"));
             if (replacement != null) ReleaseGameAttachment();
             await CloseChatPickerAsync();
             var drainUntil = Environment.TickCount64 + OperationDrainTimeoutMs;
             while (!_preparingExit && (HasActiveWork || _drainingQueued))
             {
                 if (Environment.TickCount64 >= drainUntil)
-                    throw new IOException("The previous operation is still stopping. Press FOX IT! when it has stopped.");
+                    throw UiMessage.Resource("StoppingOperation").AsException(text => new IOException(text));
                 await Task.Delay(OperationDrainPollIntervalMs, _lifetime.Token);
             }
             if (_preparingExit) return;
@@ -60,7 +60,7 @@ internal sealed partial class SetupController
                 await StopWaitingAsync(replacement != null ? "destination_change" : _disconnectRequested ? "disconnect" : "reconnect");
                 if (HasUnresolvedWork || _preparingExit)
                 {
-                    HandshakeStatus = "Failed · " + Message;
+                    handshakeNotice = UiMessage.Resource("FailureDetail", CurrentMessage);
                     _connectionActive = false;
                     return;
                 }
@@ -95,13 +95,13 @@ internal sealed partial class SetupController
             {
                 _connectionActive = false;
                 _gameError = null;
-                HandshakeStatus = "Not checked";
-                Set(ConnectionState.Disconnected, "Disconnected.");
+                handshakeNotice = UiMessage.Resource("NotChecked");
+                Set(ConnectionState.Disconnected, UiMessage.Resource("DisconnectedState"));
                 return;
             }
         }
         catch (Exception) when (_lifetime.IsCancellationRequested || _preparingExit) { return; }
-        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, (_disconnectRequested ? "Disconnect" : "Connect") + " stopped. " + ex.Message); return; }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, (_disconnectRequested ? UiMessage.Resource("Disconnect") : UiMessage.Resource("Connect")) + " stopped. " + ex.Message); return; }
         finally
         {
             _resetFinished = null;
@@ -126,7 +126,7 @@ internal sealed partial class SetupController
 
             // Once its evidence is safe, revoke the waiting Send intent even if a
             // later journal commit fails. A subsequent Retry cannot dispatch it.
-            conversation?.RetireWaiting("Not sent. Waiting was stopped; the message was not submitted.");
+            conversation?.RetireWaiting(UiMessage.Resource("StopQueued"));
             // An uncertain introduction might already have created a remote chat.
             // A fresh picker decision is required if the permanent ID was never anchored.
             if (Settings.NewChatPending && services?.Pending is { Kind: "introduction", MayHaveSent: true, ConversationId: null })
@@ -146,21 +146,22 @@ internal sealed partial class SetupController
             if (!_reconnecting)
             {
                 _connectionActive = false;
-                HandshakeStatus = "Not checked";
+                handshakeNotice = UiMessage.Resource("NotChecked");
             }
-            Set(ConnectionState.Connected, "Waiting stopped. No message was resent. Press FOX IT! when ready. Recovery record: " + savedRecord);
+            Set(ConnectionState.Connected, UiMessage.Resource("StopRecovered", savedRecord));
         }
         catch (Exception ex)
         {
-            Set(ConnectionState.ServiceError, "Could not stop waiting completely. The remaining request is retained; retry this action. " +
-                (savedRecord == null ? "" : "Recovery record: " + savedRecord + ". ") + ex.Message);
+            var message = UiMessage.Resource("StopIncomplete");
+            if (savedRecord != null) message = UiMessage.Resource("MessageDetail", message, UiMessage.Resource("RecoveryRecord", savedRecord));
+            Set(ConnectionState.ServiceError, UiMessage.Resource("MessageDetail", message, UiMessage.From(ex)));
         }
         finally { _resettingHistory = false; Changed?.Invoke(); }
         if (State == ConnectionState.Connected && !_reconnecting && games?.Current != null)
             await ReleaseConnectionIfIdleAsync();
         if (!_reconnecting && State == ConnectionState.Connected && games?.Current == null)
         {
-            var message = Message;
+            var message = CurrentMessage;
             if (_gameTouched)
             {
                 _cleanupRequested = true;

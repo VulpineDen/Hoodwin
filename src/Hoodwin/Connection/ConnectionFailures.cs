@@ -1,13 +1,23 @@
 using System.Collections.Frozen;
 using System.Text.Json;
 
-internal sealed class HandshakeTimeoutException(TimeSpan? timeout = null) : IOException(
-    "The handshake did not finish within " + (timeout ?? HandshakeDeadline.Timeout).TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
-    ((timeout ?? HandshakeDeadline.Timeout).TotalSeconds == 1 ? " second." : " seconds.") +
-    " Press FOX IT!, then attach again when ready. No message was resent.")
+internal sealed class HandshakeTimeoutException : IOException
 {
     public const string ReasonCode = "handshake_timeout";
-    public TimeSpan Timeout { get; } = timeout ?? HandshakeDeadline.Timeout;
+    public TimeSpan Timeout { get; }
+    readonly UiMessage description;
+    public override string Message => description.ToString();
+
+    public HandshakeTimeoutException(TimeSpan? timeout = null)
+    {
+        Timeout = timeout ?? HandshakeDeadline.Timeout;
+        var seconds = Timeout.TotalSeconds;
+        var limit = seconds == 1 ? UiMessage.Resource("HandshakeSecond") :
+            UiMessage.Resource("HandshakeLimit", seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        description = UiMessage.Resource("MessageDetail", limit,
+            UiMessage.Resource("MessageDetail", UiMessage.Resource("RetryConnect"), UiMessage.Resource("NoResend")));
+        description.AttachTo(this);
+    }
 }
 
 internal sealed class HandshakeDeadline

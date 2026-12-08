@@ -33,7 +33,7 @@ internal sealed class HoodwinTray : NativeWindow, IDisposable
     readonly int taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
     readonly ContextMenuStrip menu;
     readonly Action openLauncher;
-    string tip = "Hoodwin — starting";
+    string tip = UiLanguage.Get("TrayStarting");
     bool registered, versionFour, disposed;
 
     internal HoodwinTray(ContextMenuStrip menu, Action openLauncher)

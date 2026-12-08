@@ -222,7 +222,7 @@ internal sealed partial class SetupBrowser
             }
             if (_current.MayHaveSent)
             {
-                throw Failure("missing_baseline", "The active request has no submission baseline. Press FOX IT! before trying a new attachment. No message was resent.");
+                throw Failure("missing_baseline", UiMessage.Resource("MissingBaseline"));
             }
             var ids = result.GetProperty("ids").EnumerateArray().Select(id => id.GetString()!).ToArray();
             _current = _current with { BaselineIds = ids };
@@ -266,13 +266,13 @@ internal sealed partial class SetupBrowser
                 await EvaluateAsync("dismiss_comparison");
                 if (_adapterState is not ("comparison_dismissed" or "comparison_absent"))
                 {
-                    throw Failure("comparison_unavailable", "ChatGPT's response comparison needs attention. Open ChatGPT to inspect it, then reconnect.");
+                    throw Failure("comparison_unavailable", UiMessage.Resource("CompareAttention"));
                 }
                 _comparisonWait = Stopwatch.StartNew();
             }
             else if (_comparisonWait.Elapsed > s_comparisonTimeout)
             {
-                throw Failure("comparison_timeout", "ChatGPT's response comparison did not close. Open ChatGPT to inspect it, then reconnect. No message was resent.");
+                throw Failure("comparison_timeout", UiMessage.Resource("CompareOpen"));
             }
         }
 
@@ -305,13 +305,13 @@ internal sealed partial class SetupBrowser
             {
                 if (_sendPhaseElapsed.Elapsed >= s_submissionTimeout)
                 {
-                    throw Failure("request_not_observed", "The active send could not be confirmed. Press FOX IT! before trying again. No message was resent.");
+                    throw Failure("request_not_observed", UiMessage.Resource("SendNotConfirmed"));
                 }
                 return;
             }
             if (_current.ImageName != null && _sendPhaseElapsed.Elapsed >= s_imageUploadTimeout)
             {
-                throw Failure("image_upload_timeout", $"Image upload was not confirmed within {s_imageUploadTimeout.TotalSeconds} seconds. The screenshot is retained; reconnect before trying again.");
+                throw Failure("image_upload_timeout", UiMessage.Resource("WebUploadTimeout", s_imageUploadTimeout.TotalSeconds));
             }
             bool firstPreparation = !_preparationAttempted;
             _preparationAttempted = true;
@@ -320,7 +320,7 @@ internal sealed partial class SetupBrowser
             {
                 if (firstPreparation && _current.Kind == "user" && _adapterReason == "generation_in_progress")
                     throw new OrdinaryTurnException(OrdinaryTurnFailure.GenerationInProgress);
-                throw Failure("adapter_error", "The request could not be prepared (" + ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Your draft was preserved.");
+                throw Failure("adapter_error", UiMessage.Resource("DraftPreservedReason", ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
             }
             if (_adapterState != "prepared")
             {
@@ -336,7 +336,7 @@ internal sealed partial class SetupBrowser
             {
                 if (_adapterReason == "send_already_dispatched")
                 {
-                    throw Failure("adapter_error", "This active operation already dispatched Send. Press FOX IT! before trying again. No message was resent.");
+                    throw Failure("adapter_error", UiMessage.Resource("AlreadyDispatched"));
                 }
                 _current = _current with { MayHaveSent = false };
                 SaveCheckpoint(_current);
@@ -345,7 +345,7 @@ internal sealed partial class SetupBrowser
                     Report(ServicePhase.WaitingForSend);
                     return;
                 }
-                throw Failure("send_not_ready", "The page did not accept Send. Press FOX IT! when its composer is ready.");
+                throw Failure("send_not_ready", UiMessage.Resource("WebSendNotReady"));
             }
             Report(ServicePhase.ConfirmingSubmission);
             _sendPhaseElapsed.Restart();
@@ -383,16 +383,15 @@ internal sealed partial class SetupBrowser
             if (_adapterReason == "unexpected_acknowledgement")
             {
                 _failureReason = "acknowledgement_missing";
-                return new ServiceResponseException("The handshake response did not acknowledge the check. Press FOX IT!, then attach again when ready.");
+                return UiMessage.Resource("NoHandshakeAck").AsException(text => new ServiceResponseException(text));
             }
-            return Failure("adapter_error", "The active exchange could not continue (" +
-                ConnectionFailureLog.AdapterReasonCode(_adapterReason) + "). Press FOX IT! before trying again. No message was resent.");
+            return Failure("adapter_error", UiMessage.Resource("ExchangeStoppedReason", ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
         }
 
-        private IOException Failure(string reason, string message)
+        private IOException Failure(string reason, UiMessage message)
         {
             _failureReason = reason;
-            return new IOException(message);
+            return message.AsException(text => new IOException(text));
         }
 
         private void LogFailure(Exception error)

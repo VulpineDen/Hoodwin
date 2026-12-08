@@ -1,5 +1,6 @@
 internal sealed record ReceivedImage(string Id, string State, byte[]? Bytes = null, int Width = 0, int Height = 0, string? UnavailableReason = null)
 {
+    internal ImageNotice? Notice { get; init; }
     // The history cache takes ownership of delivered bytes. Subsequent snapshots use the stable ID.
     public byte[]? Bytes { get; private set; } = Bytes;
     internal bool TransferToHistory { get; init; }

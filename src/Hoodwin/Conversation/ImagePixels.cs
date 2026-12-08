@@ -14,12 +14,12 @@ internal static class ImagePixels
             using var stream = new MemoryStream(bytes, false);
             var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
             if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0 || (long)frame.PixelWidth * frame.PixelHeight > ImageSelection.MaxImagePixels)
-                throw new InvalidDataException("Invalid history image dimensions.");
+                throw UiMessage.Resource("HistoryImageDim").AsException(text => new InvalidDataException(text));
             return new(frame.PixelWidth, frame.PixelHeight);
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or NotSupportedException or System.Runtime.InteropServices.COMException or InvalidOperationException)
         {
-            throw new InvalidDataException("Invalid history image metadata.", ex);
+            throw UiMessage.Resource("HistoryImageMeta").AsException(text => new InvalidDataException(text, ex));
         }
     }
 

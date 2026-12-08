@@ -13,7 +13,7 @@ internal static class ClipboardImage
     internal static bool ContainsImage(W.IDataObject? data) => data != null &&
         Formats.Any(format => data.GetDataPresent(format, format == W.DataFormats.Bitmap));
 
-    internal sealed class UnavailableException() : IOException("The clipboard image is not available yet.");
+    internal sealed class UnavailableException() : IOException(UiLanguage.Get("ClipboardBusy"));
 
     internal static Bitmap ReadPixels(W.IDataObject data)
     {
@@ -64,12 +64,12 @@ internal static class ClipboardImage
             else return null;
         } else value = data.GetData(format, false);
         if (value is byte[] array) {
-            if (array.Length > MaxSourceBytes) throw new InvalidDataException("The clipboard image is too large.");
+            if (array.Length > MaxSourceBytes) throw UiMessage.Resource("ClipboardLarge").AsException(text => new InvalidDataException(text));
             return array;
         }
         if (value is Stream source) {
             if (source.CanSeek) {
-                if (source.Length > MaxSourceBytes) throw new InvalidDataException("The clipboard image is too large.");
+                if (source.Length > MaxSourceBytes) throw UiMessage.Resource("ClipboardLarge").AsException(text => new InvalidDataException(text));
                 if (source is MemoryStream memory) return memory.ToArray();
                 source.Position = 0;
             }
@@ -78,7 +78,7 @@ internal static class ClipboardImage
             using var output = new MemoryStream();
             int count;
             while ((count = source.Read(chunk)) > 0) {
-                if (output.Length + count > MaxSourceBytes) throw new InvalidDataException("The clipboard image is too large.");
+                if (output.Length + count > MaxSourceBytes) throw UiMessage.Resource("ClipboardLarge").AsException(text => new InvalidDataException(text));
                 output.Write(chunk, 0, count);
             }
             return output.ToArray();
@@ -90,7 +90,7 @@ internal static class ClipboardImage
     {
         const int chunkTypeOffset = 12, widthOffset = 16, heightOffset = 20;
         if (bytes.Length < heightOffset + sizeof(uint) || !bytes.AsSpan().StartsWith(ImageFileSignatures.Png) ||
-            !bytes.AsSpan(chunkTypeOffset).StartsWith("IHDR"u8)) throw new InvalidDataException("The clipboard image is damaged.");
+            !bytes.AsSpan(chunkTypeOffset).StartsWith("IHDR"u8)) throw UiMessage.Resource("ClipboardDamaged").AsException(text => new InvalidDataException(text));
         CheckSize(BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(widthOffset)), BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(heightOffset)));
         using var stream = new MemoryStream(bytes, false);
         using var decoded = Image.FromStream(stream, false, true);
@@ -100,7 +100,7 @@ internal static class ClipboardImage
     internal static void CheckSize(uint width, uint height)
     {
         if (width == 0 || height == 0 || (ulong)width * height > ImageSelection.MaxImagePixels)
-            throw new InvalidDataException($"The clipboard image exceeds the {ImageSelection.MaxImageMegapixels} million pixel limit.");
+            throw UiMessage.Resource("ClipPixels", ImageSelection.MaxImageMegapixels).AsException(text => new InvalidDataException(text));
     }
 
     internal static Bitmap CopyPixels(BitmapSource image)

@@ -69,7 +69,7 @@ internal sealed partial class SetupController
         Changed?.Invoke();
     }
 
-    internal async Task<(string? CreatedId, string? Notice)> ConnectFromLauncherAsync(bool create, string input,
+    internal async Task<(string? CreatedId, UiMessage? Notice)> ConnectFromLauncherAsync(bool create, string input,
         CodexModelChoice? modelChoice = null, string? newFolder = null, string? gatewayEffort = null)
     {
         if (!CanOpenChatPicker || !CanConfirmLauncherChoice || !PickerReady || _pickerProvider == null) return default;
@@ -80,11 +80,11 @@ internal sealed partial class SetupController
         var directory = row?.WorkingDirectory;
         if (PickerClaw is { } claw)
         {
-            if (!claw.CanSend) return (null, OpenClawChannel.ReadOnlyMessage);
-            if (create && !claw.CanCreate) return (null, "This operator cannot create OpenClaw sessions.");
+            if (!claw.CanSend) return (null, UiMessage.Resource("ReadOnlyClaw"));
+            if (create && !claw.CanCreate) return (null, UiMessage.Resource("NoClawCreate"));
             var reasoning = create ? claw.AgentReasoning : row?.OpenClawReasoning;
             if (gatewayEffort != null && ((!create && !claw.CanEdit) || reasoning?.Allows(gatewayEffort) != true))
-                return (null, "The selected reasoning level is unavailable.");
+                return (null, UiMessage.Resource("SelectedLevelUnavailable"));
         }
         bool recover = id != null && id == PickerProvisionalId;
         if (_pickerProvider is CodexProvider local)
@@ -92,7 +92,7 @@ internal sealed partial class SetupController
             if (create) directory = newFolder ?? local.EnsureDefaultWorkingDirectory();
             if (!recover && modelChoice != null && (PickerModelChannel?.FindModel(modelChoice.Model) is not { } model ||
                 modelChoice.Effort != null && !model.Efforts.Contains(modelChoice.Effort)))
-                return (null, "Choose an available Codex model and reasoning level.");
+                return (null, UiMessage.Resource("ChooseModel"));
         }
         var savedTitle = Settings.Scope == scope && Settings.ConversationId == id ? Settings.ConversationTitle : null;
         var selection = new ChatSelection(id, create ? "New chat" : row?.Title ?? savedTitle ?? id, scope, directory,
@@ -109,7 +109,7 @@ internal sealed partial class SetupController
             if (create && attempt.CreatedId == null && ConnectionNeedsAttention && previous is { Id: not null } &&
                 previous.Scope == Settings.Scope && Settings.NewChatPending && Settings.ProvisionalCodexThread == null)
                 SaveSelection(previous);
-            return (attempt.CreatedId ?? (recover ? Settings.ConversationId : null), LauncherConnected ? null : Message);
+            return (attempt.CreatedId ?? (recover ? Settings.ConversationId : null), LauncherConnected ? (UiMessage?)null : CurrentMessage);
         }
         finally
         {
@@ -121,16 +121,16 @@ internal sealed partial class SetupController
         }
     }
 
-    async Task<string?> FinishCancellationAsync(LauncherAttempt attempt, ChatSelection? previous)
+    async Task<UiMessage?> FinishCancellationAsync(LauncherAttempt attempt, ChatSelection? previous)
     {
-        string? error = ConnectionNeedsAttention && !_cancelledByUser ? Message : null;
+        UiMessage? error = ConnectionNeedsAttention && !_cancelledByUser ? CurrentMessage : (UiMessage?)null;
         if (attempt.Create && attempt.CreatedId == null && Settings.ProvisionalCodexThread == null &&
             services?.Pending is { Kind: "introduction", MayHaveSent: true } pending)
         {
             error = UnconfirmedCreationMessage(pending);
         }
         if (State != ConnectionState.Disconnected) await RestartConnectionAsync(disconnect: true);
-        if (State != ConnectionState.Disconnected) return Message;
+        if (State != ConnectionState.Disconnected) return CurrentMessage;
         if (attempt.Create && attempt.CreatedId == null && Settings.ConversationId == null && Settings.ProvisionalCodexThread == null)
         {
             if (previous is { Id: not null })
@@ -140,13 +140,13 @@ internal sealed partial class SetupController
             }
             else ApplySettings(Settings with { NewChatPending = false, ConversationTitle = null, ConversationTitlePending = false });
         }
-        Set(ConnectionState.Disconnected, error ?? (attempt.CreatedId != null ? "Chat created. Disconnected." : "Connection cancelled. Disconnected."));
+        Set(ConnectionState.Disconnected, error ?? (attempt.CreatedId != null ? UiMessage.Resource("ChatCreatedState") : UiMessage.Resource("ConnectionCancelled")));
         return error;
     }
 
-    static string UnconfirmedCreationMessage(ServiceRequest request)
+    static UiMessage UnconfirmedCreationMessage(ServiceRequest request)
     {
-        const string message = "Chat creation could not be confirmed. The request was not repeated.";
-        return request.ConversationId == null ? message : message + " Conversation ID: " + request.ConversationId + ".";
+        var message = UiMessage.Resource("CreationUnconfirmed");
+        return request.ConversationId == null ? message : UiMessage.Resource("MessageDetail", message, UiMessage.Resource("ConversationIdNotice", request.ConversationId));
     }
 }

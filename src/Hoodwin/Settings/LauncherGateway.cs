@@ -40,7 +40,7 @@ public partial class LauncherView
             var endpoint = claw ? OpenClawAccess.Endpoint(GatewayUrl.Text) : HermesAccess.Endpoint(GatewayUrl.Text);
             if (endpoint == null)
             {
-                notice = claw ? OpenClawAccess.AddressGuidance : HermesAccess.AddressGuidance;
+                notice = UiMessage.Resource(claw ? "ClawUrlRules" : "WebappUrlRules");
                 Render();
                 return;
             }
@@ -90,11 +90,11 @@ public partial class LauncherView
         if (gatewayScope == null) return;
         RestoreGatewaySelection();
         bool claw = Current is OpenClawProvider;
-        GatewayUrlLabel.Text = claw ? "Gateway URL" : "Server URL";
-        GatewayAgentLabel.Text = claw ? "Agent" : "Agent / Profile";
-        AutomationProperties.SetName(GatewayUrl, claw ? "OpenClaw Gateway WebSocket URL" : "Hermes Webapp URL");
-        AutomationProperties.SetName(GatewayAgents, claw ? "OpenClaw agent" : "Hermes profile");
-        AutomationProperties.SetName(GatewayLevels, claw ? "OpenClaw reasoning level" : "Hermes reasoning level");
+        GatewayUrlLabel.Text = claw ? UiLanguage.Get("GatewayUrl") : UiLanguage.Get("ServerUrl");
+        GatewayAgentLabel.Text = claw ? UiLanguage.Get("Agent") : UiLanguage.Get("AgentProfile");
+        AutomationProperties.SetName(GatewayUrl, claw ? UiLanguage.Get("WebSocketUrl") : UiLanguage.Get("HermesWebUrl"));
+        AutomationProperties.SetName(GatewayAgents, claw ? UiLanguage.Get("ClawAgent") : UiLanguage.Get("HermesProfile"));
+        AutomationProperties.SetName(GatewayLevels, claw ? UiLanguage.Get("ClawReasoning") : UiLanguage.Get("HermesReasoning"));
     }
 
     void RestoreGatewaySelection()
@@ -106,7 +106,8 @@ public partial class LauncherView
 
     void ClearGatewaySelection()
     {
-        selectedId = selectedClawSessionId = notice = null;
+        selectedId = selectedClawSessionId = null;
+        notice = null;
         // Clear the whole selection before another render can remember its fields.
         rendering = true;
         NewChat.IsChecked = false;
@@ -193,11 +194,11 @@ public partial class LauncherView
         bool forNew = Creating || id == null;
         if (hermesReading == null && rowReasoning?.Available != true) rowEffort = null;
         bool available = forNew ? channel.CanChooseEffort : rowReasoning?.Available == true;
-        const string defaultLabel = "Profile default";
+        string defaultLabel = UiLanguage.Get("ProfileDefault");
         var profileDefault = string.IsNullOrWhiteSpace(channel.ProfileDefaultEffort) ? defaultLabel :
             $"{defaultLabel} ({channel.ProfileDefaultEffort})";
         string[] levels = available ? [profileDefault, .. HermesProvider.Efforts] :
-            [!forNew && hermesReading != null ? "Reading…" : channel.ProfileReasoningUnknown ? "Support unknown" : "Unavailable"];
+            [!forNew && hermesReading != null ? UiLanguage.Get("Reading") : channel.ProfileReasoningUnknown ? UiLanguage.Get("SupportUnknown") : UiLanguage.Get("Unavailable")];
         if (!GatewayLevels.Items.Cast<object>().SequenceEqual(levels)) GatewayLevels.ItemsSource = levels;
         var level = forNew ? newEffort : rowEffort ?? rowReasoning?.Level;
         GatewayLevels.SelectedItem = available && HermesProvider.Efforts.Contains(level) ? level : levels[0];
@@ -226,9 +227,9 @@ public partial class LauncherView
     void ShowClawLevels(OpenClawReasoning? reasoning, string? draft, bool editable)
     {
         var reportedDefault = reasoning?.Level == null ? reasoning?.Effective : (GatewayAgents.SelectedItem as ProviderAgent)?.OpenClawReasoning?.Effective;
-        var inherited = reportedDefault == null ? "Agent default" : $"Agent default ({reportedDefault})";
+        var inherited = reportedDefault == null ? UiLanguage.Get("AgentDefault") : UiLanguage.Get("AgentDefault") + $" ({reportedDefault})";
         var levels = reasoning?.Levels ?? [];
-        object[] labels = levels.Length > 0 ? [inherited, .. levels] : [reasoning?.Effective ?? "Unavailable"];
+        object[] labels = levels.Length > 0 ? [inherited, .. levels] : [reasoning?.Effective ?? UiLanguage.Get("Unavailable")];
         var current = draft ?? reasoning?.Level;
         object selected = labels[0];
         if (current != null && current != OpenClawReasoning.Reset)

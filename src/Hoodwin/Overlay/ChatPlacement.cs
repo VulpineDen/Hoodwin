@@ -119,7 +119,7 @@ internal sealed class ChatPlacementController
         if (!canceled && current.Moved && window.IsVisible && context() is { } value && value.Area == current.Area && value.Scale == current.Scale) {
             try { settings.SetChatPlacement(current.Position, current.HeightDip); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-                window.ShowPlacementError("Could not save chat placement. " + ex.Message);
+                window.ShowPlacementError(UiMessage.WithDetail("SaveChatPos", ex).ToString());
             }
         }
         Place(); moved();

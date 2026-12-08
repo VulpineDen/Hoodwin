@@ -8,6 +8,13 @@ internal class HoodwinForm : Form
 
     public HoodwinForm() => Icon = ApplicationIcon;
 
+    internal void Localize(Action update)
+    {
+        update();
+        UiLanguage.Current.Changed += update;
+        Disposed += (_, _) => UiLanguage.Current.Changed -= update;
+    }
+
     protected void PositionOver(Form? owner, Size preferredSizeDip, Size minimumSizeDip)
     {
         var work = Screen.FromControl(owner ?? this).WorkingArea;

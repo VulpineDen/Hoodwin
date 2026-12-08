@@ -37,7 +37,7 @@ internal static class PublicReplyImages
         var endpoint = context.DnsEndPoint;
         var addresses = await Dns.GetHostAddressesAsync(endpoint.Host, token);
         var allowed = addresses.Where(IsPublic).ToArray();
-        if (allowed.Length == 0) throw new HttpRequestException("The image address is not publicly routable.");
+        if (allowed.Length == 0) throw UiMessage.Resource("ImageNonPublic").AsException(text => new HttpRequestException(text));
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
         try {
             await socket.ConnectAsync(allowed, endpoint.Port, token);
@@ -132,7 +132,7 @@ internal static class PublicReplyImages
                 int n;
                 while ((n = await stream.ReadAsync(buffer, deadline.Token)) > 0)
                 {
-                    if (output.Length + n > ImageSelection.MaxBytes) throw new InvalidDataException("Image is too large.");
+                    if (output.Length + n > ImageSelection.MaxBytes) throw UiMessage.Resource("BigReplyImage").AsException(text => new InvalidDataException(text));
                     output.Write(buffer, 0, n);
                 }
                 return await Task.Run(() => ReceivedImage.FromBytes(source.Id, output.ToArray()), deadline.Token);

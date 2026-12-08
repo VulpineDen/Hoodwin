@@ -7,13 +7,13 @@ internal readonly record struct ActivitySignal(AgentActivity Kind, string? ItemI
 
     public string? Describe(string name) => Kind switch
     {
-        AgentActivity.Thinking => $"{name} is thinking…",
-        AgentActivity.Writing => $"{name} is writing…",
-        AgentActivity.SearchingWeb => $"{name} is searching the web…",
-        AgentActivity.GeneratingImage => $"{name} is generating an image…",
-        AgentActivity.Analyzing => $"{name} is analyzing…",
-        AgentActivity.EditingFiles => $"{name} is editing files…",
-        AgentActivity.RunningCommand => $"{name} is running a command…",
+        AgentActivity.Thinking => UiLanguage.Format("Thinking", name),
+        AgentActivity.Writing => UiLanguage.Format("Writing", name),
+        AgentActivity.SearchingWeb => UiLanguage.Format("SearchingWeb", name),
+        AgentActivity.GeneratingImage => UiLanguage.Format("GeneratingImage", name),
+        AgentActivity.Analyzing => UiLanguage.Format("Analyzing", name),
+        AgentActivity.EditingFiles => UiLanguage.Format("EditingFiles", name),
+        AgentActivity.RunningCommand => UiLanguage.Format("RunningCommand", name),
         _ => null
     };
 }

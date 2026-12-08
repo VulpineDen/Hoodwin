@@ -7,7 +7,7 @@ internal interface ISetupBrowser : IDisposable
     Task NavigateAsync(string url, CancellationToken token);
     Task<PageSnapshot> ReadAsync(CancellationToken token);
     Task<PageSnapshot> ReadMetadataAsync(CancellationToken token) => ReadAsync(token);
-    Task SignOutAsync(CancellationToken token) => throw new NotSupportedException("This browser cannot sign out of ChatGPT.");
+    Task SignOutAsync(CancellationToken token) => throw UiMessage.Resource("CannotSignOutWeb").AsException(text => new NotSupportedException(text));
     void ShowSignIn();
     Task ShowSignInFormAsync() { ShowSignIn(); return Task.CompletedTask; }
     bool SignInVisible => true;
@@ -44,19 +44,21 @@ internal sealed class ChatGptProvider : ITransportProvider
         Task.FromResult<IReadOnlyList<ProviderAgent>>([]);
     public string? ParseConversationId(string input) => ParseId(input);
 
-    public string DescribeProgress(ServiceProgress progress)
+    public UiMessage DescribeProgress(ServiceProgress progress)
     {
-        var check = progress.Kind switch { "introduction" => "new chat introduction", "game_end" => "session-end report",
-            "game" => "game-session check", _ => "connection check" };
-        return progress.Phase switch
+        var check = UiMessage.Resource(progress.Kind switch
         {
-            ServicePhase.Preparing => "Preparing the " + check + "…",
-            ServicePhase.WaitingForSend => "Preparing the " + check + ": waiting for ChatGPT's Send button…",
-            ServicePhase.Sending => "Sending the " + check + "…",
-            ServicePhase.ConfirmingSubmission => "Confirming that ChatGPT received the " + check + "…",
-            ServicePhase.WaitingForResponse => "The " + check + " was received. Waiting for ChatGPT's completed response…",
-            _ => "Observing the current " + check + "…"
-        };
+            "introduction" => "IntroCheck", "game_end" => "EndReport", "game" => "GameCheck", _ => "ConnectionCheckName"
+        });
+        return UiMessage.Resource(progress.Phase switch
+        {
+            ServicePhase.Preparing => "ProgressPrepare",
+            ServicePhase.WaitingForSend => "ProgressWaitSend",
+            ServicePhase.Sending => "ProgressSend",
+            ServicePhase.ConfirmingSubmission => "ProgressConfirm",
+            ServicePhase.WaitingForResponse => "ProgressReceived",
+            _ => "ProgressObserve"
+        }, check);
     }
 
     public static string? ParseId(string value)
@@ -79,9 +81,9 @@ internal sealed class ChatGptProvider : ITransportProvider
         {
             var draft = page.ServiceDraft;
             if (draft == null || !(draft.IsRequestedIntroduction || await draft.MatchesLocalRequestAsync(dataDirectory, token)))
-                throw new DestinationUnavailableException("The new-chat page contains a draft or attachment. It was preserved. Select an existing chat instead.");
+                throw UiMessage.Resource("WebDraftExists").AsException(text => new DestinationUnavailableException(text));
             if (!explicitCreation)
-                throw new DestinationUnavailableException("A Hoodwin draft is on the new-chat page. Select + New chat and press FOX IT! to start a fresh connection.");
+                throw UiMessage.Resource("WebHoodwinDraft").AsException(text => new DestinationUnavailableException(text));
             replaceDraftKey = draft.Key;
         }
         return replaceDraftKey;
@@ -148,14 +150,14 @@ internal sealed class ChatGptProvider : ITransportProvider
             var id = path.StartsWith("/c/", StringComparison.Ordinal) ? ParseId(path["/c/".Length..]) : null;
             return new(page.State, page.Chats, id, path.Length == 0, page.PageTitle, page.ErrorMessage, page.WaitingForThread);
         }
-        public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null)
+        public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<UiMessage>? status = null)
         {
             if (scope != SignedInAccount || (id != null && ParseId(id) != id))
-                throw new DestinationUnavailableException("The selected ChatGPT destination is invalid. Choose a chat again.");
+                throw UiMessage.Resource("BadChatDestination").AsException(text => new DestinationUnavailableException(text));
             host.HideSignIn();
-            status?.Invoke("Opening the selected ChatGPT page…");
+            status?.Invoke(UiMessage.Resource("OpenWebChat"));
             await host.NavigateAsync(id == null ? "https://chatgpt.com/" : "https://chatgpt.com/c/" + id, token);
-            status?.Invoke("Waiting for the ChatGPT session and message composer…");
+            status?.Invoke(UiMessage.Resource("WebComposerWait"));
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var timeout = recognitionTimeout ?? TimeSpan.FromSeconds(DefaultRecognitionTimeoutSeconds);
             while (true)

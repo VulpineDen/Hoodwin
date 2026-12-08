@@ -37,13 +37,13 @@ internal static class ScreenshotCapture
             !Native.IsWindowVisible(target.Handle) || Native.IsIconic(target.Handle) ||
             !Native.GetClientRect(target.Handle, out var rect)) {
             trace?.Invoke(phase + "-invalid-target", IntPtr.Zero, null);
-            throw new InvalidOperationException("Focus the attached, restored game before capturing.");
+            throw UiMessage.Resource("CaptureFocus").AsException(text => new InvalidOperationException(text));
         }
         var bounds = Native.ClientRectangleOnScreen(target.Handle, rect)
-            ?? throw new IOException("The game client position is unavailable.");
+            ?? throw UiMessage.Resource("NoGamePosition").AsException(text => new IOException(text));
         if (!ValidBounds(bounds, Screen.AllScreens.Select(s => s.Bounds))) {
             trace?.Invoke(phase + "-invalid-bounds", IntPtr.Zero, bounds);
-            throw new InvalidOperationException($"The game client must be nonempty and fully on screen (up to {ImageSelection.MaxImageMegapixels} million pixels).");
+            throw UiMessage.Resource("CaptureOffscreen", ImageSelection.MaxImageMegapixels).AsException(text => new InvalidOperationException(text));
         }
         // Include other overlays exactly as displayed inside the game's client area.
         // Foreground/identity/geometry checks constrain capture, not window opacity.
@@ -58,12 +58,12 @@ internal static class ScreenshotCapture
         if (!HdrNative.RequiresHdr(bounds)) {
             // Check foreground and geometry again after probing the display mode.
             var source = Capture(target, processes, trace, forSelection: true);
-            if (HdrNative.RequiresHdr(bounds)) throw new IOException("The display HDR mode changed during capture. Capture again.");
+            if (HdrNative.RequiresHdr(bounds)) throw UiMessage.Resource("HdrChanged").AsException(text => new IOException(text));
             return new(source);
         }
-        if (!Screen.AllScreens.Any(s => s.Bounds.Contains(bounds))) throw new IOException("HDR capture requires the game to fit on one monitor.");
+        if (!Screen.AllScreens.Any(s => s.Bounds.Contains(bounds))) throw UiMessage.Resource("OneMonitor").AsException(text => new IOException(text));
         var frame = HdrNative.Capture(bounds);
-        if (Bounds(target, processes, "after-copy", trace) != bounds) throw new IOException("The game moved or lost focus during capture. Capture again.");
+        if (Bounds(target, processes, "after-copy", trace) != bounds) throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
         trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
         return new(frame);
     }
@@ -84,7 +84,7 @@ internal static class ScreenshotCapture
                 } finally { graphics.ReleaseHdc(destination); }
             } finally { ReleaseDC(IntPtr.Zero, screen); }
         }
-        if (Bounds(target, processes, "after-copy", trace) != bounds) throw new IOException("The game moved or lost focus during capture. Capture again.");
+        if (Bounds(target, processes, "after-copy", trace) != bounds) throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
         var image = forSelection ? ScreenshotEncoding.SelectionSource(bitmap) : ScreenshotEncoding.Encode(bitmap, "game");
         trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
         return image;

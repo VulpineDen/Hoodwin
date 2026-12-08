@@ -41,14 +41,14 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         if (File.Exists(path))
         {
             journal = JsonSerializer.Deserialize<ServiceJournal>(File.ReadAllText(path))
-                ?? throw new InvalidDataException("Empty service journal.");
+                ?? throw UiMessage.Resource("JournalEmpty").AsException(text => new InvalidDataException(text));
             if (journal.Endings == null || journal.Endings.Any(e => e == null || string.IsNullOrWhiteSpace(e.Context) || string.IsNullOrWhiteSpace(e.SessionId) ||
                 (e.Chat != null && HoodwinSettings.ParseConversation(e.Chat) != e.Chat)))
                 throw new InvalidDataException("Invalid session-end journal. Preserve it for recovery.");
             if (journal.Pending is { } p && (!Guid.TryParseExact(p.Id, "N", out _) ||
                 p.Kind is not ("connection" or "game" or "game_end" or "introduction") || string.IsNullOrWhiteSpace(p.Text) ||
                 p.Scope?.AcceptsConversationId(p.ConversationId) != true))
-                throw new InvalidDataException("Invalid service journal. Preserve it for recovery.");
+                throw UiMessage.Resource("BadServiceLog").AsException(text => new InvalidDataException(text));
         }
         loaded = true;
     }
@@ -56,7 +56,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public async Task RecoverPendingAsync(CancellationToken token, Action<ServiceProgress>? progress = null)
     {
         Load();
-        if (Pending != null) throw new IOException("Previous service requests are not resumed. Press FOX IT! before attaching again.");
+        if (Pending != null) throw UiMessage.Resource("NotResumed").AsException(text => new IOException(text));
         await Task.CompletedTask;
     }
 
@@ -90,7 +90,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public Task<ServiceReceipt> IntroduceAsync(HandshakeDeadline deadline, Action<ServiceProgress> progress, string? replaceDraftKey, string? chat = null)
     {
         Load();
-        if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!.");
+        if (Pending != null) throw UiMessage.Resource("PreviousService").AsException(text => new InvalidOperationException(text));
         var text = Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id ? AcknowledgedIntroduction : Introduction;
         var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", text, chat)
             { Scope = Scope, ReplaceDraftKey = replaceDraftKey };
@@ -105,7 +105,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         var context = game?.ContextKey ?? "connection";
         if (Pending != null)
         {
-            throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!; it will not be read or resent.");
+            throw UiMessage.Resource("PreviousServiceNoRepeat").AsException(text => new InvalidOperationException(text));
         }
         if (game == null && IsVerified(chat)) return chat!;
         if (game != null && !NeedsGame(chat, game)) return chat!;
@@ -176,7 +176,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         if (request.Kind == "introduction") return receipt;
         var name = AgentIdentity.Validate(receipt.AgentName);
         if (requireName && name == null)
-            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Press FOX IT!.");
+            throw UiMessage.Resource("BadServiceName").AsException(text => new ServiceResponseException(text));
         verifiedChat = receipt.ConversationId;
         if (request.Kind == "game") refreshGame = false;
         identityChat = receipt.ConversationId;

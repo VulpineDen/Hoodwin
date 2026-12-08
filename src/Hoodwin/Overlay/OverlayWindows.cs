@@ -39,15 +39,14 @@ internal sealed partial class ChatOverlay : W.Window
     internal Func<bool>? RestoreTextPresentationAllowed { get; set; }
     internal Action? BeforeNativeReveal { get; set; }
     internal Func<bool>? MayFocusAfterPresentation { get; set; }
-    readonly C.CheckBox experimentalText = new() { Content = "Coloured emoji", FontSize = OptionFontSizeDip,
+    readonly C.CheckBox experimentalText = new() { Content = UiLanguage.Get("ColourEmoji"), FontSize = OptionFontSizeDip,
         Margin = RenderOptionMargin };
     readonly C.Primitives.Thumb dragHeader = new() { Name = "ChatDragHeader", Cursor = I.Cursors.Arrow, Focusable = false,
         Margin = new W.Thickness(-DragInsetHorizontalDip, -DragInsetTopDip, HeaderControlSpacingDip, -DragInsetBottomDip) };
     readonly C.Primitives.Thumb heightGrip = new() { Name = "ChatHeightGrip", Focusable = false,
         Cursor = I.Cursors.SizeNS, VerticalAlignment = W.VerticalAlignment.Bottom };
-    readonly C.CheckBox autoScroll = new() { Content = "Auto-scroll", IsChecked = true, FontSize = OptionFontSizeDip,
-        VerticalAlignment = W.VerticalAlignment.Center, Margin = new W.Thickness(0, 0, HeaderControlSpacingDip, 0),
-        ToolTip = "Scroll to the latest content when sending a message or receiving a response." };
+    readonly C.CheckBox autoScroll = new() { Content = UiLanguage.Get("AutoScroll"), IsChecked = true, FontSize = OptionFontSizeDip,
+        VerticalAlignment = W.VerticalAlignment.Center, Margin = new W.Thickness(0, 0, HeaderControlSpacingDip, 0) };
     public event Action? CloseRequested;
     public event Action<ChatTurn, ResponseImage>? ImageOpenRequested;
     public void SetImageViewing(bool value) => history.SetImageViewing(value);
@@ -85,7 +84,7 @@ internal sealed partial class ChatOverlay : W.Window
         experimentalMode = controller.Settings.ExperimentalTextRender;
         history.CopyFailed += message => status.Text = message;
         history.ImageOpenRequested += (turn, image) => ImageOpenRequested?.Invoke(turn, image);
-        Title = "Hoodwin chat"; Width = PanelWidthDip; Height = ChatPlacement.MinimumHeightDip;
+        Width = PanelWidthDip; Height = ChatPlacement.MinimumHeightDip;
         WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
         AllowsTransparency = true; Background = M.Brushes.Transparent; ShowInTaskbar = false;
         SourceInitialized += (_, _) => {
@@ -99,8 +98,22 @@ internal sealed partial class ChatOverlay : W.Window
         var root = new C.Grid { Margin = OverlayChrome.DialogInset };
         foreach (var height in new[] { W.GridLength.Auto, new W.GridLength(1, W.GridUnitType.Star), W.GridLength.Auto, W.GridLength.Auto }) root.RowDefinitions.Add(new() { Height = height });
         var header = new C.DockPanel { Margin = OverlayChrome.HeaderMargin };
-        var close = new C.Button { Content = "Close  ·  Esc", Padding = OverlayChrome.CompactButtonPadding,
+        var close = new C.Button { Padding = OverlayChrome.CompactButtonPadding,
             Style = (W.Style)FindResource("OverlayDismissButton") };
+        void LocalizeControls()
+        {
+            Title = UiLanguage.Get("ChatTitle");
+            close.Content = UiLanguage.Get("Close") + "  ·  Esc";
+            historyRetry.Content = UiLanguage.Get("RetryStorage");
+            experimentalText.Content = UiLanguage.Get("ColourEmoji");
+            autoScroll.Content = UiLanguage.Get("AutoScroll");
+            autoScroll.ToolTip = UiLanguage.Get("AutoScrollHelp");
+            removeAttachment.ToolTip = UiLanguage.Get("RemoveImage");
+            heightGrip.ToolTip = UiLanguage.Get("ResizeChat");
+        }
+        LocalizeControls();
+        UiLanguage.Current.Changed += LocalizeControls;
+        Closed += (_, _) => UiLanguage.Current.Changed -= LocalizeControls;
         close.Click += (_, _) => CloseRequested?.Invoke(); C.DockPanel.SetDock(close, C.Dock.Right); header.Children.Add(close);
         var dragSurface = new W.FrameworkElementFactory(typeof(C.Border)); dragSurface.SetValue(C.Border.BackgroundProperty, M.Brushes.Transparent);
         dragSurface.SetValue(C.Border.PaddingProperty, new W.Thickness(DragInsetHorizontalDip, DragInsetTopDip, DragInsetHorizontalDip, DragInsetBottomDip));
@@ -150,14 +163,14 @@ internal sealed partial class ChatOverlay : W.Window
         autoScroll.Checked += (_, _) => SetAutoScroll(); autoScroll.Unchecked += (_, _) => SetAutoScroll();
         send.Padding = ActionButtonPadding; send.Click += async (_, _) => await SendComposerAsync();
         C.DockPanel.SetDock(send, C.Dock.Right); actions.Children.Add(send);
-        retry.Content = "Connect"; retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
+        retry.Content = UiLanguage.Get("Connect"); retry.Padding = ActionButtonPadding; retry.Click += async (_, _) => await RetryComposerAsync();
         actions.Children.Add(retry); bottom.Children.Add(actions); C.Grid.SetRow(bottom, 3); root.Children.Add(bottom);
-        historyRetry.Content = "Retry history storage"; historyRetry.Margin = HistoryRetryMargin;
+        historyRetry.Content = UiLanguage.Get("RetryStorage"); historyRetry.Margin = HistoryRetryMargin;
         historyRetry.Click += async (_, _) => { if (controller.Conversation != null) await controller.Conversation.Buffer.TrimAsync(retry: true); Render(); };
         actions.Children.Add(historyRetry);
         // The grip occupies the existing bottom inset, outside the composer and action buttons.
         heightGrip.Style = (W.Style)FindResource("ChatHeightGripStyle");
-        W.Automation.AutomationProperties.SetName(heightGrip, "Resize chat height");
+        W.Automation.AutomationProperties.SetName(heightGrip, UiLanguage.Get("ResizeChat"));
         var panel = new C.Grid();
         panel.Children.Add(root); panel.Children.Add(heightGrip);
         C.Panel.SetZIndex(chatBackground, -1);
@@ -233,7 +246,7 @@ internal sealed partial class ChatOverlay : W.Window
         bool prepareContent = opening && (history.NeedsInitialPresentation || nativePresentationPending);
         // Show may raise a retained surface. Keep it clipped until its content and window order are ready.
         if (prepareContent || opening && BeforeNativeReveal != null)
-            Native.ClipUntilPresented(new WindowInteropHelper(this).EnsureHandle(), "chat window");
+            Native.ClipUntilPresented(new WindowInteropHelper(this).EnsureHandle(), UiMessage.Resource("DisplayChatWindow"));
         if (prepareContent) {
             preparingNativeShow = true; nativePresentationPending = true; presentationVersion++;
             if (!textPresentationPending) history.PrepareInitialPresentation(resume: true);
@@ -253,14 +266,14 @@ internal sealed partial class ChatOverlay : W.Window
         try { controller.SetChatAutoScroll(autoScroll.IsChecked == true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             autoScroll.IsChecked = controller.Settings.ChatAutoScrollEnabled;
-            status.Text = "Could not save auto-scroll preference. " + ex.Message;
+            status.Text = UiMessage.WithDetail("SaveScrollError", ex).ToString();
         }
     }
     void SetExperimentalText()
     {
         if (renderingOptions) return;
         try { controller.SetExperimentalTextRender(experimentalText.IsChecked == true); Render(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Render(); status.Text = "Could not save the Coloured emoji setting. " + ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Render(); status.Text = UiMessage.WithDetail("SaveEmojiError", ex).ToString(); }
     }
     void RefreshTextPresentation()
     {
@@ -297,17 +310,17 @@ internal sealed partial class ChatOverlay : W.Window
         if (controller.ConnectionNeedsAttention)
             status.Text = controller.Message;
         else if (conversation?.Waiting is { } waiting && conversation.Pending == null)
-            status.Text = waiting.Turn.SubmissionError ?? "Message queued.";
+            status.Text = waiting.Turn.SubmissionError ?? UiLanguage.Get("Queued");
         else if (controller.State != ConnectionState.Ready && controller.Message.Length > 0)
             status.Text = controller.Message;
         else if (conversation?.Pending != null && controller.Busy)
-            status.Text = "You can close chat and return later.";
+            status.Text = UiLanguage.Get("CloseChatLater");
         else
-            status.Text = controller.GameReady ? "Ready · " + controller.Games?.Current?.Name + " · " +
-                (controller.Settings.UseCtrlEnterToSend ? "Enter inserts a newline" : "Shift+Enter inserts a newline") :
-                "Attach to a game to open its chat.";
+            status.Text = controller.GameReady ? UiLanguage.Get("Ready") + " · " + controller.Games?.Current?.Name + " · " +
+                (controller.Settings.UseCtrlEnterToSend ? UiLanguage.Format("Newline", "Enter") : UiLanguage.Format("Newline", "Shift+Enter")) :
+                UiLanguage.Get("ChatOpenAttach");
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
-        if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + archiveNotice + " Open Preferences > Memory to retry.";
+        if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + UiLanguage.Format("MessageDetail", archiveNotice, UiLanguage.Get("ArchiveRetry"));
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;
         if (conversation?.RestartNotice is { } notice) status.Text += "\n" + notice;
         RenderAttachment();
@@ -373,7 +386,7 @@ internal abstract class PassiveOverlay : W.Window
     {
         if (IsVisible) return;
         // Hold the layered HWND until WPF has submitted the new content and bounds.
-        Native.ClipUntilPresented(Handle, "overlay notice");
+        Native.ClipUntilPresented(Handle, UiMessage.Resource("DisplayNotice"));
         int version = ++presentationVersion;
         Show();
         ApplyPlacement();
@@ -437,15 +450,20 @@ internal sealed class StatusToast : PassiveOverlay
     readonly C.TextBlock text = new() { TextWrapping = W.TextWrapping.Wrap, FontSize = MessageFontSizeDip, Foreground = OverlayChrome.Text, Margin = TextInset };
     public StatusToast() : base(NoticeAnchor.TopCenter)
     {
+        UiLanguage.Current.Changed += RefreshNotice;
+        Closed += (_, _) => UiLanguage.Current.Changed -= RefreshNotice;
         Width = PanelWidthDip; Height = PanelHeightDip;
         Content = new C.Border { CornerRadius = PanelCorners, Background = OverlayChrome.PanelBackground,
             BorderBrush = OverlayChrome.PanelBorder, BorderThickness = OverlayChrome.PanelBorderThickness, Child = text };
     }
-    public void SetText(string value) => text.Text = value;
+    UiMessage notice;
+    public void SetText(UiMessage value) { notice = value; RefreshNotice(); }
+    void RefreshNotice() => text.Text = notice.ToString();
     internal void FitContent(W.Size available)
     {
         Width = Math.Min(PanelWidthDip, available.Width);
-        Height = Math.Min(PanelHeightDip, available.Height);
+        text.Measure(new W.Size(Width, double.PositiveInfinity));
+        Height = Math.Min(Math.Max(PanelHeightDip, text.DesiredSize.Height), available.Height);
     }
 }
 
@@ -487,7 +505,7 @@ internal sealed class ResponseToast : PassiveOverlay
         const int initialHeightDip = 140;
         text.ContentChanged += QueueContentRefresh;
         text.SizeChanged += (_, _) => QueueContentRefresh();
-        Title = "Hoodwin response"; Width = PanelWidthDip; Height = initialHeightDip;
+        SetBinding(TitleProperty, UiLanguage.Binding("ResponseTitle")); Width = PanelWidthDip; Height = initialHeightDip;
         FontFamily = new M.FontFamily("Segoe UI");
         var grid = new C.Grid { Margin = new W.Thickness(HorizontalInsetDip, VerticalInsetDip, HorizontalInsetDip, VerticalInsetDip) };
         grid.RowDefinitions.Add(new() { Height = W.GridLength.Auto });
@@ -505,7 +523,8 @@ internal sealed class ResponseToast : PassiveOverlay
         surface.Children.Add(new C.Decorator { Margin = OverlayChrome.PanelBorderThickness, Child = grid });
         Content = surface;
         IsVisibleChanged += (_, _) => { if (!IsVisible) ReleaseContent(); UpdateMotion(); };
-        Closed += (_, _) => { ReleaseContent(); UpdateMotion(); };
+        UiLanguage.Current.Changed += QueueContentRefresh;
+        Closed += (_, _) => { UiLanguage.Current.Changed -= QueueContentRefresh; ReleaseContent(); UpdateMotion(); };
         background.SizeChanged += (_, _) => UpdateMotion();
     }
     internal W.Size FitIn(Rectangle client, ResponsePopupPosition position)
@@ -542,8 +561,8 @@ internal sealed class ResponseToast : PassiveOverlay
         refreshContent = () => Present(turn, receiving, hotkey, availableWidth, availableHeight, agentName, buffer, experimentalTextRender);
         media.Present(turn.ResponseImages, buffer?.Images, turn.ProviderDisplayName);
         var name = turn.AgentName ?? agentName;
-        heading.Text = turn.Failure != null ? "Hoodwin · Failed" : turn.Complete ? name + " · response complete" :
-            !receiving ? name + " · response interrupted" : turn.GenerationComplete ? name + " · receiving response…" : turn.ProgressText(name);
+        heading.Text = turn.Failure != null ? "Hoodwin · " + UiLanguage.Get("Failed") : turn.Complete ? UiLanguage.Format("ResponseComplete", name) :
+            !receiving ? UiLanguage.Format("ResponseInterrupted", name) : turn.GenerationComplete ? UiLanguage.Format("ResponseReceiving", name) : turn.ProgressText(name);
         const int minHeightDip = 120;
         const int maxHeightDip = 480;
         const double maxAvailableHeightFraction = 0.55;
@@ -555,11 +574,11 @@ internal sealed class ResponseToast : PassiveOverlay
         // especially when a long previous answer is replaced by a shorter image.
         body.InvalidateMeasure(); body.Measure(available); heading.Measure(available);
         var maxHeight = Math.Min(availableHeight, Math.Max(1, Math.Min(maxHeightDip, availableHeight * maxAvailableHeightFraction)));
-        footer.Text = !turn.Complete && !receiving ? hotkey + " · open chat to recover this response" : hotkey + " · open full chat";
+        footer.Text = UiLanguage.Format(!turn.Complete && !receiving ? "RecoverResponse" : "OpenFullChat", hotkey);
         footer.Measure(available);
         var naturalHeight = body.DesiredSize.Height + heading.DesiredSize.Height + footer.DesiredSize.Height + verticalChromeDip;
         if (naturalHeight > maxHeight) {
-            footer.Text = "Showing latest content · " + footer.Text; footer.Measure(available);
+            footer.Text = UiLanguage.Format("LatestContent", footer.Text); footer.Measure(available);
             naturalHeight = body.DesiredSize.Height + heading.DesiredSize.Height + footer.DesiredSize.Height + verticalChromeDip;
         }
         var chromeHeight = heading.DesiredSize.Height + footer.DesiredSize.Height + verticalChromeDip;

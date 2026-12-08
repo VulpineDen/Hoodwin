@@ -221,7 +221,7 @@ internal static class Stage4SelfTest
         for (int i = 0; i < 200 && !ownerResponse.IsVisible; i++) await Task.Delay(10);
         Check($"owner displays stream on foreground target without taking focus (game foreground={Native.GetForegroundWindow() == game.Handle}, " +
             $"response visible={ownerResponse.IsVisible})", ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
-        Call("Notify", "Synthetic in-game notice", 2);
+        Call("Notify", Hoodwin.Tests.TestProgram.OverlayNotice("Synthetic in-game notice"), 2);
         var client = Native.ClientBounds(game.Handle)!.Value;
         Check("owner places both notices inside the full attached client before reveal",
             ownerStatus.IsVisible && Native.WindowBounds(ownerStatus.Handle) is { } statusFrame && client.Contains(statusFrame) &&
@@ -299,7 +299,7 @@ internal static class Stage4SelfTest
         owner.CloseChat();
         Check("closing chat returns focus and resumes mini window", !ownerChat.IsVisible && ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        Call("Notify", "Synthetic background notice", 2);
+        Call("Notify", Hoodwin.Tests.TestProgram.OverlayNotice("Synthetic background notice"), 2);
         Check("the background game keeps live response and newly shown status below the other window", !ownerChat.IsVisible &&
             ownerResponse.IsVisible && ownerStatus.IsVisible && controller.Busy && Native.GetForegroundWindow() == other.Handle &&
             Above(other.Handle, ownerResponse.Handle) && Above(ownerResponse.Handle, game.Handle) &&

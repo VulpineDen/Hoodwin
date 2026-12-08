@@ -17,6 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Hoodwin.Tests" />
+    <EmbeddedResource Include="Localization/*.json" WithCulture="false" LogicalName="Hoodwin.Localization.%(Filename)%(Extension)" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <EmbeddedResource Include="Assets/fox-image-placeholder.png" />
     <EmbeddedResource Include="Assets/openclaw-sign-in-mascot.png" />

@@ -187,7 +187,7 @@ internal static class Stage5SelfTest
         Native.SetForegroundWindow(game.Handle);
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target); Call("TrackVisibility");
         sends = browser.Sends;
-        Call("Notify", "SYNTHETIC_STATUS_CONTENT_NOT_FOR_LOG", 7);
+        Call("Notify", Hoodwin.Tests.TestProgram.OverlayNotice("SYNTHETIC_STATUS_CONTENT_NOT_FOR_LOG"), 7);
         response.Show();
         await Open();
         Check($"capture opens preview without Send (captures={captures}, visible={preview.IsVisible}, state={controller.State}, ready={controller.GameReady}, foregroundGame={Native.GetForegroundWindow() == game.Handle}, foregroundPreview={Native.GetForegroundWindow() == preview.Handle})", captures == 1 && preview.IsVisible && browser.Sends == sends && !chat.IsVisible && !response.IsVisible);

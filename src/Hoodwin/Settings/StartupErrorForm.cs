@@ -1,9 +1,8 @@
 internal sealed class StartupErrorForm : HoodwinForm
 {
     const int DialogPaddingDip = 18, MessageWidthDip = 400, MaxMessageHeightDip = 200, ButtonWidthDip = 84;
-    internal StartupErrorForm(string reason)
+    internal StartupErrorForm(UiMessage reason)
     {
-        Text = "Hoodwin — Automatic connection";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.CenterParent;
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
@@ -15,17 +14,24 @@ internal sealed class StartupErrorForm : HoodwinForm
         ForeColor = Color.White;
         var panel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new Padding(DialogPaddingDip) };
-        var heading = new Label { AutoSize = true, MaximumSize = new(MessageWidthDip, 0),
-            Text = "Hoodwin could not restore the connection automatically." };
-        var textSize = TextRenderer.MeasureText(reason, Font, new Size(MessageWidthDip, int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+        var heading = new Label { AutoSize = true, MaximumSize = new(MessageWidthDip, 0) };
         var message = new TextBox { ReadOnly = true, Multiline = true, BorderStyle = BorderStyle.None, BackColor = BackColor, ForeColor = ForeColor,
-            AccessibleName = "Connection error", Text = reason, Width = MessageWidthDip,
-            Height = Math.Clamp(textSize.Height + Font.Height, Font.Height, MaxMessageHeightDip),
-            ScrollBars = textSize.Height >= MaxMessageHeightDip ? ScrollBars.Vertical : ScrollBars.None,
+            Width = MessageWidthDip,
             Margin = new Padding(0, DialogPaddingDip, 0, DialogPaddingDip) };
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, Width = ButtonWidthDip,
+        var ok = new Button { DialogResult = DialogResult.OK, AutoSize = true, Width = ButtonWidthDip,
             Anchor = AnchorStyles.Right, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(0xFF, 0x9D, 0x43), ForeColor = BackColor };
+        Localize(() =>
+        {
+            Text = "Hoodwin — " + UiLanguage.Get("AutoConnection");
+            heading.Text = UiLanguage.Get("AutoRestoreFailed");
+            message.AccessibleName = UiLanguage.Get("ConnectionError");
+            message.Text = reason.ToString();
+            var size = TextRenderer.MeasureText(message.Text, Font, new Size(MessageWidthDip, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+            message.Height = Math.Clamp(size.Height + Font.Height, Font.Height, MaxMessageHeightDip);
+            message.ScrollBars = size.Height >= MaxMessageHeightDip ? ScrollBars.Vertical : ScrollBars.None;
+            ok.Text = UiLanguage.Get("Understood");
+        });
         panel.Controls.AddRange([heading, message, ok]);
         Controls.Add(panel);
         AcceptButton = CancelButton = ok;

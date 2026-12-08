@@ -2,7 +2,7 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-internal sealed class HermesRefusal(string method, string reason) : IOException($"Hermes refused {method} ({reason}).")
+internal sealed class HermesRefusal(string method, string reason) : LocalizedIOException(UiMessage.Resource("DeniedMethod", "Hermes", method, reason))
 {
     public string Reason { get; } = reason;
 }
@@ -40,7 +40,7 @@ internal sealed class HermesRpc : IDisposable
     public async Task<JsonElement> DescribeAsync(CancellationToken token)
     {
         var hello = await ready.Task.WaitAsync(token);
-        if (!hello.Flag("session_authority")) throw new IOException("This endpoint does not own Hermes Gateway sessions. Select the Gateway Webapp.");
+        if (!hello.Flag("session_authority")) throw UiMessage.Resource("HermesAuthority").AsException(text => new IOException(text));
         var description = await CallAsync("runtime.describe", new { }, token);
         var capabilities = description.Member("capabilities");
         var sources = description.Member("session_create").Member("sources");
@@ -48,13 +48,13 @@ internal sealed class HermesRpc : IDisposable
         if (capabilities.ValueKind != JsonValueKind.Array || sources.ValueKind != JsonValueKind.Array ||
             required.Except(capabilities.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString())).Any() ||
             !sources.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == "gui"))
-            throw new IOException("Hermes Gateway lacks the session listing, persistent creation or owned-turn capabilities Hoodwin requires.");
+            throw UiMessage.Resource("HermesCapabilities").AsException(text => new IOException(text));
         return description;
     }
 
     public async Task<JsonElement> CallAsync(string method, object parameters, CancellationToken token)
     {
-        if (Closed) throw new IOException("The Hermes Gateway connection was closed.");
+        if (Closed) throw UiMessage.Resource("HermesClosed").AsException(text => new IOException(text));
         var id = ++next;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { jsonrpc = "2.0", id, method, @params = parameters }, Wire);
         var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,7 +89,7 @@ internal sealed class HermesRpc : IDisposable
                 {
                     part = await socket.ReceiveAsync(chunk.AsMemory(), lifetime.Token);
                     if (part.MessageType != WebSocketMessageType.Text || frame.Length + part.Count > MaxFrameBytes)
-                        throw new IOException("The Hermes socket closed or returned an invalid frame.");
+                        throw UiMessage.Resource("HermesBadSocket").AsException(text => new IOException(text));
                     frame.Write(chunk, 0, part.Count);
                 } while (!part.EndOfMessage);
                 using var document = JsonDocument.Parse(frame.GetBuffer().AsMemory(0, (int)frame.Length));
@@ -108,7 +108,7 @@ internal sealed class HermesRpc : IDisposable
         finally
         {
             Closed = true;
-            var error = new IOException("The Hermes Gateway connection ended.");
+            var error = UiMessage.Resource("HermesEnded").AsException(text => new IOException(text));
             ready.TrySetException(error);
             foreach (var pending in calls.Values) pending.TrySetException(error);
             Ended?.Invoke();

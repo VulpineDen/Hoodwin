@@ -19,7 +19,7 @@ internal sealed partial class SetupBrowser
     void PresentSignInWindow()
     {
         var owner = Application.OpenForms.OfType<LauncherForm>().FirstOrDefault(form => form.Visible);
-        PrepareSignInWindow("ChatGPT sign in", owner, PreferredSignInWindowSizeDip);
+        PrepareSignInWindow("ChatGPT", owner, PreferredSignInWindowSizeDip);
         UpdateSignInSite();
         if (owner != null) Show(owner); else Show();
         Activate();

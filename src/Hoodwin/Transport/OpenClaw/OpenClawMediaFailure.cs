@@ -2,33 +2,34 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 
-internal sealed class OpenClawMediaFailure(string message) : IOException(message)
+internal sealed class OpenClawMediaFailure(ImageNotice notice) : IOException(notice.Render())
 {
+    internal ImageNotice Notice => notice;
     const int MaxDiagnosticBytes = 4096;
     static readonly TimeSpan DiagnosticTimeout = TimeSpan.FromSeconds(3);
 
-    static string? KnownReason(string? code) => code switch
+    static string? KnownReasonKey(string? code) => code switch
     {
-        "outside-allowed-folders" => "Outside allowed folders",
-        "blocked-local-file" => "Blocked local file",
-        "file-not-found" => "File not found",
-        "artifact-file-expired" => "The attachment has expired",
-        "invalid-file" => "Invalid file",
-        "not-a-file" => "Not a file",
-        "unsupported-format" or "unsupported-media-type" => "Unsupported media format",
-        "file-too-large" => "File too large for delivery",
-        "invalid-reference" => "Invalid attachment reference",
-        "delivery-failed" => "Attachment delivery failed",
+        "outside-allowed-folders" => "OutsideMedia",
+        "blocked-local-file" => "BlockedFile",
+        "file-not-found" => "NoFile",
+        "artifact-file-expired" => "FileExpired",
+        "invalid-file" => "FileInvalid",
+        "not-a-file" => "NotFile",
+        "unsupported-format" or "unsupported-media-type" => "MediaUnsupported",
+        "file-too-large" => "FileTooBig",
+        "invalid-reference" => "BadRef",
+        "delivery-failed" => "MediaDeliveryFailed",
         _ => null
     };
 
-    internal static string AttachmentReason(string? code) =>
-        "Attachment unavailable · OpenClaw · " + (KnownReason(code) ?? "Attachment delivery failed");
+    internal static ImageNotice AttachmentReason(string? code) =>
+        new("AttachmentUnavailable", DetailKey: KnownReasonKey(code) ?? "MediaDeliveryFailed");
 
     internal static async Task<OpenClawMediaFailure> FromResponseAsync(HttpClient http, HttpRequestMessage original,
         HttpResponseMessage failed, bool assistantMedia, CancellationToken token)
     {
-        string? detail = null;
+        string? detail = null, detailKey = null;
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
         budget.CancelAfter(DiagnosticTimeout);
         try
@@ -47,7 +48,8 @@ internal sealed class OpenClawMediaFailure(string message) : IOException(message
                     if (metadata.Member("available").ValueKind == JsonValueKind.False)
                     {
                         var reason = metadata.Field("reason");
-                        detail = string.IsNullOrWhiteSpace(reason) ? KnownReason(metadata.Field("code")) ?? detail : reason;
+                        if (!string.IsNullOrWhiteSpace(reason)) detail = reason;
+                        else if (string.IsNullOrWhiteSpace(detail)) detailKey = KnownReasonKey(metadata.Field("code"));
                     }
                 }
             }
@@ -55,7 +57,7 @@ internal sealed class OpenClawMediaFailure(string message) : IOException(message
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
         catch (Exception ex) when (ex is HttpRequestException or IOException) { }
         token.ThrowIfCancellationRequested();
-        return new(GatewayResponseImages.DescribeFailure("OpenClaw", failed.StatusCode, detail));
+        return new(GatewayResponseImages.DescribeFailure("OpenClaw", failed.StatusCode, detail, detailKey));
     }
 
     static async Task<JsonElement> ReadJsonAsync(HttpContent content, CancellationToken token)

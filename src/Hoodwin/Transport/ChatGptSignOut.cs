@@ -23,7 +23,7 @@ internal sealed partial class SetupBrowser
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested && !token.IsCancellationRequested)
         {
-            throw new IOException("ChatGPT did not confirm sign-out in time. Try Sign Out again.");
+            throw UiMessage.Resource("WebSignOutTimeout").AsException(text => new IOException(text));
         }
         finally
         {
@@ -73,13 +73,13 @@ internal sealed partial class SetupBrowser
                     }
                     return;
                 case "verification":
-                    throw new IOException("ChatGPT requires browser verification to sign out. Retry after completing verification.");
+                    throw UiMessage.Resource("WebSignOutVerify").AsException(text => new IOException(text));
                 case "accountChoice":
-                    throw new IOException("ChatGPT requires an account choice to sign out. You can end the Hoodwin session in ChatGPT Settings → Security → Active sessions.");
+                    throw UiMessage.Resource("WebSignOutAccount").AsException(text => new IOException(text));
                 case "unknownConfirmation":
-                    throw new IOException("ChatGPT requires a sign-out confirmation that Hoodwin could not identify.");
+                    throw UiMessage.Resource("WebSignOutUnknown").AsException(text => new IOException(text));
                 case "error":
-                    throw new IOException("ChatGPT reported an error during sign-out. Try again.");
+                    throw UiMessage.Resource("WebSignOutError").AsException(text => new IOException(text));
             }
             if (action is "openMenu" or "findLogout" && menuWait.Elapsed >= TimeSpan.FromSeconds(menuWaitSeconds))
             {
@@ -126,12 +126,12 @@ internal sealed partial class SetupBrowser
                     }
                 }
                 if (state == "account") break;
-                if (state == "verification") throw new IOException("ChatGPT requires browser verification to check sign-out.");
-                if (state == "error") throw new IOException("ChatGPT reported an error while checking sign-out.");
+                if (state == "verification") throw UiMessage.Resource("WebVerifyOut").AsException(text => new IOException(text));
+                if (state == "error") throw UiMessage.Resource("WebCheckOutError").AsException(text => new IOException(text));
                 await Task.Delay(LogoutPollIntervalMs, token);
             }
             if (!allowPropagation || attempt >= maxFreshChecks)
-                throw new IOException("ChatGPT still shows a signed-in account after sign-out. Check the account before retrying.");
+                throw UiMessage.Resource("WebStillIn").AsException(text => new IOException(text));
             _timing.Mark("logout_account_still_visible");
             await Task.Delay(attempt * retryIntervalMs, token);
         }

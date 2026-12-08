@@ -23,24 +23,37 @@ internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmi
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
 internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted, ImageUnsupported, CancelledBeforeSend, ModelUnavailable, DraftTooLarge }
-internal sealed class OrdinaryTurnException(OrdinaryTurnFailure failure, string provider = "ChatGPT") : IOException(Describe(failure, provider))
+internal sealed class OrdinaryTurnException : IOException
 {
-    public OrdinaryTurnFailure Failure { get; } = failure;
-    internal static string Describe(OrdinaryTurnFailure failure, string provider = "ChatGPT") => failure switch {
-        OrdinaryTurnFailure.ReplyUnconfirmed => $"Reply unconfirmed. {provider} may have received this message.",
-        OrdinaryTurnFailure.GenerationInProgress => $"{provider} was still responding. This message was not sent.",
-        OrdinaryTurnFailure.ReplyInterrupted => "The message was submitted. Its reply could not be confirmed.",
-        OrdinaryTurnFailure.ObservationInterrupted => "Observation stopped when the conversation changed.",
-        OrdinaryTurnFailure.ImageUnsupported => "The selected model does not accept images. This message was not sent.",
-        OrdinaryTurnFailure.DraftTooLarge => $"The draft exceeds the {provider} attachment or frame limit. Nothing was sent.",
-        OrdinaryTurnFailure.ModelUnavailable => "The saved Codex model or reasoning effort is unavailable. Choose an available option in the main window.",
-        OrdinaryTurnFailure.CancelledBeforeSend => "Cancelled before sending.",
+    internal OrdinaryTurnException(OrdinaryTurnFailure failure, string provider = "ChatGPT")
+        : this(failure, DescribeMessage(failure, provider)) { }
+
+    OrdinaryTurnException(OrdinaryTurnFailure failure, UiMessage message) : base(message.ToString())
+    {
+        Failure = failure;
+        message.AttachTo(this);
+    }
+
+    public OrdinaryTurnFailure Failure { get; }
+    internal static string Describe(OrdinaryTurnFailure failure, string provider = "ChatGPT") =>
+        DescribeMessage(failure, provider).ToString();
+
+    static UiMessage DescribeMessage(OrdinaryTurnFailure failure, string provider) => failure switch {
+        OrdinaryTurnFailure.ReplyUnconfirmed => UiMessage.Resource("MayHaveSent", provider),
+        OrdinaryTurnFailure.GenerationInProgress => UiMessage.Resource("AlreadyResponding", provider),
+        OrdinaryTurnFailure.ReplyInterrupted => UiMessage.Resource("ReplyUnconfirmed"),
+        OrdinaryTurnFailure.ObservationInterrupted => UiMessage.Resource("ObservedChatChanged"),
+        OrdinaryTurnFailure.ImageUnsupported => UiMessage.Resource("ModelNoImages"),
+        OrdinaryTurnFailure.DraftTooLarge => UiMessage.Resource("DraftLimit", provider),
+        OrdinaryTurnFailure.ModelUnavailable => UiMessage.Resource("ModelUnavailable"),
+        OrdinaryTurnFailure.CancelledBeforeSend => UiMessage.Resource("CancelBeforeSend"),
         _ => throw new ArgumentOutOfRangeException(nameof(failure))
     };
 }
-internal sealed class SavedChatUnavailableException() : IOException(Guidance)
+internal sealed class SavedChatUnavailableException : IOException
 {
-    internal const string Guidance = "The saved chat could not be found. Choose an accessible conversation or select + New chat, then press FOX IT!.";
+    public SavedChatUnavailableException() : base(Guidance) => UiMessage.Resource("LostSavedChat").AttachTo(this);
+    internal static string Guidance => UiLanguage.Get("LostSavedChat");
 }
 internal interface IServiceBrowser
 {

@@ -528,7 +528,9 @@ internal sealed class TurnView : StackPanel, IDisposable
         if (!turn.TextResident) {
             restoreBeforePaint = false;
             MinHeight = Math.Max(minLoadingRowHeightDip, _measurement.Height);
-            Children.Clear(); Children.Add(new TextBlock { Text = "Loading local history…", Foreground = OverlayChrome.SecondaryText });
+            var placeholder = new TextBlock { Foreground = OverlayChrome.SecondaryText };
+            placeholder.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("LoadingHistory"));
+            Children.Clear(); Children.Add(placeholder);
             // WPF may briefly realize the oldest placeholders before initial tail
             // placement. Only the tail's realized neighborhood should trigger IO.
             if (turn.ArchiveSource != null && !canLoad(this)) return;
@@ -539,8 +541,10 @@ internal sealed class TurnView : StackPanel, IDisposable
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException) {
                 if (!scope.IsCancellationRequested && IsVisible) {
                     loadFailed = true;
-                    Children.Clear(); Children.Add(new TextBlock { Text = "This local history page could not be read.", TextWrapping = TextWrapping.Wrap });
-                    var retry = new Button { Content = "Retry loading", HorizontalAlignment = HorizontalAlignment.Left };
+                    placeholder.TextWrapping = TextWrapping.Wrap;
+                    placeholder.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("HistoryPageFailed"));
+                    var retry = new Button { HorizontalAlignment = HorizontalAlignment.Left };
+                    retry.SetBinding(Button.ContentProperty, UiLanguage.Binding("RetryLoad"));
                     retry.Click += (_, _) => Refresh(); Children.Add(retry);
                     TextInteractionChanged?.Invoke();
                 }
@@ -566,12 +570,12 @@ internal sealed class TurnView : StackPanel, IDisposable
             displayedUserText = turn.Text;
             displayedHidePrefix = hidePrefix;
         }
-        userLabel.Text = turn.Failure != null ? "YOU · Failed" : "YOU";
+        userLabel.Text = turn.Failure != null ? UiLanguage.Get("You") + " · " + UiLanguage.Get("Failed") : UiLanguage.Get("You");
         label.Text = turn.Failure != null && turn.Response.Length > 0 ? turn.FailureText :
             turn.Failure != null ? "Hoodwin" :
             !turn.GenerationComplete && controller.Busy && conversation.Pending?.Id == turn.Id &&
                 (turn.Response.Length > 0 || turn.ResponseImages.Length > 0) ? controller.WaitingText(turn) : turn.AgentName ?? controller.AgentName;
-        answer.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? "(Empty response)" : controller.WaitingText(turn)), turn.ResponseMarkdown && turn.Response.Length > 0);
+        answer.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? (turn.ResponseImages.Length > 0 ? "" : turn.Complete ? UiLanguage.Get("EmptyResponse") : controller.WaitingText(turn)), turn.ResponseMarkdown && turn.Response.Length > 0);
         // Completed local pages have no streaming debounce to preserve. Establish
         // their rich height in the realization pass, before WPF anchors this row.
         if (restoreBeforePaint || turn.Complete) { question.RestoreBeforePaint(); answer.RestoreBeforePaint(); }

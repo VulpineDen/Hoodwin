@@ -17,16 +17,16 @@ public partial class PreferencesView : W.UserControl
     {
         this.controller = controller;
         InitializeComponent();
+        LanguagePicker.ItemsSource = UiLanguage.Choices;
+        LanguagePicker.SelectionChanged += (_, _) =>
+        {
+            if (rendering || LanguagePicker.SelectedValue is not string tag) return;
+            try { controller.SetUiLanguage(tag); Feedback(GeneralMessage, default); }
+            catch (Exception ex) when (IsPreferenceError(ex)) { Feedback(GeneralMessage, UiMessage.WithDetail("SavePreferenceError", ex)); }
+            Render();
+        };
         OpenDataFolder.CommandParameter = controller.DataDirectory;
         Fox.Source = LauncherView.Artwork("fox-header-preferences");
-        TimeoutHint.Text = $"Maximum time to wait for the next handshake ({HandshakeLimits.MinSeconds}–{HandshakeLimits.MaxSeconds} seconds).";
-        DimmingHint.Text = $"Darken the area outside your selection, from {RegionSelection.MinDimmingPercent}% (clear) to {RegionSelection.MaxDimmingPercent}% (black).";
-        DurationHint.Text = $"Keep the response popup visible for {ResponseNotification.MinSeconds}–{ResponseNotification.MaxSeconds} seconds after the reply finishes.";
-        TextBudgetHint.Text = $"Limit the memory used for chat history text to {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB.";
-        ImageBudgetHint.Text = $"Limit the memory used for cached chat images to {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB.";
-        DepthHint.Text = $"Keep {HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} completed turns. Lowering this limit permanently removes turns beyond it and their images.";
-        PreloadHint.Text = $"Choose how many recent turns to load when chat opens ({HistoryLimits.MinHistoryTurns}–{HistoryLimits.MaxHistoryTurns} turns).";
-
         ConnectEditors();
         ConnectShortcutButtons(hotkeys);
         CloseButton.Click += (_, _) => close();
@@ -60,20 +60,20 @@ public partial class PreferencesView : W.UserControl
         ConnectSwitch(Hdr, controller.SetHdrCorrection, OverlayMessage);
         ConnectSwitch(Timing, controller.SetDebugTiming, DebugMessage);
         ConnectSwitch(EscapeGame, value => controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, value), OverlayMessage);
-        void AddPosition(ResponsePopupPosition position, string label)
+        void AddPosition(ResponsePopupPosition position)
         {
-            var item = new W.ComboBoxItem { Content = label, Tag = position };
+            var item = new W.ComboBoxItem { Tag = position };
             popupPositions.Add(position, item);
             PopupPosition.Items.Add(item);
         }
-        AddPosition(ResponsePopupPosition.BottomLeft, "Bottom left");
-        AddPosition(ResponsePopupPosition.BottomCenter, "Bottom center");
-        AddPosition(ResponsePopupPosition.BottomRight, "Bottom right");
+        AddPosition(ResponsePopupPosition.BottomLeft);
+        AddPosition(ResponsePopupPosition.BottomCenter);
+        AddPosition(ResponsePopupPosition.BottomRight);
         PopupPosition.SelectionChanged += (_, e) =>
         {
             if (rendering || e.AddedItems.Count == 0 || e.AddedItems[0] is not W.ComboBoxItem { Tag: ResponsePopupPosition position }) return;
-            try { controller.SetResponsePopupPosition(position); OverlayMessage.Text = ""; }
-            catch (Exception ex) when (IsPreferenceError(ex)) { OverlayMessage.Text = "Could not save preference. " + ex.Message; }
+            try { controller.SetResponsePopupPosition(position); Feedback(OverlayMessage, default); }
+            catch (Exception ex) when (IsPreferenceError(ex)) { Feedback(OverlayMessage, UiMessage.WithDetail("SavePreferenceError", ex)); }
             Render();
         };
         async void ChangeHistorySaving(object sender, RoutedEventArgs e)
@@ -85,9 +85,9 @@ public partial class PreferencesView : W.UserControl
         SaveHistory.Unchecked += ChangeHistorySaving;
         OpenFolder.Click += (_, _) =>
         {
-            try { controller.Conversation?.Archive.OpenFolder(); ArchiveResult.Text = ""; }
+            try { controller.Conversation?.Archive.OpenFolder(); Feedback(ArchiveResult, default); }
             catch (Exception ex) when (IsPreferenceError(ex) || ex is System.ComponentModel.Win32Exception)
-            { ArchiveResult.Text = "Could not open the history folder. " + ex.Message; }
+            { Feedback(ArchiveResult, UiMessage.WithDetail("ArchiveFolderError", ex)); }
         };
         RefreshSize.Click += async (_, _) => await MeasureArchiveAsync();
         ClearHistory.Click += (_, _) => { ClearConfirmation.Visibility = Visibility.Visible; CancelClear.Focus(); };
@@ -95,7 +95,7 @@ public partial class PreferencesView : W.UserControl
         ConfirmClear.Click += async (_, _) =>
         {
             ClearConfirmation.Visibility = Visibility.Collapsed;
-            await RunArchiveActionAsync(() => controller.Conversation!.ClearSavedHistoryAsync(), ArchiveResult, "Local history cleared.");
+            await RunArchiveActionAsync(() => controller.Conversation!.ClearSavedHistoryAsync(), ArchiveResult, UiMessage.Resource("Cleared"));
             if (!released) ClearHistory.Focus();
         };
         RetryHistory.Click += async (_, _) => await RunArchiveActionAsync(async () =>
@@ -103,18 +103,52 @@ public partial class PreferencesView : W.UserControl
             await controller.ApplySavedHistoryLimitsAsync();
             memoryApplyError = null;
             ShowEditorFeedback(MemoryResult);
-        }, ArchiveResult, "History saved.");
+        }, ArchiveResult, UiMessage.Resource("HistorySaved"));
 
+        Localize();
+        UiLanguage.Current.Changed += Localize;
         controller.Changed += Render;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
         Render();
     }
 
+    readonly Dictionary<W.TextBlock, UiMessage> visibleFeedback = new();
+    void Feedback(W.TextBlock field, UiMessage message)
+    {
+        if (message.ToString().Length == 0) visibleFeedback.Remove(field);
+        else visibleFeedback[field] = message;
+        field.Text = message.ToString();
+    }
+
+    void Localize()
+    {
+        foreach (var (field, message) in visibleFeedback) field.Text = message.ToString();
+        foreach (var field in editErrors.Keys.Select(key => editors[key].Feedback).Distinct()) ShowEditorFeedback(field);
+        if (memoryApplyError.HasValue) ShowEditorFeedback(MemoryResult);
+        TimeoutHint.Text = UiLanguage.Format("TimeoutHint", HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds);
+        DimmingHint.Text = UiLanguage.Format("DimmingHint", RegionSelection.MinDimmingPercent, RegionSelection.MaxDimmingPercent);
+        DurationHint.Text = UiLanguage.Format("DurationHint", ResponseNotification.MinSeconds, ResponseNotification.MaxSeconds);
+        TextBudgetHint.Text = UiLanguage.Format("TextBudgetHint", HistoryLimits.MinTextMiB, HistoryLimits.MaxTextMiB);
+        ImageBudgetHint.Text = UiLanguage.Format("ImageBudgetHint", HistoryLimits.MinImageMiB, HistoryLimits.MaxImageMiB);
+        DepthHint.Text = UiLanguage.Format("DepthHint", HistoryLimits.MinHistoryTurns, HistoryLimits.MaxHistoryTurns);
+        PreloadHint.Text = UiLanguage.Format("PreloadHint", HistoryLimits.MinHistoryTurns, HistoryLimits.MaxHistoryTurns);
+        foreach (var (position, item) in popupPositions) item.Content = UiLanguage.Get(position.ToString());
+        if (archiveBytes is { } size) ShowArchiveSize(size);
+    }
+
+    long? archiveBytes;
+    void ShowArchiveSize(long size)
+    {
+        archiveBytes = size;
+        visibleFeedback.Remove(ArchiveSize);
+        ArchiveSize.Text = UiLanguage.Format("ArchiveSize", size / (double)HistoryLimits.BytesPerMiB, size);
+    }
+
     void OpenDataFolderExecuted(object sender, ExecutedRoutedEventArgs e)
     {
-        try { WindowsFolder.Open((string)e.Parameter); DataFolderMessage.Text = ""; }
+        try { WindowsFolder.Open((string)e.Parameter); Feedback(DataFolderMessage, default); }
         catch (Exception ex) when (IsPreferenceError(ex) || ex is System.ComponentModel.Win32Exception)
-        { DataFolderMessage.Text = "Could not open the data folder. " + ex.Message; }
+        { Feedback(DataFolderMessage, UiMessage.WithDetail("FolderError", ex)); }
         e.Handled = true;
     }
 
@@ -123,6 +157,7 @@ public partial class PreferencesView : W.UserControl
         CancelShortcut();
         localHotkeys?.Dispose();
         released = true;
+        UiLanguage.Current.Changed -= Localize;
         controller.Changed -= Render;
         if (controller.Conversation != null) controller.Conversation.Changed -= Render;
     }
@@ -144,15 +179,15 @@ public partial class PreferencesView : W.UserControl
         void Change(object sender, RoutedEventArgs e)
         {
             if (rendering) return;
-            try { save(box.IsChecked == true); feedback.Text = ""; }
-            catch (Exception ex) when (IsPreferenceError(ex)) { feedback.Text = "Could not save preference. " + ex.Message; }
+            try { save(box.IsChecked == true); Feedback(feedback, default); }
+            catch (Exception ex) when (IsPreferenceError(ex)) { Feedback(feedback, UiMessage.WithDetail("SavePreferenceError", ex)); }
             Render();
         }
         box.Checked += Change;
         box.Unchecked += Change;
     }
 
-    async Task RunArchiveActionAsync(Func<Task> action, W.TextBlock feedback, string success = "")
+    async Task RunArchiveActionAsync(Func<Task> action, W.TextBlock feedback, UiMessage success = default)
     {
         if (archiveActionPending) return;
         archiveActionPending = true;
@@ -161,9 +196,9 @@ public partial class PreferencesView : W.UserControl
             var pending = action();
             Render();
             await pending;
-            feedback.Text = success;
+            Feedback(feedback, success);
         }
-        catch (Exception ex) when (IsPreferenceError(ex)) { feedback.Text = ex.Message; }
+        catch (Exception ex) when (IsPreferenceError(ex)) { Feedback(feedback, UiMessage.From(ex)); }
         finally { archiveActionPending = false; Render(); }
     }
 
@@ -179,10 +214,10 @@ public partial class PreferencesView : W.UserControl
                 measureAgain = false;
                 measuredRevision = conversation.ArchiveRevision;
                 var size = await conversation.SavedHistorySizeAsync();
-                if (!released) ArchiveSize.Text = $"Saved history: {size / (double)HistoryLimits.BytesPerMiB:N2} MiB ({size:N0} bytes)";
+                if (!released) ShowArchiveSize(size);
             } while (measureAgain && !released && MemoryTab.IsSelected);
         }
-        catch (Exception ex) when (IsPreferenceError(ex)) { if (!released) ArchiveSize.Text = "Saved history size unavailable. " + ex.Message; }
+        catch (Exception ex) when (IsPreferenceError(ex)) { if (!released) { archiveBytes = null; Feedback(ArchiveSize, UiMessage.WithDetail("ArchiveSizeError", ex)); } }
         finally { measuring = false; }
     }
 
@@ -193,6 +228,7 @@ public partial class PreferencesView : W.UserControl
         if (!controller.SettingsLoaded) return;
         rendering = true;
         var settings = controller.Settings;
+        LanguagePicker.SelectedValue = UiLanguage.Supported(settings.UiLanguage) ?? "en";
         RenderShortcuts(settings);
         foreach (var (field, editor) in editors)
             if (!edited.Contains(field)) ShowSavedField(field, editor);
@@ -209,9 +245,9 @@ public partial class PreferencesView : W.UserControl
         TranslucentMessages.IsChecked = settings.TranslucentMessageBackgrounds;
         PopupPosition.SelectedItem = popupPositions[settings.ResponsePopupPosition];
         HidePrefix.IsChecked = settings.HideGamePrefix;
-        GameStatus.Text = controller.Games?.Status ?? "No target attached.";
+        GameStatus.Text = controller.Games?.Status ?? UiLanguage.Get("NoTarget");
         Timing.IsChecked = settings.DebugStartupTimingEnabled;
-        TimingStatus.Text = Timing.IsChecked == true ? "Timing diagnostics enabled." : "Timing diagnostics disabled. Existing log files are retained.";
+        TimingStatus.Text = Timing.IsChecked == true ? UiLanguage.Get("TimingEnabled") : UiLanguage.Get("TimingDisabled");
         SaveHistory.IsChecked = settings.SaveHistoryEnabled;
         var conversation = controller.Conversation;
         bool archiveAvailable = conversation != null && !conversation.HistoryBusy && !archiveActionPending;

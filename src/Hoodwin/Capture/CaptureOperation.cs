@@ -23,7 +23,7 @@ internal sealed class CaptureOperation(AttachedWindow target, IGameProcesses pro
         string chat, bool region, bool correction, int dimming, CaptureDiagnostics diagnostic)
     {
         if (!Current) return null;
-        var bounds = Native.ClientBounds(target.Handle) ?? throw new IOException("The game client is unavailable.");
+        var bounds = Native.ClientBounds(target.Handle) ?? throw UiMessage.Resource("GameUnavailable").AsException(text => new IOException(text));
         var source = await Task.Run(() => capture(target, processes));
         if (!Current) return null;
         var image = await Task.Run(() => source.Render(correction, selection: region, maxBytes: maxImageBytes, compress: compress));

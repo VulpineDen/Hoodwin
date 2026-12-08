@@ -13,7 +13,6 @@ internal sealed class OpenClawCredential(string kind, string value)
 internal sealed class OpenClawAccess(string directory)
 {
     internal const int Protocol = 4;
-    internal const string AddressGuidance = "Enter a Gateway WebSocket URL. Remote connections require wss://.";
     const string ClientId = "gateway-client", Mode = "ui", Platform = "win32", Role = "operator";
     static readonly string[] Scopes = ["operator.read", "operator.write"];
 
@@ -80,7 +79,7 @@ internal sealed class OpenClawAccess(string directory)
     internal object Connect(Uri endpoint, JsonElement challenge, OpenClawCredential? supplied = null)
     {
         if (challenge.Field("nonce") is not { Length: > 0 } nonce || challenge.Number("ts") is not long signedAt || signedAt < 0)
-            throw new IOException("OpenClaw returned an invalid device challenge.");
+            throw UiMessage.Resource("OpenClawChallenge").AsException(text => new IOException(text));
         var secret = Read(endpoint, "signing-key");
         if (secret == null)
         {

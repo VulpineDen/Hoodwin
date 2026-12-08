@@ -14,8 +14,8 @@ public partial class PreferencesView
         Func<HoodwinSettings, HoodwinSettings> ReadEdit);
     readonly Dictionary<W.TextBox, Editor> editors = [];
     readonly HashSet<W.TextBox> edited = [];
-    readonly Dictionary<W.TextBox, string> editErrors = [];
-    string? memoryApplyError;
+    readonly Dictionary<W.TextBox, UiMessage> editErrors = [];
+    UiMessage? memoryApplyError;
 
     void ConnectEditors()
     {
@@ -90,8 +90,7 @@ public partial class PreferencesView
             field.CaretIndex = Math.Min(caret, previous.Length);
         };
         Register(field, feedback, s => read(s).ToString(CultureInfo.InvariantCulture),
-            s => write(s, BoundedNumber(field.Text, min, max) ?? throw new InvalidDataException(
-                $"Enter a whole number from {min} to {max}. Saved value: {read(s)}.")));
+            s => write(s, BoundedNumber(field.Text, min, max) ?? throw UiMessage.Resource("NumberError", min, max, read(s)).AsException(text => new InvalidDataException(text))));
     }
 
     void Register(W.TextBox field, W.TextBlock feedback, Func<HoodwinSettings, string> read, Func<HoodwinSettings, HoodwinSettings> edit)
@@ -141,10 +140,9 @@ public partial class PreferencesView
         {
             edited.Add(field);
             bool writeFailed = ex is IOException or UnauthorizedAccessException;
-            string reason = writeFailed ? "Could not save. " + ex.Message : ex.Message;
-            editErrors[field] = AutomationProperties.GetName(field) + " — " + reason;
+            editErrors[field] = writeFailed ? UiMessage.WithDetail("CannotSave", ex) : UiMessage.From(ex);
             ShowEditorFeedback(editor.Feedback);
-            return writeFailed ? editErrors[field] : null;
+            return writeFailed ? editor.Feedback.Text : null;
         }
     }
 
@@ -158,14 +156,14 @@ public partial class PreferencesView
     async Task ObserveMemoryUpdateAsync(Task applying)
     {
         try { await applying; memoryApplyError = null; }
-        catch (Exception ex) when (IsPreferenceError(ex)) { memoryApplyError = ex.Message; }
+        catch (Exception ex) when (IsPreferenceError(ex)) { memoryApplyError = UiMessage.From(ex); }
         if (!released) ShowEditorFeedback(MemoryResult);
     }
 
     void ShowEditorFeedback(W.TextBlock feedback)
     {
-        var errors = editErrors.Where(pair => editors[pair.Key].Feedback == feedback).Select(pair => pair.Value);
-        if (feedback == MemoryResult && memoryApplyError != null) errors = errors.Append(memoryApplyError);
+        var errors = editErrors.Where(pair => editors[pair.Key].Feedback == feedback).Select(pair => AutomationProperties.GetName(pair.Key) + " — " + pair.Value);
+        if (feedback == MemoryResult && memoryApplyError is { } message) errors = errors.Append(message.ToString());
         feedback.Text = string.Join(Environment.NewLine, errors);
     }
 }

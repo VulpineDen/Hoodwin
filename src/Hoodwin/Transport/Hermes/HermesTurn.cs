@@ -34,7 +34,7 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
                     filename = request.ImageMime == "image/jpeg" ? "hoodwin.jpg" : "hoodwin.png", content_base64 = Convert.ToBase64String(bytes) }, token);
                 if (!staged.Flag("attached") || staged.Field("path") is not { Length: > 0 } path ||
                     staged.Field("mime") != request.ImageMime || staged.Number("bytes") != bytes.Length)
-                    throw new IOException("Hermes did not confirm the uploaded image.");
+                    throw UiMessage.Resource("HermesUploadFailed").AsException(text => new IOException(text));
                 attachments = [new { path, mime = request.ImageMime }];
             }
             token.ThrowIfCancellationRequested();
@@ -63,7 +63,7 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
             var lines = answer.Trim().Replace("\r\n", "\n").Split('\n');
             const int HandshakeLines = 2;
             if (lines.Length != HandshakeLines || lines[0] != "HOODWIN_OK " + request.Id || AgentIdentity.Parse(lines[1]) is not { } agent)
-                throw new ServiceResponseException("Hermes did not return the expected Hoodwin acknowledgement and display name.");
+                throw UiMessage.Resource("HermesAckMissing").AsException(text => new ServiceResponseException(text));
             return new(Sid, id, agent);
         }
         catch (OperationCanceledException) when (cancelRequested)

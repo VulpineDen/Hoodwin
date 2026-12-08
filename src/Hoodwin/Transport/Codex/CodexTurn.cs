@@ -12,7 +12,7 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
     readonly StringBuilder finalText = new();
     readonly CodexResponseImages images = new();
     bool sawStart, finalClosed, interruptRequested;
-    string ThreadId => request.ConversationId ?? throw new InvalidOperationException("Missing Codex thread.");
+    string ThreadId => request.ConversationId ?? throw UiMessage.Resource("NoCodexThread").AsException(text => new InvalidOperationException(text));
     OrdinaryTurnException Interrupted() => new(inputId == null ? OrdinaryTurnFailure.ReplyUnconfirmed : OrdinaryTurnFailure.ReplyInterrupted, "Codex");
 
     public void RequestInterrupt() => interruptRequested = CanInterrupt;
@@ -45,7 +45,7 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
                 var lines = answer.Trim().Replace("\r\n", "\n").Split('\n');
                 const int HandshakeLines = 2;
                 if (lines.Length != HandshakeLines || lines[0] != "HOODWIN_OK " + request.Id || AgentIdentity.Parse(lines[1]) is not { } agent)
-                    throw new ServiceResponseException("Codex did not return the expected Hoodwin acknowledgement and display name.");
+                    throw UiMessage.Resource("CodexAckMissing").AsException(text => new ServiceResponseException(text));
                 return new(ThreadId, inputId!, agent);
             }
             return new(ThreadId, inputId!);

@@ -1,5 +1,6 @@
 <UserControl x:Class="Hoodwin.Desktop.AboutView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:loc="clr-namespace:Hoodwin.Localization"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     FontFamily="Segoe UI" Foreground="#F3F4F7" UseLayoutRounding="True">
   <UserControl.Resources><ResourceDictionary Source="PreferencesStyles.xaml"/></UserControl.Resources>
@@ -11,8 +12,8 @@
     </Grid.Background>
     <StackPanel Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center">
       <Image x:Name="Fox" Height="88" Stretch="Uniform" AutomationProperties.Name="Hoodwin"/>
-      <TextBlock Text="Hoodwin your in game companion" TextAlignment="Center" FontSize="18" Margin="0,14,0,18"/>
-      <Button x:Name="CloseButton" Content="Close" HorizontalAlignment="Center" MinWidth="88"/>
+      <TextBlock Text="{loc:Loc AboutTagline}" TextAlignment="Center" TextWrapping="Wrap" FontSize="18" Margin="0,14,0,18"/>
+      <Button x:Name="CloseButton" Content="{loc:Loc Close}" HorizontalAlignment="Center" MinWidth="88"/>
     </StackPanel>
   </Grid>
 </UserControl>

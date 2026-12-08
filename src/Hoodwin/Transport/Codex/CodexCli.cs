@@ -9,14 +9,15 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
     static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(8);
     readonly SemaphoreSlim searching = new(1);
     public string? ManualPath { get; set; }
-    public string Status { get; private set; } = "";
+    UiMessage notice;
+    public string Status => notice.ToString();
     public bool NeedsPath { get; private set; }
     public string? DetectedVersion { get; private set; }
     public event Action? Changed;
 
-    void Report(string status, bool needsPath = false)
+    void Report(UiMessage status, bool needsPath = false)
     {
-        Status = status;
+        notice = status;
         NeedsPath = needsPath;
         Changed?.Invoke();
     }
@@ -26,7 +27,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
         await searching.WaitAsync(token);
         try
         {
-            Report(selected == null ? "Searching for local Codex…" : "Checking selected file…");
+            Report(selected == null ? UiMessage.Resource("CliSearch") : UiMessage.Resource("CliCheck"));
             var candidates = selected == null ? new[] { ManualPath }.Concat((pathCandidates ?? FromPath)()) : [selected];
             foreach (var path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
                 if (await CheckAsync(path, token)) return path!;
@@ -36,7 +37,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
                 if (await CheckAsync(packaged, token)) return packaged!;
             }
             DetectedVersion = null;
-            Report(selected == null ? "Local Codex was not found." : "The selected file is not a compatible Codex CLI.", true);
+            Report(selected == null ? UiMessage.Resource("CliMissing") : UiMessage.Resource("CliWrong"), true);
             throw new DestinationUnavailableException(Status);
         }
         finally { searching.Release(); }
@@ -50,7 +51,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
         if (!match.Success || !(await ProbeAsync(path, ["app-server", "--help"], token)).Contains("--stdio", StringComparison.Ordinal))
             return false;
         DetectedVersion = match.Groups[1].Value;
-        Report("Found Codex CLI " + DetectedVersion);
+        Report(UiMessage.Resource("CliFound", DetectedVersion));
         return true;
     }
 
@@ -58,7 +59,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
     {
         var executable = await FindAsync(token);
         using var login = Process.Start(Command(executable, "login"))
-            ?? throw new IOException("Could not start local Codex login.");
+            ?? throw UiMessage.Resource("CodexLoginLaunch").AsException(text => new IOException(text));
         // Login owns the external browser flow. Its output can contain private login URLs.
         var output = login.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
         var errors = login.StandardError.BaseStream.CopyToAsync(Stream.Null);
@@ -72,7 +73,7 @@ internal sealed class CodexCli(Func<IEnumerable<string>>? pathCandidates = null,
             await Task.WhenAll(output, errors);
         }
         if (login.ExitCode != 0)
-            throw new IOException($"Local Codex login failed (exit code {login.ExitCode}). Choose Sign in to try again.");
+            throw UiMessage.Resource("LoginExitCode", login.ExitCode).AsException(text => new IOException(text));
     }
 
     static IEnumerable<string> FromPath() =>

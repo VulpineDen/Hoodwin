@@ -9,7 +9,7 @@ internal static class BrowserScripts
     static string Read(string name)
     {
         using var stream = typeof(BrowserScripts).Assembly.GetManifestResourceStream("Hoodwin." + name)
-            ?? throw new InvalidOperationException($"Missing embedded browser script: {name}");
+            ?? throw UiMessage.Resource("MissingBrowserScript", name).AsException(text => new InvalidOperationException(text));
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

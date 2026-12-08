@@ -20,6 +20,9 @@ internal sealed record HoodwinSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UiLanguage { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalSettings { get; init; }
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
     public string? LastLauncherProvider { get; init; }
     public Dictionary<string, ProviderDraft> LauncherChoices { get; init; } = [];
@@ -132,41 +135,61 @@ internal sealed record HoodwinSettings
     public void Validate()
     {
         if (HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
-            throw new InvalidDataException($"Handshake timeout must be between {HandshakeLimits.MinSeconds} and {HandshakeLimits.MaxSeconds} seconds.");
+            throw UiMessage.Resource("HandshakeRange", HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds).AsException(text => new InvalidDataException(text));
         if (HistoryDepth is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns ||
             HistoryPreload is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns)
-            throw new InvalidDataException($"History depth and initial load must be between {HistoryLimits.MinHistoryTurns} and {HistoryLimits.MaxHistoryTurns} turns.");
+            throw UiMessage.Resource("HistoryRange", HistoryLimits.MinHistoryTurns, HistoryLimits.MaxHistoryTurns).AsException(text => new InvalidDataException(text));
         if (HistoryTextMemoryMiB is < HistoryLimits.MinTextMiB or > HistoryLimits.MaxTextMiB ||
             HistoryImageMemoryMiB is < HistoryLimits.MinImageMiB or > HistoryLimits.MaxImageMiB)
-            throw new InvalidDataException($"History memory limits must be {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB for text and {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB for images.");
+            throw UiMessage.Resource("CacheRange", HistoryLimits.MinTextMiB, HistoryLimits.MaxTextMiB, HistoryLimits.MinImageMiB, HistoryLimits.MaxImageMiB).AsException(text => new InvalidDataException(text));
         if (RegionDimmingPercent is < RegionSelection.MinDimmingPercent or > RegionSelection.MaxDimmingPercent)
-            throw new InvalidDataException($"Region selection dimming must be between {RegionSelection.MinDimmingPercent} and {RegionSelection.MaxDimmingPercent} percent.");
+            throw UiMessage.Resource("DimRange", RegionSelection.MinDimmingPercent, RegionSelection.MaxDimmingPercent).AsException(text => new InvalidDataException(text));
         if (ResponseNotificationSeconds is < ResponseNotification.MinSeconds or > ResponseNotification.MaxSeconds)
-            throw new InvalidDataException($"Response notification duration must be between {ResponseNotification.MinSeconds} and {ResponseNotification.MaxSeconds} seconds.");
+            throw UiMessage.Resource("PopupSecondsRange", ResponseNotification.MinSeconds, ResponseNotification.MaxSeconds).AsException(text => new InvalidDataException(text));
         if (!Enum.IsDefined(ResponsePopupPosition))
-            throw new InvalidDataException("Invalid response popup position.");
+            throw UiMessage.Resource("PopupInvalid").AsException(text => new InvalidDataException(text));
         HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
         if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
-            throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
+            throw UiMessage.Resource("FourHotkeys").AsException(text => new InvalidDataException(text));
         if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
-            throw new InvalidDataException("Invalid Hoodwin settings. Select a conversation again.");
+            throw UiMessage.Resource("BadProfileSelection").AsException(text => new InvalidDataException(text));
         if ((Scope.ProviderId == OpenClawProvider.Id && ConversationId != null) != !string.IsNullOrWhiteSpace(OpenClawSessionId))
-            throw new InvalidDataException("The OpenClaw destination is incomplete. Choose the conversation again.");
+            throw UiMessage.Resource("ClawDestinationIncomplete").AsException(text => new InvalidDataException(text));
         if (HermesCreationEffort != null && (Scope.ProviderId != HermesProvider.Id || !NewChatPending || !HermesProvider.Efforts.Contains(HermesCreationEffort)))
-            throw new InvalidDataException("Invalid reasoning level for the new Hermes chat.");
+            throw UiMessage.Resource("BadHermesChatLevel").AsException(text => new InvalidDataException(text));
         if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
-            throw new InvalidDataException("Invalid provisional Codex chat. Choose a conversation again.");
+            throw UiMessage.Resource("BadProvisional").AsException(text => new InvalidDataException(text));
     }
 }
 
 internal sealed class SettingsStore(string path)
 {
+    internal string? ReadLanguage()
+    {
+        if (!File.Exists(path)) return null;
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty(nameof(HoodwinSettings.UiLanguage), out var tag) &&
+            tag.ValueKind == JsonValueKind.String ? tag.GetString() : null;
+    }
+
+    // Called while holding the same profile lease as an interactive launch.
+    internal void InitializeLanguage(string tag)
+    {
+        if (!File.Exists(path)) { Save(new HoodwinSettings { UiLanguage = tag }); return; }
+        var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as System.Text.Json.Nodes.JsonObject
+            ?? throw UiMessage.Resource("BadSettingsDoc").AsException(text => new InvalidDataException(text));
+        if (document[nameof(HoodwinSettings.UiLanguage)] != null) return;
+        document[nameof(HoodwinSettings.UiLanguage)] = tag;
+        File.WriteAllText(path + ".tmp", document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        WindowsFileReplacement.Commit(path);
+    }
     public string DataDirectory => Path.GetDirectoryName(Path.GetFullPath(path))!;
     public HoodwinSettings Load()
     {
         if (!File.Exists(path)) return new();
         var json = File.ReadAllText(path);
-        var value = JsonSerializer.Deserialize<HoodwinSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
+        var value = JsonSerializer.Deserialize<HoodwinSettings>(json) ?? throw UiMessage.Resource("SettingsEmpty").AsException(text => new InvalidDataException(text));
         using var document = JsonDocument.Parse(json);
         if (value.LauncherChoices == null) value = value with { LauncherChoices = [] };
         if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.SaveHistoryEnabled), out _))

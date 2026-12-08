@@ -25,11 +25,18 @@ internal sealed class HoodwinApplication : ApplicationContext
             conversation: new UserConversation(providers, storage),
             manageLifecycle: true, startupTiming: timing, profile: storage);
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Open Hoodwin", null, (_, _) => ShowSettings());
-        overlayItem = new ToolStripMenuItem("Overlay On") { CheckOnClick = false };
+        var openItem = menu.Items.Add(UiLanguage.Get("OpenHoodwin"), null, (_, _) => ShowSettings());
+        overlayItem = new ToolStripMenuItem(UiLanguage.Get("OverlayOn")) { CheckOnClick = false };
         overlayItem.Click += (_, _) => controller.SetOverlay(!controller.Settings.OverlayEnabled);
         menu.Items.Add(overlayItem);
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        var exitItem = menu.Items.Add(UiLanguage.Get("Exit"), null, (_, _) => ExitThread());
+        void LocalizeMenu()
+        {
+            openItem.Text = UiLanguage.Get("OpenHoodwin");
+            exitItem.Text = UiLanguage.Get("Exit");
+        }
+        UiLanguage.Current.Changed += LocalizeMenu;
+        menu.Disposed += (_, _) => UiLanguage.Current.Changed -= LocalizeMenu;
         tray = new HoodwinTray(menu, ShowSettings);
         overlay = new OverlayController(controller, processes, message => tray.Notify("Hoodwin", message, warning: true));
         settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
@@ -37,9 +44,9 @@ internal sealed class HoodwinApplication : ApplicationContext
             if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
         };
         controller.Changed += StateChanged;
-        settings.ConnectTray(() => tray.Notify("Hoodwin", "Hoodwin is ready."),
-            reason => tray.Notify("Hoodwin needs your attention", reason, warning: true),
-            () => tray.Notify("Hoodwin", "Hoodwin is still running in the system tray."));
+        settings.ConnectTray(() => tray.Notify("Hoodwin", UiLanguage.Get("HoodwinReady")),
+            reason => tray.Notify(UiLanguage.Get("NeedsAttention"), reason, warning: true),
+            () => tray.Notify("Hoodwin", UiLanguage.Get("TrayRunning")));
         monitor.Tick += async (_, _) => await controller.MonitorAsync();
         // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
@@ -54,10 +61,15 @@ internal sealed class HoodwinApplication : ApplicationContext
     {
         if (exiting) return;
         overlayItem.Checked = controller.Settings.OverlayEnabled;
-        overlayItem.Text = controller.Settings.OverlayEnabled ? "Overlay On" : "Overlay Off";
+        overlayItem.Text = controller.Settings.OverlayEnabled ? UiLanguage.Get("OverlayOn") : UiLanguage.Get("OverlayOff");
         overlayItem.Enabled = true;
         tray.UpdateTip(controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
-            ? "Hoodwin — " + controller.State : "Hoodwin");
+            ? "Hoodwin — " + UiLanguage.Get(controller.State switch
+            {
+                ConnectionState.SignInRequired => "NeedSignIn", ConnectionState.SessionUnknown => "SessionUnknownShort",
+                ConnectionState.ServiceError => "ServiceErrorShort", ConnectionState.Unavailable => "Unavailable",
+                ConnectionState.Disconnected => "Disconnected", _ => "NoticeError"
+            }) : "Hoodwin");
     }
 
     protected override void ExitThreadCore()
@@ -71,8 +83,8 @@ internal sealed class HoodwinApplication : ApplicationContext
         try { await controller.PrepareExitAsync(); }
         catch (Exception ex) {
             exitRequested = false; monitor.Start(); ShowSettings();
-            MessageBox.Show(settings, "Hoodwin stayed open because history could not be saved. Retry Exit after fixing the problem, or disable saved history explicitly.\n\n" + ex.Message,
-                "Hoodwin — Exit needs attention", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(settings, UiLanguage.Get("ExitHistoryFailed") + "\n\n" + UiMessage.From(ex),
+                "Hoodwin — " + UiLanguage.Get("ExitAttention"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         exiting = true; monitor.Stop(); monitor.Dispose();

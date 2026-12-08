@@ -33,7 +33,7 @@ internal sealed partial class SetupController
         Changed?.Invoke();
         try { await channel.SetEffortAsync(effort, operation.Token); Set(State); }
         catch (Exception) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { }
-        catch (Exception ex) { Set(State, "The Hermes reasoning level could not be confirmed. " + ex.Message); }
+        catch (Exception ex) { Set(State, UiMessage.WithDetail("HermesLevelCheck", ex)); }
         finally { FinishOperation(); }
     }
 }

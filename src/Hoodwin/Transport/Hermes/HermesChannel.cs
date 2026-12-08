@@ -27,14 +27,14 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
     public string? EffectiveEffort => reasoning.Effective;
     public string? ProfileDefaultEffort { get; private set; }
     public bool Authenticated => rpc is { Closed: false } && !signedOut;
-    public HermesRpc Rpc => rpc is { Closed: false } connected ? connected : throw new IOException("Connect to Hermes Gateway first.");
+    public HermesRpc Rpc => rpc is { Closed: false } connected ? connected : throw UiMessage.Resource("FirstConnectHermes").AsException(text => new IOException(text));
     public bool NeedsRecovery => rpc?.Closed == true;
     public event Action? Failed;
     public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
 
     async Task ConnectAsync(ProviderScope scope, CancellationToken token)
     {
-        var url = HermesAccess.Endpoint(scope.AccountOrEndpoint) ?? throw new DestinationUnavailableException("Enter a loopback or HTTPS Hermes Webapp URL.");
+        var url = HermesAccess.Endpoint(scope.AccountOrEndpoint) ?? throw UiMessage.Resource("HermesUrlRules").AsException(text => new DestinationUnavailableException(text));
         if (url == endpoint && (signedOut || rpc is { Closed: false })) return;
         await ReleaseAsync(token);
         endpoint = url;
@@ -72,7 +72,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         return agents;
     }
 
-    public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null)
+    public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<UiMessage>? status = null)
     {
         await ConnectAsync(scope, token);
         if (signedOut) return SignInView();
@@ -97,14 +97,14 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
             return new("signedIn", chats, null, true, null);
         }
         if (id == null || SessionId == id) return View();
-        status?.Invoke("Opening the selected Hermes session…");
+        status?.Invoke(UiMessage.Resource("OpenHermesChat"));
         var resumed = await Rpc.CallAsync("session.resume", new { profile = scope.AgentId, session_id = id, omit_messages = true }, token);
         if (!resumed.Flag("messages_omitted") || resumed.Member("messages") is not { ValueKind: JsonValueKind.Array } rows || rows.GetArrayLength() != 0)
-            throw new IOException("Hermes did not confirm a history-free resume.");
+            throw UiMessage.Resource("HermesResumeUnconfirmed").AsException(text => new IOException(text));
         Bind(resumed, id);
         if (resumed.Member("pending") is { ValueKind: JsonValueKind.Array } queue &&
             queue.EnumerateArray().Any(p => p.Field("status") == "unknown"))
-            throw new DestinationUnavailableException("Hermes has an unresolved admission in this chat. Resolve it in Hermes, then press FOX IT!.");
+            throw UiMessage.Resource("HermesAdmission").AsException(text => new DestinationUnavailableException(text));
         var info = resumed.Member("info");
         await ReadModelSupportAsync(info, token);
         return View();
@@ -131,7 +131,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
             var page = await Rpc.CallAsync("session.list", new { profile, scope = "stored", picker = false, cursor }, token);
             Merge(page);
             cursor = page.Field("next_cursor");
-            if (cursor != null && !cursors.Add(cursor)) throw new IOException("Hermes repeated a session list cursor.");
+            if (cursor != null && !cursors.Add(cursor)) throw UiMessage.Resource("HermesChatCursor").AsException(text => new IOException(text));
         } while (cursor != null);
         Merge(await Rpc.CallAsync("session.list", new { profile, title = "Bot Chat", picker = false }, token));
         var duplicates = chats.Values.GroupBy(c => c.Title).Where(g => g.Skip(1).Any()).Select(g => g.Key).ToHashSet();
@@ -168,21 +168,21 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
 
     public async Task<HermesReasoning> InspectReasoningAsync(string id, CancellationToken token)
     {
-        var profile = Scope?.AgentId ?? throw new IOException("Choose a Hermes profile first.");
+        var profile = Scope?.AgentId ?? throw UiMessage.Resource("ChooseHermesProfile").AsException(text => new IOException(text));
         var info = await Rpc.CallAsync("session.info", new { profile, session_id = id }, token);
-        if (info.Field("profile_name") != profile) throw new IOException("Hermes did not confirm the selected profile.");
+        if (info.Field("profile_name") != profile) throw UiMessage.Resource("HermesProfileFailed").AsException(text => new IOException(text));
         return ReasoningFor(info);
     }
 
     public async Task SetEffortAsync(string effort, CancellationToken token)
     {
-        if (!CanChooseEffort || SessionId == null || !HermesProvider.ValidEffort(effort)) throw new IOException("Reasoning selection is unavailable for this chat.");
+        if (!CanChooseEffort || SessionId == null || !HermesProvider.ValidEffort(effort)) throw UiMessage.Resource("ReasoningUnavailable").AsException(text => new IOException(text));
         var result = await Rpc.CallAsync("config.set", new { profile = Scope!.AgentId, session_id = SessionId, scope = "session", key = "reasoning", value = effort }, token);
         if (result.Field("key") != "reasoning" || result.Field("scope") != "session" || result.Field("value") != effort)
-            throw new IOException("Hermes did not confirm the session reasoning level.");
+            throw UiMessage.Resource("HermesEffortFailed").AsException(text => new IOException(text));
         reasoning = await InspectReasoningAsync(SessionId, token);
         if (effort != "reset" && reasoning.Level != effort)
-            throw new IOException("Hermes acknowledged the change but did not report the requested level for this chat.");
+            throw UiMessage.Resource("HermesEffortMismatch").AsException(text => new IOException(text));
     }
 
     public async Task<string> CreateAsync(string? effort, CancellationToken token)
@@ -195,8 +195,9 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         if (string.IsNullOrEmpty(id) || id != storedId)
         {
             var reference = string.IsNullOrEmpty(id) ? storedId : id;
-            var detail = string.IsNullOrEmpty(reference) ? "" : " Reported ID: " + reference + ".";
-            throw new DestinationUnavailableException("Hermes chat creation was not confirmed." + detail + " Check the chat list before choosing a chat.");
+            var reason = UiMessage.Resource("HermesCreationFailed");
+            if (!string.IsNullOrEmpty(reference)) reason = UiMessage.Resource("MessageDetail", reason, UiMessage.Resource("ReportedId", reference));
+            throw UiMessage.Resource("MessageDetail", reason, UiMessage.Resource("CheckChatList")).AsException(text => new DestinationUnavailableException(text));
         }
         return id;
     }
@@ -208,7 +209,7 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
             info.Field("profile_name") != Scope!.AgentId || info.Field("profile_id") is not { Length: > 0 } home ||
             info.Flag("read_only") || info.Member("writable").ValueKind == JsonValueKind.False ||
             info.Field("source") is not ("cli" or "tui" or "gui" or "desktop" or "local"))
-            throw new DestinationUnavailableException("The selected writable Hermes profile or chat is unavailable.");
+            throw UiMessage.Resource("HermesProfileOrChatUnavailable").AsException(text => new DestinationUnavailableException(text));
         SessionId = expected;
         profileHome = home;
         title = info.Field("title") is { Length: > 0 } storedTitle ? storedTitle : null;

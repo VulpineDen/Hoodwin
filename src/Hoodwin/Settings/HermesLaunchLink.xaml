@@ -1,5 +1,6 @@
 <UserControl x:Class="Hoodwin.Desktop.HermesLaunchLink"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:loc="clr-namespace:Hoodwin.Localization"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     FontFamily="Segoe UI" Foreground="#F3F4F7" UseLayoutRounding="True">
   <UserControl.Resources><ResourceDictionary Source="PreferencesStyles.xaml"/></UserControl.Resources>
@@ -8,10 +9,10 @@
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <TextBlock Grid.ColumnSpan="2" Margin="0,0,0,4" Style="{StaticResource Help}">One-use link from <Run FontWeight="SemiBold">hermes webapp --no-open</Run></TextBlock>
-      <PasswordBox x:Name="Link" Grid.Row="1" AutomationProperties.Name="Hermes launch link"
+      <PasswordBox x:Name="Link" Grid.Row="1" AutomationProperties.Name="{loc:Loc HermesLaunchLink}"
           Background="#292C34" Foreground="{StaticResource Ink}" CaretBrush="White"
           BorderBrush="{StaticResource Edge}" Padding="9,3" VerticalContentAlignment="Center"/>
-      <Button x:Name="Redeem" Grid.Row="1" Grid.Column="1" Margin="10,0,0,0" IsEnabled="False" Content="Use launch link"/>
+      <Button x:Name="Redeem" Grid.Row="1" Grid.Column="1" Margin="10,0,0,0" IsEnabled="False" Content="{loc:Loc UseLaunchLink}"/>
     </Grid>
   </Border>
 </UserControl>

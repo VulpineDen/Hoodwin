@@ -41,7 +41,7 @@ internal interface IDestinationChannel : IDisposable
     event Action? Failed;
     bool NeedsRecovery { get; }
     Task InitializeAsync(CancellationToken token);
-    Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null);
+    Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<UiMessage>? status = null);
     Task<DestinationView> ReadAsync(CancellationToken token);
     Task ReleaseAsync(CancellationToken token);
     // True when the sign-in flow has finished and the caller can recheck authorization.
@@ -62,7 +62,7 @@ internal interface ITransportProvider : IServiceBrowser, IUserBrowser
     IDestinationChannel Gameplay { get; }
     IDestinationChannel OpenPicker();
     Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token);
-    string DescribeProgress(ServiceProgress progress);
+    UiMessage DescribeProgress(ServiceProgress progress);
     string? ParseConversationId(string input);
     Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string dataDirectory, CancellationToken token);
     Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
@@ -74,7 +74,7 @@ internal sealed class ProviderCatalog(params ITransportProvider[] providers) : I
     public IReadOnlyList<ITransportProvider> Providers { get; } = Array.AsReadOnly(providers);
     public ITransportProvider Resolve(ProviderScope scope) =>
         Providers.FirstOrDefault(provider => provider.DefaultScope.ProviderId == scope.ProviderId)
-        ?? throw new InvalidDataException("The saved provider is unavailable. Choose a provider in the main window.");
+        ?? throw UiMessage.Resource("SavedProviderGone").AsException(text => new InvalidDataException(text));
 
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token,
         Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null) =>

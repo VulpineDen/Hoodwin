@@ -63,7 +63,7 @@ internal sealed partial class SetupController
         }
         catch (Exception ex)
         {
-            Set(ConnectionState.ServiceError, "History could not be saved. Open Preferences > Memory to retry. " + ex.Message);
+            Set(ConnectionState.ServiceError, UiMessage.WithDetail("ArchiveStoreFailed", ex));
         }
     }
 
@@ -73,15 +73,15 @@ internal sealed partial class SetupController
     {
         if (!manageLifecycle || _reconnecting || _preparingExit || _lifetime.IsCancellationRequested || games?.Current != null) return;
         if ((_operation != null && !_connecting) || _gameSetup != null || _drainingQueued || _resettingHistory || conversation?.HistoryBusy == true || !_cleanupRequested) return;
-        if (conversation?.ArchiveNotice is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
+        if (conversation?.ArchiveMessage is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
         if (conversation?.Pending != null)
         {
-            if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, "The game ended with an interrupted operation. Press FOX IT!.");
+            if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, UiMessage.Resource("GameEndedInterrupted"));
             return;
         }
         _cleanupRequested = false;
         try { await ReleaseGameplayAsync(); }
-        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "Gameplay browser release failed. " + ex.Message); return; }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, UiMessage.WithDetail("GameReleaseFailed", ex)); return; }
         if (HandshakeReady && !_connecting)
             Set(ConnectionState.Idle, _cancelledQueuedNotice ?? "");
     }
@@ -109,7 +109,7 @@ internal sealed partial class SetupController
             _sessionAvailable = false;
             UpdateChats([]);
         }
-        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, "Browser release needs attention. " + ex.Message); }
+        catch (Exception ex) { ConnectionFailed(ConnectionState.Error, UiMessage.WithDetail("ReleaseAttention", ex)); }
         finally { _releasingBrowser = false; Changed?.Invoke(); }
     }
 }

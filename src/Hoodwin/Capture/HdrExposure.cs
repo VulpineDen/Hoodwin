@@ -19,7 +19,7 @@ internal sealed record HdrExposure(bool Applicable, float Ev, double MeterNits,
         if(!frame.Info.Hdr || frame.Info.Format!=HdrNative.DxgiFormatR16G16B16A16Float)
             return new(false,0,0,0,0,0,0,0,Low*100,High*100,counts);
         if(!float.IsFinite(frame.Info.SdrWhiteNits) || frame.Info.SdrWhiteNits<=0)
-            throw new InvalidDataException("Automatic exposure requires a valid SDR reference white.");
+            throw UiMessage.Resource("SdrWhite").AsException(text => new InvalidDataException(text));
 
         // A bounded spatial grid, with centers spread across both dimensions.
         int cols=Math.Min(frame.Width,Math.Clamp((int)Math.Sqrt((double)MaxMeteringSamples*frame.Width/frame.Height),1,MaxMeteringSamples));
@@ -34,7 +34,7 @@ internal sealed record HdrExposure(bool Applicable, float Ev, double MeterNits,
             int bin=Math.Clamp((int)((log-MinLogNits)/(MaxLogNits-MinLogNits)*BinCount),0,BinCount-1);
             ++counts[bin]; logSums[bin]+=log; ++valid;
         }
-        if(valid==0) throw new InvalidDataException("No finite HDR samples for automatic exposure.");
+        if(valid==0) throw UiMessage.Resource("NoExposureSamples").AsException(text => new InvalidDataException(text));
 
         // Meter bright surfaces rather than the composition-dependent middle tones.
         // Exclude the brightest 1% as outliers. Keep actual log sums so uniform

@@ -53,11 +53,11 @@ internal sealed class RegionSelection : W.Window
         using var stream = new MemoryStream(source.Bytes, false);
         var decoded = new BitmapImage(); decoded.BeginInit(); decoded.CacheOption = BitmapCacheOption.OnLoad;
         decoded.StreamSource = stream; decoded.EndInit(); decoded.Freeze(); bitmap = decoded;
-        if (decoded.PixelWidth != bounds.Width || decoded.PixelHeight != bounds.Height) throw new IOException("Capture geometry changed before selection.");
+        if (decoded.PixelWidth != bounds.Width || decoded.PixelHeight != bounds.Height) throw UiMessage.Resource("CaptureGeometry").AsException(text => new IOException(text));
         drag = new(bounds.Width, bounds.Height);
         surface = new(RenderSelection); Content = surface;
         HorizontalContentAlignment = W.HorizontalAlignment.Stretch; VerticalContentAlignment = W.VerticalAlignment.Stretch;
-        Title = "Hoodwin region selection"; WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
+        SetBinding(TitleProperty, UiLanguage.Binding("RegionTitle")); WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
         ShowInTaskbar = false; Topmost = true; Background = M.Brushes.Black; Cursor = I.Cursors.Cross;
         Width = bounds.Width; Height = bounds.Height; Left = bounds.Left; Top = bounds.Top;
         SourceInitialized += (_, _) => Native.ExcludeFromTaskSwitcher(Handle);
@@ -71,7 +71,8 @@ internal sealed class RegionSelection : W.Window
         };
         LostMouseCapture += (_, _) => { if (!finished && !drag.Finished) Cancel(); };
         Deactivated += (_, _) => Cancel();
-        Closed += (_, _) => { if (!finished) Complete(null, closeWindow: false); };
+        UiLanguage.Current.Changed += Refresh;
+        Closed += (_, _) => { UiLanguage.Current.Changed -= Refresh; if (!finished) Complete(null, closeWindow: false); };
         System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(this);
     }
     Point Pixel(W.Point point) => new((int)Math.Round(point.X * bounds.Width / Math.Max(1, ActualWidth)), (int)Math.Round(point.Y * bounds.Height / Math.Max(1, ActualHeight)));
@@ -119,7 +120,7 @@ internal sealed class RegionSelection : W.Window
         var dim = new M.CombinedGeometry(M.GeometryCombineMode.Exclude, new M.RectangleGeometry(area), new M.RectangleGeometry(selected));
         dc.DrawGeometry(dimBrush, null, dim);
         if (!r.IsEmpty) dc.DrawRectangle(null, new M.Pen(M.Brushes.White, OutlineThicknessDip), selected);
-        var text = new M.FormattedText("Drag to select · Esc cancels", System.Globalization.CultureInfo.InvariantCulture,
+        var text = new M.FormattedText(UiLanguage.Get("RegionDrag"), System.Globalization.CultureInfo.InvariantCulture,
             W.FlowDirection.LeftToRight, new M.Typeface("Segoe UI"), HintFontSizeDip, OverlayChrome.Text, M.VisualTreeHelper.GetDpi(this).PixelsPerDip);
         dc.DrawRoundedRectangle(OverlayChrome.PanelBackground, null,
             new W.Rect(HintOrigin.X, HintOrigin.Y, text.Width + HintWidthPaddingDip, HintHeightDip), HintCornerRadiusDip, HintCornerRadiusDip);

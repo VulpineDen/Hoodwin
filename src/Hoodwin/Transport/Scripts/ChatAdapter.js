@@ -28,7 +28,7 @@
       const answers = [...turn.querySelectorAll('[data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"]')];
       const text = renderedAnswer(answers);
       if (!text || stopped() || !turn.querySelector('.turn-action-controls button[aria-label="Copy"], [data-testid="copy-turn-action-button"]')) return {accepted:false,reason:'reply_not_complete'};
-      window.chrome.webview.postMessage({nova:p.id,kind:'phase',phase:'Восстановлен ответ по ID исходного сообщения; повторной отправки нет'});
+      window.chrome.webview.postMessage({nova:p.id,kind:'phase',phase:'PhaseRecovered'});
       window.chrome.webview.postMessage({nova:p.id,kind:'reply',text});
       window.chrome.webview.postMessage({nova:p.id,kind:'complete'});
       return {accepted:true};
@@ -87,7 +87,7 @@
           if (!uploadReadySince) { uploadReadySince=Date.now(); return; }
           if (Date.now()-uploadReadySince < sendControlStabilityMs) return;
           sent = true; phase = 'waiting';
-          emit('phase',{phase:'Нажимаю штатную отправку страницы'});
+          emit('phase',{phase:'PhaseSend'});
           send.click();
           return;
         }
@@ -97,7 +97,7 @@
         const ownMessage = ownKey ? users().find(e=>key(e)===ownKey) : newUsers.find(e=>normalize(e.innerText).includes(expected));
         if (!ownMessage) return;
         if (!ownKey) { ownKey=key(ownMessage); emit('anchor',{messageId:typeof ownKey==='string'?ownKey:null,exactTextMatch:diagnostics.exactMatch,normalizedTextMatch:diagnostics.normalizedMatch}); }
-        if (phase === 'waiting') { phase='reply'; emit('phase',{phase:'Новое сообщение появилось в целевом чате'}); }
+        if (phase === 'waiting') { phase='reply'; emit('phase',{phase:'PhaseInChat'}); }
         sawStop ||= stop;
         const ownTurn = ownMessage.closest('[data-turn-key]');
         const answers = assistants().filter(e=>!oldAssistant.has(key(e)) && (ownMessage.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) && (!ownTurn || e.closest('[data-turn-key]')===ownTurn));
@@ -121,8 +121,8 @@
           transfer.items.add(new File([bytes],p.name,{type:p.mime}));
           fileInput.files = transfer.files;
           fileInput.dispatchEvent(new Event('change',{bubbles:true}));
-          emit('phase',{phase:'Изображение передано штатному полю загрузки'});
-        } else emit('phase',{phase:'Текст подготовлен без вложения'});
+          emit('phase',{phase:'PhaseImage'});
+        } else emit('phase',{phase:'PhaseText'});
         observer = new MutationObserver(() => {
           if (mutationTimer !== undefined) return;
           mutationTimer = setTimeout(() => {

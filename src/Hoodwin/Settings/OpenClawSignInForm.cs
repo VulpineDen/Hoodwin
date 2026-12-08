@@ -14,12 +14,18 @@ internal sealed class OpenClawSignInForm : HoodwinForm
     internal OpenClawSignInForm(Uri endpoint, bool signedOutDevice, OpenClawChannel channel,
         Func<OpenClawCredential?, CancellationToken, Task<bool>> verify)
     {
-        Text = "OpenClaw sign in · " + endpoint.Authority;
         MinimizeBox = MaximizeBox = false;
         BackColor = LauncherBackground;
         view.InitializeComponent();
         view.Header.InitializeComponent();
-        view.Header.ProviderTitle.Text = "OpenClaw sign in";
+        UiMessage status = default;
+        void SetStatus(UiMessage value) { status = value; view.Status.Text = status.ToString(); }
+        Localize(() =>
+        {
+            view.Header.ProviderTitle.Text = UiLanguage.Format("ProviderLogin", "OpenClaw");
+            Text = view.Header.ProviderTitle.Text + " · " + endpoint.Authority;
+            view.Status.Text = status.ToString();
+        });
         view.Header.Site.Text = endpoint.AbsoluteUri;
         view.Header.Site.ToolTip = endpoint.AbsoluteUri;
         view.Header.Fox.Source = LauncherView.Artwork("fox-header-preferences");
@@ -32,8 +38,8 @@ internal sealed class OpenClawSignInForm : HoodwinForm
         bool CanCheckDevice() => awaitingPairing || signedOutDevice;
         void UpdateSubmit() => view.Submit.IsEnabled = checking == null && (CanCheckDevice() ||
             !string.IsNullOrWhiteSpace(view.Token.Password) || !string.IsNullOrWhiteSpace(view.Password.Password));
-        if (channel.PairingPending) view.Status.Text = channel.AccessMessage;
-        else if (signedOutDevice) view.Status.Text = "Already paired? Leave both fields empty to sign in with this device.";
+        if (channel.PairingPending) SetStatus(channel.AccessNotice);
+        else if (signedOutDevice) SetStatus(UiMessage.Resource("PairedEmpty"));
         view.Token.PasswordChanged += (_, _) => UpdateSubmit();
         view.Password.PasswordChanged += (_, _) => UpdateSubmit();
         view.Submit.Click += async (_, _) => await CheckAsync();
@@ -71,7 +77,7 @@ internal sealed class OpenClawSignInForm : HoodwinForm
             using var timeout = new CancellationTokenSource(AccessCheckTimeout);
             checking = timeout;
             view.Token.IsEnabled = view.Password.IsEnabled = view.Submit.IsEnabled = false;
-            view.Status.Text = "Checking access to the Gateway…";
+            SetStatus(UiMessage.Resource("CheckingGateway"));
             try
             {
                 var credential = pendingCredential;
@@ -92,12 +98,11 @@ internal sealed class OpenClawSignInForm : HoodwinForm
                         view.Token.Clear();
                         view.Password.Clear();
                     }
-                    view.Status.Text = awaitingPairing ? channel.AccessMessage :
-                        "Access denied. Check the Gateway token or password and sign in again.";
+                    SetStatus(awaitingPairing ? channel.AccessNotice : UiMessage.Resource("GatewayDenied"));
                 }
             }
-            catch (OperationCanceledException) { if (!dismissed) view.Status.Text = "The access check timed out. Try signing in again."; }
-            catch (Exception ex) { if (!dismissed) view.Status.Text = ex.Message; }
+            catch (OperationCanceledException) { if (!dismissed) SetStatus(UiMessage.Resource("AccessTimeout")); }
+            catch (Exception ex) { if (!dismissed) SetStatus(UiMessage.From(ex)); }
             finally { checking = null; }
             if (IsDisposed) return;
             if (dismissed || authorized) Close();

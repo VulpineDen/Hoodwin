@@ -8,9 +8,10 @@ internal sealed partial class SetupController
     TaskCompletionSource<bool> _connectionReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     CancellationTokenSource? _gameSetup;
     bool _connecting, _gameTouched, _gamePageReady, _releasingGame;
-    string? _gameError;
+    UiMessage? _gameError;
     string? _accessibleChat;
-    public string HandshakeStatus { get; private set; } = "Not checked";
+    UiMessage handshakeNotice = UiMessage.Resource("NotChecked");
+    public string HandshakeStatus => handshakeNotice.ToString();
     public bool ChatPickerOpen => PickerOpen;
     internal event Action? ConnectionVerified;
 
@@ -24,7 +25,7 @@ internal sealed partial class SetupController
         _accessibleChat = null;
         _connectionActive = true;
         services?.Invalidate();
-        HandshakeStatus = Settings.HasSelection ? "Checking…" : "Select a chat";
+        handshakeNotice = Settings.HasSelection ? UiMessage.Resource("Checking") : UiMessage.Resource("SelectHandshakeChat");
         try
         {
             var selection = Settings.SelectedChat;
@@ -34,12 +35,12 @@ internal sealed partial class SetupController
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
             var verified = !AttemptCancelled && _connectionActive && services?.IsVerified(Settings.ConversationId) == true;
             if (!verified) _connectionActive = false;
-            HandshakeStatus = verified ? "Verified · " + services!.NameFor(Settings.ConversationId) : State switch
+            handshakeNotice = verified ? UiMessage.Resource("CheckVerified", services!.NameFor(Settings.ConversationId)) : State switch
             {
-                ConnectionState.SignInRequired => "Sign-in required",
-                ConnectionState.ChooseChat => "Select a chat",
-                ConnectionState.Unavailable when Message == SavedChatUnavailableException.Guidance => "Chat not found",
-                _ => "Failed · " + Message
+                ConnectionState.SignInRequired => UiMessage.Resource("NeedSignIn"),
+                ConnectionState.ChooseChat => UiMessage.Resource("SelectHandshakeChat"),
+                ConnectionState.Unavailable when Message == SavedChatUnavailableException.Guidance => UiMessage.Resource("ChatNotFound"),
+                _ => UiMessage.Resource("FailureDetail", CurrentMessage)
             };
             await ReleaseConnectionIfIdleAsync();
             if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) return;
@@ -56,7 +57,7 @@ internal sealed partial class SetupController
                 if (!EndingApplication && !AttemptCancelled && ready == _connectionReady && HandshakeReady)
                     ConnectionVerified?.Invoke();
             }
-            else if (State == ConnectionState.Error) HandshakeStatus = "Failed · " + Message;
+            else if (State == ConnectionState.Error) handshakeNotice = UiMessage.Resource("FailureDetail", CurrentMessage);
         }
         finally
         {
@@ -91,14 +92,14 @@ internal sealed partial class SetupController
             setup.Token.ThrowIfCancellationRequested();
             if (attachment != _attachmentId || !_connectionActive) return;
             if (page?.State != "signedIn" || !page.Matches(Settings.ConversationId))
-                throw new IOException("The selected gameplay chat is unavailable. Open Hoodwin and press FOX IT!.");
+                throw UiMessage.Resource("NoGameplayChat").AsException(text => new IOException(text));
             _gamePageReady = true;
             Set(ConnectionState.Ready);
         }
         catch (Exception) when (_preparingExit || _reconnecting || !_connectionActive || _lifetime.IsCancellationRequested || attachment != _attachmentId) { }
         catch (Exception ex)
         {
-            ReportGameplayFailure("Gameplay browser failed. " + ex.Message);
+            ReportGameplayFailure(UiMessage.WithDetail("GameplayFailed", ex));
         }
         finally
         {
@@ -122,15 +123,15 @@ internal sealed partial class SetupController
         finally { _releasingGame = false; Changed?.Invoke(); }
     }
 
-    void GameplayFailed() => ReportGameplayFailure("The gameplay browser stopped. Open Hoodwin and press FOX IT!.");
+    void GameplayFailed() => ReportGameplayFailure(UiMessage.Resource("GameplayHalted"));
 
-    void ReportGameplayFailure(string reason)
+    void ReportGameplayFailure(UiMessage reason)
     {
         if (_lifetime.IsCancellationRequested || _preparingExit || _reconnecting) return;
         _gameError = reason;
         _gameSetup?.Cancel();
         _operation?.Cancel();
-        conversation?.SetWaitingError("Not sent. The gameplay browser failed.");
-        ConnectionFailed(ConnectionState.Error, _gameError);
+        conversation?.SetWaitingError(UiMessage.Resource("WaitingGameFailed"));
+        ConnectionFailed(ConnectionState.Error, reason);
     }
 }

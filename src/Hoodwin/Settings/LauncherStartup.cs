@@ -14,15 +14,15 @@ public partial class LauncherView
     }
 
     // The launcher owns the displayed, validated choice, including edits made before FOX IT!.
-    internal async Task<string?> StartAsync()
+    internal async Task<UiMessage?> StartAsync()
     {
         automaticStartup = true;
         try
         {
             await controller.StartAsync(browseOnly: true);
             if (!automaticStartup || !restored || controller.EndingApplication) return null;
-            if (!controller.ChatPickerOpen && controller.ConnectionNeedsAttention) return controller.Message;
-            if (startupChoice?.ChatId == null) return "No saved conversation is selected. Choose a conversation in Hoodwin.";
+            if (!controller.ChatPickerOpen && controller.ConnectionNeedsAttention) return controller.CurrentMessage;
+            if (startupChoice?.ChatId == null) return UiMessage.Resource("NoSavedChat");
             bool openedSignIn = false;
             while (automaticStartup && !controller.EndingApplication)
             {
@@ -34,35 +34,35 @@ public partial class LauncherView
                     continue;
                 }
                 if (openedSignIn && controller.PickerSignInCancelled) return null;
-                if (controller.PickerFailed) return controller.PickerMessage;
+                if (controller.PickerFailed) return controller.PickerNotice;
                 if (controller.PickerSignInRequired && !openedSignIn)
                 {
                     openedSignIn = true;
                     await controller.SignInToPickerAsync();
                     continue;
                 }
-                if (!Authorized) return controller.PickerMessage;
+                if (!Authorized) return controller.PickerNotice;
                 if (startupChoice.Scope != controller.PickerScope)
-                    return IsGateway ? "The saved agent or profile is unavailable. Choose a conversation again." :
-                        "The signed-in account has changed. Choose a conversation for this account.";
+                    return IsGateway ? UiMessage.Resource("SavedAgentUnavailable") :
+                        UiMessage.Resource("AccountChanged");
                 var row = controller.PickerChats.FirstOrDefault(chat => chat.Id == startupChoice.ChatId);
                 if (row == null && CheckingProvisional)
-                    return $"Codex chat creation is unconfirmed. Press FOX IT! to check thread {selectedId}.";
+                    return UiMessage.Resource("UnverifiedCodex", selectedId);
                 if (Current is OpenClawProvider && row != null && row.BackingSessionId != startupChoice.BackingSessionId)
-                    return OpenClawChannel.Replaced().Message;
+                    return UiMessage.From(OpenClawChannel.Replaced());
                 if (row == null || selectedId != row.Id || Creating)
-                    return "The saved conversation is unavailable. Choose another conversation.";
+                    return UiMessage.Resource("SavedChatUnavailable");
                 if (!Primary.IsEnabled) return StatusMessage(Current!.DisplayName, ready: true);
 
                 await PrimaryAsync();
                 if (!automaticStartup || controller.EndingApplication || controller.LauncherConnected) return null;
-                if (!string.IsNullOrWhiteSpace(notice)) return notice;
+                if (!string.IsNullOrWhiteSpace(notice?.ToString())) return notice;
                 return string.IsNullOrWhiteSpace(controller.Message)
-                    ? "Hoodwin could not verify the saved conversation. Select it again and press FOX IT!." : controller.Message;
+                    ? UiMessage.Resource("SavedChatVerify") : controller.CurrentMessage;
             }
             return null;
         }
-        catch (Exception ex) { return automaticStartup && !controller.EndingApplication ? ex.Message : null; }
+        catch (Exception ex) { return automaticStartup && !controller.EndingApplication ? UiMessage.From(ex) : (UiMessage?)null; }
         finally
         {
             EndAutomaticStartup();

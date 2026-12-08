@@ -23,7 +23,7 @@ internal sealed partial class SetupController
         try { await channel.ApplyEffortAsync(effort, operation.Token); Set(State); }
         catch (Exception) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { }
         catch (Exception) when (channel.SessionChanged) { ConnectionFailed(ConnectionState.Unavailable, OpenClawChannel.Replaced().Message); }
-        catch (Exception ex) { Set(State, "The OpenClaw reasoning level could not be confirmed. " + ex.Message); }
+        catch (Exception ex) { Set(State, UiMessage.WithDetail("ClawLevelCheck", ex)); }
         finally { FinishOperation(); }
     }
 }

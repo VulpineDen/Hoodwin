@@ -30,7 +30,7 @@ internal sealed class OverlayController : IDisposable
     readonly System.Windows.Forms.Timer timer = new() { Interval = MonitorIntervalMs };
     AttachedWindow? target;
     (bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec screenshot, HotkeySpec region)? configured;
-    string lastStatus = "";
+    UiMessage? lastStatus;
     DateTime toastUntil;
     bool attaching, disposed;
     bool correcting;
@@ -81,7 +81,7 @@ internal sealed class OverlayController : IDisposable
         window.CancelRequested += () => { if (viewing != null) ReturnFromViewer(); else CancelScreenshot(); };
         window.CorrectionRequested += enabled => {
             try { controller.SetHdrCorrection(enabled); }
-            catch (Exception ex) { Notify(ex.Message); TrackVisibility(); }
+            catch (Exception ex) { Notify(UiMessage.From(ex)); TrackVisibility(); }
         };
         return window;
     }
@@ -120,7 +120,7 @@ internal sealed class OverlayController : IDisposable
     {
         if (attaching || !controller.CanAttach)
         {
-            Notify("Hoodwin is busy or its last operation was interrupted. Press FOX IT! before attaching again.");
+            Notify(UiMessage.Resource("OverlayBusy"));
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);
@@ -128,7 +128,7 @@ internal sealed class OverlayController : IDisposable
         CloseChat();
         ReleaseScreenshot();
         target = selected;
-        lastStatus = "";
+        lastStatus = null;
         attaching = true;
         try
         {
@@ -136,12 +136,12 @@ internal sealed class OverlayController : IDisposable
             {
                 const int attachedNoticeSeconds = 2;
                 if (target == selected && selected.Valid(processes) && controller.Settings.OverlayEnabled)
-                    Notify("Hoodwin attached · " + selected.Process.Executable, attachedNoticeSeconds);
+                    Notify(UiMessage.Resource("AttachedGame", selected.Process.Executable), attachedNoticeSeconds);
             }
             if (!await controller.AttachAsync(selected.Process, ConfirmAttachment) && target == selected)
             {
                 target = previous?.Valid(processes) == true ? previous : null;
-                Notify(controller.Message.Length > 0 ? controller.Message : "Could not attach. Focus the game and try again.");
+                Notify(controller.Message.Length > 0 ? controller.CurrentMessage : UiMessage.Resource("FocusAttach"));
             }
             Render();
         }
@@ -159,12 +159,12 @@ internal sealed class OverlayController : IDisposable
         }
         if (target == null || !target.Valid(processes))
         {
-            report("Focus the game and use " + controller.Settings.AttachHotkey + " to attach first.");
+            report(UiLanguage.Format("FocusHotkey", controller.Settings.AttachHotkey));
             return;
         }
         if (controller.SessionLifecycleEnabled && controller.Games?.Current?.ProcessKey != target.Process.Key)
         {
-            report("Attach to the game before opening chat.");
+            report(UiLanguage.Get("ReadyOpenChat"));
             return;
         }
         if (preview.IsVisible && foreground != preview.Handle && foreground != target.Handle) return;
@@ -180,7 +180,7 @@ internal sealed class OverlayController : IDisposable
                 Native.GetForegroundWindow() != selected.Handle) return;
             if (Native.HotkeyModifiersDown() || !Native.SendEscape(selected.Handle))
             {
-                Notify("ESC could not be sent. Disable the option or retry.");
+                Notify(UiMessage.Resource("EscFailed"));
                 return;
             }
         }
@@ -204,8 +204,8 @@ internal sealed class OverlayController : IDisposable
             if (foreground == preview.Handle || foreground == target?.Handle) preview.FocusActions();
             return;
         }
-        if (target?.Valid(processes) != true || Native.IsIconic(target.Handle)) { report("Attach a restored game before taking a screenshot."); return; }
-        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify("Attach to the game before capturing."); return; }
+        if (target?.Valid(processes) != true || Native.IsIconic(target.Handle)) { report(UiLanguage.Get("FocusRestored")); return; }
+        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify(UiMessage.Resource("AttachBeforeCapture")); return; }
         bool fromPanel = chat.IsVisible && foreground == chat.Handle ||
             viewing != null && preview.IsVisible && foreground == preview.Handle;
         if (foreground == IntPtr.Zero || foreground != target.Handle && !fromPanel) return;
@@ -285,8 +285,8 @@ internal sealed class OverlayController : IDisposable
         {
             if (operation.Canceled || disposed) return;
             diagnostic.Record("capture-failed");
-            throw new InvalidOperationException(ex.Message + (diagnostic.LastWriteSucceeded
-                ? " Details: screenshot-diagnostics.jsonl." : " Diagnostic log could not be written."), ex);
+            var detail = diagnostic.LastWriteSucceeded ? UiMessage.Resource("DiagnosticFile", "screenshot-diagnostics.jsonl") : UiMessage.Resource("CantWriteLog");
+            throw UiMessage.Resource("MessageDetail", UiMessage.From(ex), detail).AsException(text => new InvalidOperationException(text, ex));
         }
         finally
         {
@@ -315,7 +315,7 @@ internal sealed class OverlayController : IDisposable
             // The existing encoded draft remains valid; a failed conversion is never sent silently.
             if (!disposed && screenshot == draft) {
                 try { controller.SetHdrCorrection(draft.HdrCorrection); } catch { }
-                Notify("HDR correction failed. The previous image is retained. " + ex.Message);
+                Notify(UiMessage.WithDetail("HdrFailed", ex));
             }
         } finally {
             correcting = false;
@@ -334,7 +334,7 @@ internal sealed class OverlayController : IDisposable
             // Ownership moves to the ordinary composer; no send or waiting slot is created.
             ReleaseScreenshot();
             OpenChat();
-        } catch (Exception ex) { Notify("Could not attach the screenshot. " + ex.Message); }
+        } catch (Exception ex) { Notify(UiMessage.WithDetail("AttachScreenshotError", ex)); }
     }
     bool InCaptureScope(ScreenshotDraft draft) => draft.Matches(controller.InteractionChat, target) &&
         controller.Games?.Current?.ProcessKey == draft.Target.Process.Key;
@@ -368,7 +368,7 @@ internal sealed class OverlayController : IDisposable
             if (!ready || !controller.Settings.OverlayEnabled || !OwnsHistoryView(selectedView) ||
                 (!chat.IsVisible && suspended?.Window != chat)) {
                 CloseHistoryImage(returnToChat: false);
-                if (!ready) Notify("The image is not available yet. Retry after it loads in chat.");
+                if (!ready) Notify(UiMessage.Resource("NotAvailableYet"));
                 else TrackVisibility();
                 return;
             }
@@ -385,7 +385,7 @@ internal sealed class OverlayController : IDisposable
             TrackVisibility();
         } catch (Exception ex) {
             if (disposed || !ReferenceEquals(viewing, selectedView)) return;
-            CloseHistoryImage(returnToChat: true); Notify("Could not open the image. " + ex.Message);
+            CloseHistoryImage(returnToChat: true); Notify(UiMessage.WithDetail("OpenImageError", ex));
         }
     }
     bool OwnsHistoryView(HistoryView view) =>
@@ -441,11 +441,11 @@ internal sealed class OverlayController : IDisposable
         HidePanel(chat);
         TrackVisibility();
     }
-    void Notify(string text, int seconds = StatusNoticeSeconds)
+    void Notify(UiMessage text, int seconds = StatusNoticeSeconds)
     {
         if (disposed) return;
         toast.SetText(text); toastUntil = DateTime.UtcNow.AddSeconds(seconds);
-        if (target == null) report(text);
+        if (target == null) report(text.ToString());
         TrackVisibility();
     }
     void Render()
@@ -457,15 +457,15 @@ internal sealed class OverlayController : IDisposable
         if (configured != desired) {
             configured = desired;
             var error = hotkeys.Configure(desired.OverlayEnabled, desired.AttachHotkey, desired.ChatHotkey, desired.ScreenshotHotkey, desired.RegionHotkey);
-            if (error != null) report(error + ". All hotkeys are disabled. Choose another combination in Preferences.");
+            if (error != null) report(error + ". " + UiLanguage.Get("HotkeysDisabled"));
         }
         if (!settings.OverlayEnabled) { activeCapture?.Cancel(); CloseChat(); HidePreview(); toast.Hide(); response.Hide(); return; }
         TrackVisibility();
         if (target == null || controller.Games?.Current?.ProcessKey != target.Process.Key) return;
-        var connectionError = controller.ConnectionNeedsAttention ? controller.Message : "";
-        if (connectionError == lastStatus) return;
+        UiMessage? connectionError = controller.ConnectionNeedsAttention ? controller.CurrentMessage : (UiMessage?)null;
+        if (Nullable.Equals(connectionError, lastStatus)) return;
         lastStatus = connectionError;
-        if (connectionError.Length > 0) Notify("Hoodwin needs attention · " + connectionError);
+        if (connectionError is { } problem && problem.ToString().Length > 0) Notify(UiMessage.Resource("NeedAttentionDetail", problem));
     }
     void TrackTarget()
     {
@@ -475,7 +475,7 @@ internal sealed class OverlayController : IDisposable
             activeCapture?.Cancel();
             suspended = null;
             CloseChat(); HidePreview(); toast.Hide(); response.Hide();
-            lastStatus = "";
+            lastStatus = null;
             _ = controller.CheckLostWindowAsync(lostTarget);
         }
         RefreshOverlayPlacement();
@@ -483,7 +483,7 @@ internal sealed class OverlayController : IDisposable
     void ReleaseSessionResources()
     {
         CloseChat(); ReleaseScreenshot(); toast.Hide(); response.Hide(); inputShield.Hide();
-        suspended = null; target = null; lastStatus = "";
+        suspended = null; target = null; lastStatus = null;
         chat.ReleaseSessionDraft();
     }
     void TrackVisibility() => UpdateOverlayWindows(placementOnly: false);
@@ -522,7 +522,7 @@ internal sealed class OverlayController : IDisposable
             chat.Hide(); preview.Hide(); inputShield.Hide();
         }
         preview.Present(client.HasValue && screenshot != null && CanAttach(screenshot),
-            screenshot != null && !InCaptureScope(screenshot) ? "This screenshot belongs to another target/chat. Cancel it before capturing a new frame." : "");
+            screenshot != null && !InCaptureScope(screenshot) ? UiLanguage.Get("ShotOtherChat") : "");
         preview.SetCorrection(controller.Settings.HdrCorrectionEnabled, correcting);
         RefreshPassiveOverlays(client, placementOnly);
         SyncWindowOrder();

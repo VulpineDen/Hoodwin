@@ -2,9 +2,29 @@ namespace Hoodwin.Tests;
 
 internal static class TestProgram
 {
+    internal static object OverlayNotice(string text)
+    {
+#if HOODWIN_LOCALIZATION
+        return (Hoodwin.Localization.UiMessage)text;
+#else
+        return text;
+#endif
+    }
     [STAThread]
     static int Main(string[] args)
     {
+#if HOODWIN_LOCALIZATION
+        if (args is ["reopen-language", var localApplicationData, var expected])
+        {
+            var profile = new HoodwinProfile(localApplicationData);
+            using var lease = profile.Acquire();
+            InitializeDesktop();
+            using var host = new FixtureHost();
+            bool restored = false;
+            RunWindow(host, async () => restored = await LauncherChecks.ReopenLocalizedLauncherAsync(profile, expected));
+            return restored ? 0 : 1;
+        }
+#endif
         if (Environment.GetEnvironmentVariable(CodexFixtureServer.RootVariable) is { } fixtureRoot &&
             args.FirstOrDefault() is "--version" or "app-server" or "login")
             return CodexFixtureServer.Run(args, fixtureRoot);

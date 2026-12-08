@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 
 internal sealed class OpenClawRefusal(string method, string code, string? detail)
-    : IOException($"OpenClaw refused {method} ({detail ?? code}).")
+    : LocalizedIOException(UiMessage.Resource("DeniedMethod", "OpenClaw", method, detail ?? code))
 {
     internal bool PairingPending => method == "connect" && (code is "NOT_PAIRED" or "PAIRING_REQUIRED" ||
         detail is "PAIRING_REQUIRED" or "PAIRING_PENDING" or "DEVICE_PAIRING_REQUIRED");
@@ -12,7 +12,7 @@ internal sealed class OpenClawRefusal(string method, string code, string? detail
         detail?.Contains("DEVICE_IDENTITY", StringComparison.Ordinal) == true);
 }
 
-internal sealed class OpenClawSizeException() : IOException("This draft exceeds the OpenClaw attachment or frame limit.");
+internal sealed class OpenClawSizeException() : LocalizedIOException(UiMessage.Resource("ClawDraftSize"));
 
 internal sealed class OpenClawRpc : IDisposable
 {
@@ -46,7 +46,7 @@ internal sealed class OpenClawRpc : IDisposable
 
     public async Task<JsonElement> CallAsync(string method, object parameters, CancellationToken token, Action? writing = null)
     {
-        if (Closed) throw new IOException("The OpenClaw Gateway connection ended.");
+        if (Closed) throw UiMessage.Resource("ClawEnded").AsException(text => new IOException(text));
         var id = NewId();
         var bytes = Serialize(id, method, parameters);
         if (bytes.Length > FrameLimit) throw new OpenClawSizeException();
@@ -92,7 +92,7 @@ internal sealed class OpenClawRpc : IDisposable
                 {
                     part = await socket.ReceiveAsync(buffer.AsMemory(), lifetime.Token);
                     if (part.MessageType != WebSocketMessageType.Text || frame.Length + part.Count > MaxInboundBytes)
-                        throw new IOException("Invalid OpenClaw frame.");
+                        throw UiMessage.Resource("ClawBadFrame").AsException(text => new IOException(text));
                     frame.Write(buffer, 0, part.Count);
                 } while (!part.EndOfMessage);
                 using var json = JsonDocument.Parse(frame.GetBuffer().AsMemory(0, (int)frame.Length));
@@ -104,7 +104,7 @@ internal sealed class OpenClawRpc : IDisposable
                     if (data.Number("seq") is long seq)
                     {
                         if (seq <= lastSequence) continue;
-                        if (lastSequence != null && seq != lastSequence + 1) throw new IOException("OpenClaw events were lost.");
+                        if (lastSequence != null && seq != lastSequence + 1) throw UiMessage.Resource("ClawBadTraffic").AsException(text => new IOException(text));
                         lastSequence = seq;
                     }
                     var payload = data.Member("payload");
@@ -117,7 +117,7 @@ internal sealed class OpenClawRpc : IDisposable
         finally
         {
             Closed = true;
-            var error = new IOException("The OpenClaw connection closed or lost events.");
+            var error = UiMessage.Resource("ClawSocketEnded").AsException(text => new IOException(text));
             challenge.TrySetException(error);
             foreach (var call in pending.Values) call.TrySetException(error);
             Ended?.Invoke();

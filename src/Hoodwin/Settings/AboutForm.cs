@@ -9,7 +9,7 @@ internal sealed class AboutForm : HoodwinForm
     internal AboutForm(LauncherForm launcher)
     {
         this.launcher = launcher;
-        Text = "Hoodwin — About";
+        Localize(() => Text = "Hoodwin — " + UiLanguage.Get("About"));
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.Manual;

@@ -32,9 +32,10 @@ internal sealed class UserConversation : IDisposable
     bool _saveHistoryEnabled = true;
     public bool SaveHistoryEnabled {
         get => _saveHistoryEnabled;
-        set { _saveHistoryEnabled = value; if (!value) ArchiveNotice = null; }
+        set { _saveHistoryEnabled = value; if (!value) ArchiveMessage = null; }
     }
-    public string? ArchiveNotice { get; private set; }
+    internal UiMessage? ArchiveMessage { get; private set; }
+    public string? ArchiveNotice => ArchiveMessage?.ToString();
     int _archiveOperations;
     public bool HistoryBusy => _archiveOperations > 0;
     public int ArchiveRevision { get; private set; }
@@ -65,7 +66,8 @@ internal sealed class UserConversation : IDisposable
     public ServiceRequest? Pending { get; private set; }
     public QueuedMessage? Waiting { get; private set; }
     public System.Collections.ObjectModel.ReadOnlyObservableCollection<ChatTurn> History => Buffer.Turns;
-    public string? RestartNotice { get; private set; }
+    internal UiMessage? RestartMessage { get; private set; }
+    public string? RestartNotice => RestartMessage?.ToString();
     string _draft = "";
     public string Draft { get => _draft; set { if (_draft == value) return; _draft = value; Changed?.Invoke(); } }
     public event Action? Changed;
@@ -77,15 +79,15 @@ internal sealed class UserConversation : IDisposable
         if (Pending != null && (Pending.Kind != "user" || !Guid.TryParseExact(Pending.Id, "N", out _) ||
             Pending.ConversationId == null || Pending.Scope?.AcceptsConversationId(Pending.ConversationId) != true ||
             (string.IsNullOrWhiteSpace(Pending.Text) && Pending.ImageName == null)))
-            throw new InvalidDataException("Invalid ordinary-message journal. Preserve it for recovery.");
+            throw UiMessage.Resource("BadOrdinaryLog").AsException(text => new InvalidDataException(text));
         if (Pending is { ImageName: not null, MayHaveSent: false })
         {
-            RestartNotice = "The unsent screenshot was released on exit. Capture again; any browser draft is preserved.";
+            RestartMessage = UiMessage.Resource("UnsentOnExit");
             if (!preserveInterruptedImage) Save(null);
         }
         else if (Pending?.ImageName != null)
         {
-            RestartNotice = "The interrupted screenshot receipt is retained locally. Its image was held only in memory and is unavailable after restart.";
+            RestartMessage = UiMessage.Resource("ImageReceiptAfterRestart");
         }
         if (Pending is { } receipt && !History.Any(turn => turn.Id == receipt.Id))
             Buffer.Add(new(receipt.Id, receipt.ConversationId!, receipt.Text, receipt.GeneratedPrefix)
@@ -139,14 +141,14 @@ internal sealed class UserConversation : IDisposable
 
     public void BindWaiting(string chat, string? agentName) => Waiting?.Turn.BindToChat(chat, agentName);
 
-    public void SetWaitingError(string reason)
+    public void SetWaitingError(UiMessage reason)
     {
-        if (Waiting != null) Waiting.Turn.SubmissionError = reason;
+        if (Waiting != null) Waiting.Turn.SubmissionNotice = reason;
     }
 
-    public void RetireWaiting(string? reason = null)
+    public void RetireWaiting(UiMessage? reason = null)
     {
-        if (reason != null) SetWaitingError(reason);
+        if (reason is { } message) SetWaitingError(message);
         Waiting = null;
     }
 
@@ -170,9 +172,9 @@ internal sealed class UserConversation : IDisposable
         ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null)
     {
         if (Pending != null || Waiting?.Turn != preparedTurn)
-            throw new IOException("The previous request was interrupted. Press FOX IT!; its old response will not be read and it will not be resent.");
+            throw UiMessage.Resource("PreviousRequest").AsException(text => new IOException(text));
         if (preparedTurn != null && preparedTurn.Chat != chat)
-            throw new InvalidOperationException("The waiting message belongs to a different conversation.");
+            throw UiMessage.Resource("QueuedOtherChat").AsException(text => new InvalidOperationException(text));
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
         const int OrdinaryExchangeTimeoutMinutes = 8;
         using var observation = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -188,7 +190,7 @@ internal sealed class UserConversation : IDisposable
         var request = Pending!;
         await Buffer.TrimAsync();
         token.ThrowIfCancellationRequested();
-        if (session != _sessionRevision) throw new IOException("The attachment ended before this message could be submitted. Attach again.");
+        if (session != _sessionRevision) throw UiMessage.Resource("AttachmentEnded").AsException(text => new IOException(text));
         if (Buffer.Notice is { } storageError) throw new IOException(storageError);
         OrdinaryTurnException? failure = null;
         ResponseContent? latest = null;
@@ -241,7 +243,7 @@ internal sealed class UserConversation : IDisposable
     public async Task DiscardImageAsync(CancellationToken token)
     {
         if (Pending is not { ImageName: not null, MayHaveSent: false } request)
-            throw new InvalidOperationException("An uncertain send must be recovered, not discarded.");
+            throw UiMessage.Resource("UncertainDiscard").AsException(text => new InvalidOperationException(text));
         await _browser.DiscardUserDraftAsync(request, token);
         Save(null); foreach (var turn in History.Where(t => t.Id == request.Id).ToArray()) await Buffer.RemoveAsync(turn); Changed?.Invoke();
     }
@@ -268,9 +270,9 @@ internal sealed class UserConversation : IDisposable
                 turn.Complete = true;
                 turn.SessionOnly = !SaveHistoryEnabled;
             }
-            turn.SubmissionError = request.MayHaveSent
-                ? "Waiting stopped. Delivery or completion is unconfirmed; this message was not resent."
-                : "Waiting stopped. This message was not sent.";
+            turn.SubmissionNotice = request.MayHaveSent
+                ? UiMessage.Resource("StopDeliveryUnclear")
+                : UiMessage.Resource("StopNoSend");
         }
         Changed?.Invoke();
     }
@@ -278,9 +280,9 @@ internal sealed class UserConversation : IDisposable
     {
         _archiveOperations++; Notify();
         await _archiveGate.WaitAsync();
-        try { await action(); ArchiveNotice = null; }
+        try { await action(); ArchiveMessage = null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
-            ArchiveNotice = "Saved history needs attention. " + ex.Message; throw;
+            ArchiveMessage = UiMessage.WithDetail("ArchiveNeedsAttention", ex); throw;
         } finally { _archiveGate.Release(); _archiveOperations--; ArchiveRevision++; Notify(); }
     }
     async Task SaveCompletedAsync(bool applyDiskLimit = false)
@@ -346,7 +348,7 @@ internal sealed class UserConversation : IDisposable
     }
     public Task BeginSessionAsync()
     {
-        if (Pending != null) throw new InvalidOperationException("Recover the pending response before starting another history session.");
+        if (Pending != null) throw UiMessage.Resource("RecoverBeforeHistory").AsException(text => new InvalidOperationException(text));
         _sessionRevision++;
         return ArchiveOperationAsync(async () => {
             await SaveCompletedAsync();

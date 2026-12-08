@@ -12,11 +12,12 @@ internal sealed record ProviderRow(ITransportProvider Transport, BitmapImage Ico
 
 public partial class LauncherView : System.Windows.Controls.UserControl
 {
-    static readonly ChatChoice ManualEntry = new("", "Enter conversation URL or ID…");
+    ChatChoice manualEntry = new("", UiLanguage.Get("ManualEntry"));
     readonly SetupController controller;
     bool rendering, restored, editingId, returningToPicker;
     long primaryRevision;
-    string? selectedId, notice, lastFailure;
+    string? selectedId;
+    UiMessage? notice, lastFailure;
     IReadOnlyList<ChatChoice>? listed;
     string? listedSavedId, listedSavedTitle;
     bool listedManual;
@@ -37,7 +38,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             EndAutomaticStartup();
             ResetChoice();
             try { controller.RememberLauncherProvider(Current.DefaultScope.ProviderId); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = ex.Message; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = UiMessage.From(ex); }
             await RunAsync(ResumeBrowsingAsync);
         };
         Conversation.SelectionChanged += (_, _) =>
@@ -47,7 +48,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 EndAutomaticStartup();
                 pendingDraft = null;
-                editingId = choice == ManualEntry;
+                editingId = choice == manualEntry;
                 if (!editingId) selectedId = choice.Id;
                 if (Current is OpenClawProvider) selectedClawSessionId = choice.BackingSessionId;
                 notice = null;
@@ -72,15 +73,15 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         {
             if (rendering) return;
             try { controller.SetConnectOnStartup(Startup.IsChecked == true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = ex.Message; Render(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = UiMessage.From(ex); Render(); }
         }
         Startup.Checked += SaveStartup;
         Startup.Unchecked += SaveStartup;
         Inspect.Click += (_, _) => controller.OpenRecoveryBrowser();
         Stop.Click += async (_, _) =>
         {
-            if (System.Windows.MessageBox.Show("The exchange may already exist at the provider. Stop waiting and keep its local recovery record? Any queued message will stay unsent.",
-                "Stop waiting", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK)
+            if (System.Windows.MessageBox.Show(UiLanguage.Get("StopWaitingConfirm"),
+                UiLanguage.Get("StopWaiting"), MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK)
                 await RunAsync(() => RecoverAsync(controller.StopWaitingAsync()));
         };
         Discard.Click += async (_, _) => await RunAsync(() => RecoverAsync(controller.DiscardIdleImageAsync()));
@@ -90,6 +91,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         SignOutItem.Click += async (_, _) => await RunAsync(SignOutAsync);
         Gear.Click += (_, _) => { GearMenu.PlacementTarget = Gear; GearMenu.IsOpen = true; };
         controller.Changed += Render;
+        UiLanguage.Current.Changed += LanguageChanged;
         controller.ConnectionVerified += EndAutomaticStartup;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
         Render();
@@ -97,11 +99,19 @@ public partial class LauncherView : System.Windows.Controls.UserControl
 
     internal void Release()
     {
+        UiLanguage.Current.Changed -= LanguageChanged;
         EndAutomaticStartup();
         CancelHermesReading();
         controller.Changed -= Render;
         controller.ConnectionVerified -= EndAutomaticStartup;
         if (controller.Conversation != null) controller.Conversation.Changed -= Render;
+    }
+
+    void LanguageChanged()
+    {
+        manualEntry = new("", UiLanguage.Get("ManualEntry"));
+        listed = null;
+        Render();
     }
 
     void StageChanged(object sender, RoutedEventArgs args)
@@ -117,7 +127,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     internal static BitmapImage Artwork(string name)
     {
         using var stream = typeof(LauncherView).Assembly.GetManifestResourceStream("Hoodwin.Assets." + name + ".png")
-            ?? throw new InvalidDataException("Missing launcher artwork: " + name);
+            ?? throw UiMessage.Resource("MissingLauncherImage", name).AsException(text => new InvalidDataException(text));
         var image = new BitmapImage();
         image.BeginInit(); image.CacheOption = BitmapCacheOption.OnLoad; image.StreamSource = stream; image.EndInit();
         image.Freeze();
@@ -178,7 +188,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     async Task RunAsync(Func<Task> operation)
     {
         try { await operation(); }
-        catch (Exception ex) { notice = ex.Message; }
+        catch (Exception ex) { notice = UiMessage.From(ex); }
         finally { Render(); }
     }
 
@@ -192,7 +202,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     async Task RecoverAsync(Task action)
     {
         await action;
-        notice = controller.Message;
+        notice = controller.CurrentMessage;
         await ResumeBrowsingAsync();
     }
 
@@ -230,7 +240,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             {
                 returningToPicker = true;
                 await controller.DisconnectAsync();
-                notice = controller.State == ConnectionState.Disconnected ? null : controller.Message;
+                notice = controller.State == ConnectionState.Disconnected ? (UiMessage?)null : controller.CurrentMessage;
             }
             else
             {
@@ -269,8 +279,8 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         rendering = true;
         try
         {
-            string? failure = controller.ConnectionNeedsAttention ? controller.Message : null;
-            if (failure != lastFailure && failure != null && !controller.CancellingConnection) notice = failure;
+            UiMessage? failure = controller.ConnectionNeedsAttention ? controller.CurrentMessage : (UiMessage?)null;
+            if (!Nullable.Equals(failure, lastFailure) && failure != null && !controller.CancellingConnection) notice = controller.CurrentMessage;
             lastFailure = failure;
             if (!restored && controller.LauncherAvailable)
             {
@@ -296,7 +306,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                 if (controller.PickerClaw is { CanCreate: false }) NewChat.IsChecked = false;
                 if (gatewayScope?.AgentId != null && gatewayScope != controller.PickerScope)
                 {
-                    if (Current is OpenClawProvider && selectedId != null) notice = "The selected agent is unavailable. Choose a conversation again.";
+                    if (Current is OpenClawProvider && selectedId != null) notice = UiMessage.Resource("AgentUnavailable");
                     selectedId = selectedClawSessionId = null;
                     NewChat.IsChecked = false;
                 }
@@ -305,7 +315,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
                     row.Id == selectedId && row.BackingSessionId == selectedClawSessionId))
                 {
                     selectedId = selectedClawSessionId = null;
-                    notice = OpenClawChannel.Replaced().Message;
+                    notice = UiMessage.From(OpenClawChannel.Replaced());
                 }
             }
             Provider.IsEnabled = edit;
@@ -319,26 +329,26 @@ public partial class LauncherView : System.Windows.Controls.UserControl
             Manual.IsEnabled = Conversation.IsEnabled;
             NewChat.IsEnabled = ready && (Current is not OpenClawProvider || controller.PickerClaw is { CanCreate: true });
             SignOutItem.IsEnabled = !returningToPicker && controller.CanSignOut(Current, SignOutScope);
-            Placeholder.Text = Conversation.SelectedItem != null ? "" : Creating ? "New chat" :
-                signedIn ? "Choose a conversation" : "Sign in to choose a conversation";
-            CardTitle.Text = signedIn ? name + " account" : "Connect your " + name + " account";
-            CardBody.Text = signedIn ? (connected ? "This account is connected to the selected conversation." : "Choose an existing conversation or prepare a new chat for Hoodwin.") :
-                "Sign in to access your existing conversations and create a new chat for Hoodwin.";
-            CardState.Text = IsGateway && gatewayScope == null ? "Access not checked" :
-                connected ? "Assistant · " + controller.AgentName : signedIn ? (attempting ? "Connecting" : "Signed in") :
-                controller.SigningIn ? "Signing in…" : controller.PickerSignInRequired ? "Authentication required" :
-                controller.PickerFailed ? "Access check failed" : "Checking access…";
+            Placeholder.Text = Conversation.SelectedItem != null ? "" : Creating ? UiLanguage.Get("NewChat") :
+                signedIn ? UiLanguage.Get("SelectConversation") : UiLanguage.Get("SignInToChoose");
+            CardTitle.Text = UiLanguage.Format(signedIn ? "Account" : "ConnectAccount", name);
+            CardBody.Text = signedIn ? (connected ? UiLanguage.Get("AccountConnected") : UiLanguage.Get("ChooseExisting")) :
+                UiLanguage.Get("SignInHelp");
+            CardState.Text = IsGateway && gatewayScope == null ? UiLanguage.Get("AccessUnchecked") :
+                connected ? UiLanguage.Format("AssistantName", controller.AgentName) : signedIn ? (attempting ? UiLanguage.Get("Connecting") : UiLanguage.Get("SignedIn")) :
+                controller.SigningIn ? UiLanguage.Get("SigningIn") : controller.PickerSignInRequired ? UiLanguage.Get("AuthRequired") :
+                controller.PickerFailed ? UiLanguage.Get("AccessFailed") : UiLanguage.Get("CheckingAccess");
             RenderCodexCard(ready, signedIn, edit, draft);
             RenderGatewayCard(ready, signedIn, edit, draft);
             if (ready && pendingDraft == null) RememberProviderChoice();
             bool canCancel = attempting && !controller.CancellingConnection;
             bool canDisconnect = connected && !returningToPicker && !controller.SigningOut;
-            Primary.Content = canCancel ? "Cancel" : canDisconnect ? "Disconnect" : signedIn ? "FOX IT!" : "Sign in";
+            Primary.Content = canCancel ? UiLanguage.Get("Cancel") : canDisconnect ? UiLanguage.Get("Disconnect") : signedIn ? "FOX IT!" : UiLanguage.Get("SignIn");
             Primary.IsEnabled = canCancel || canDisconnect || edit && (signedIn ? ready && controller.CanConfirmLauncherChoice && !readOnly && CodexChoiceAvailable &&
                     (Creating ? NewChat.IsEnabled : hermesReading == null && HasValidChat) :
                     IsGateway ? GatewayAddressMatches && controller.PickerSignInRequired :
                     controller.PickerSignInRequired || controller.PickerFailed || !controller.ChatPickerOpen && controller.CanOpenChatPicker);
-            Status.Text = StatusMessage(name, ready);
+            Status.Text = StatusMessage(name, ready).ToString();
             bool readySignal = IsGateway ? notice == null : Current is CodexProvider ? notice == null && !CheckingProvisional && CodexChoiceAvailable :
                 lastFailure == null || notice == null;
             Signal.Fill = connected || ready && readySignal && !readOnly ? WpfBrushes.LightGreen : (WpfBrush)FindResource("Orange");
@@ -352,31 +362,31 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         finally { rendering = false; startupUpdate?.TrySetResult(); }
     }
 
-    string StatusMessage(string name, bool ready)
+    UiMessage StatusMessage(string name, bool ready)
     {
-        if (controller.SigningOut) return controller.Message;
-        if (controller.CancellingConnection) return "Cancelling connection…";
+        if (controller.SigningOut) return controller.CurrentMessage;
+        if (controller.CancellingConnection) return UiMessage.Resource("CancelledConnection");
         if (controller.ConnectingFromLauncher || (EndingConnection && controller.State != ConnectionState.Disconnected))
-            return controller.SettingsStatus;
-        if (controller.LauncherConnected) return "Connected to " + name;
-        if (Current is OpenClawProvider && gatewayScope == null) return notice ?? "Choose Test to check this Gateway address.";
-        if (Current is HermesProvider && gatewayScope == null) return notice ?? "Choose Test to check this Webapp address.";
-        if (controller.PickerFailed) return controller.PickerMessage;
-        if (controller.SigningIn) return "Complete sign-in in the opened window.";
-        if (controller.PickerSignInRequired) return Current is CodexProvider ? "Sign in required. Use your local Codex account." :
-            Current is OpenClawProvider ? controller.PickerMessage :
-            Current is HermesProvider ? "Hermes Webapp is reachable. Sign in required." : "Sign in required";
-        if (!string.IsNullOrEmpty(notice)) return notice;
-        if (ready && Current is OpenClawProvider && controller.PickerClaw is { CanSend: false }) return OpenClawChannel.ReadOnlyMessage;
+            return controller.SettingsNotice;
+        if (controller.LauncherConnected) return UiMessage.Resource("ConnectedTo", name);
+        if (Current is OpenClawProvider && gatewayScope == null) return notice ?? UiMessage.Resource("TestGatewayAddress");
+        if (Current is HermesProvider && gatewayScope == null) return notice ?? UiMessage.Resource("TestWebAddress");
+        if (controller.PickerFailed) return controller.PickerNotice;
+        if (controller.SigningIn) return UiMessage.Resource("FinishSignIn");
+        if (controller.PickerSignInRequired) return Current is CodexProvider ? UiMessage.Resource("CodexLocalLogin") :
+            Current is OpenClawProvider ? controller.PickerNotice :
+            Current is HermesProvider ? UiMessage.Resource("HermesLoginReady") : UiMessage.Resource("NeedSignIn");
+        if (notice is { } current && current.ToString().Length != 0) return current;
+        if (ready && Current is OpenClawProvider && controller.PickerClaw is { CanSend: false }) return UiMessage.Resource("ReadOnlyClaw");
         if (ready && Current is OpenClawProvider && !Creating && controller.PickerChats.Count == 0)
-            return NewChat.IsEnabled ? "No sessions for this agent. Choose + New chat to create one." : "This agent has no available sessions.";
+            return NewChat.IsEnabled ? UiMessage.Resource("CreateSession") : UiMessage.Resource("NoSessions");
         if (ready && CheckingProvisional)
-            return $"Codex chat creation is unconfirmed. Press FOX IT! to check thread {selectedId}.";
+            return UiMessage.Resource("UnverifiedCodex", selectedId);
         if (ready && !CodexChoiceAvailable)
-            return CodexModels.Items.Count == 0 ? "Local Codex reported no available models." : "Choose an available Codex model and reasoning level.";
+            return CodexModels.Items.Count == 0 ? UiMessage.Resource("MissingModels") : UiMessage.Resource("ChooseModel");
         if (ready && controller.CanConfirmLauncherChoice && !Creating && !HasValidChat)
-            return "Ready to connect. Select a chat to continue.";
-        return ready ? "Ready to connect" : "Checking authorization…";
+            return UiMessage.Resource("ReadySelect");
+        return ready ? UiMessage.Resource("ReadyConnect") : UiMessage.Resource("CheckingAuth");
     }
 
     void UpdateRows(bool manualAllowed, bool signedIn)
@@ -392,18 +402,18 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         if (Current is CodexProvider && Authorized && controller.PickerScope != settings.Scope) sameProvider = false;
         if (Current is CodexProvider && controller.ConnectingFromLauncher && !controller.ChatPickerOpen) return;
         var savedId = sameProvider ? RememberedId : null;
-        var savedTitle = sameProvider && settings.ProvisionalCodexThread is { } provisional ? "Unconfirmed Codex chat · " + provisional :
+        var savedTitle = sameProvider && settings.ProvisionalCodexThread is { } provisional ? UiLanguage.Format("UnconfirmedChat", provisional) :
             sameProvider ? settings.ConversationTitle : null;
         if (listed != rows || savedId != listedSavedId || savedTitle != listedSavedTitle || manualAllowed != listedManual)
         {
             listed = rows; listedSavedId = savedId; listedSavedTitle = savedTitle; listedManual = manualAllowed;
             var choices = rows.ToList();
             if (savedId != null && choices.All(c => c.Id != savedId)) choices.Add(new(savedId, savedTitle ?? savedId, settings.WorkingDirectory));
-            if (manualAllowed) choices.Add(ManualEntry);
+            if (manualAllowed) choices.Add(manualEntry);
             Conversation.ItemsSource = choices;
         }
         if (savedId != null && controller.LauncherConnected) selectedId = savedId;
-        Conversation.SelectedItem = !signedIn || (Current is CodexProvider || IsGateway) && Creating && !controller.LauncherConnected ? null : editingId ? ManualEntry :
+        Conversation.SelectedItem = !signedIn || (Current is CodexProvider || IsGateway) && Creating && !controller.LauncherConnected ? null : editingId ? manualEntry :
             Conversation.Items.Cast<ChatChoice>().FirstOrDefault(c => c.Id == selectedId);
     }
 }

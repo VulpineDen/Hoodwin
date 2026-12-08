@@ -36,14 +36,14 @@ internal sealed partial class SetupController
             await LoadPickerAsync(local, channel, local.DefaultScope);
             login.Token.ThrowIfCancellationRequested();
             if (!PickerReady && !PickerFailed)
-                PickerSignInFailed(channel, "Local Codex is still signed out. Choose Sign in to try again.");
+                PickerSignInFailed(channel, UiMessage.Resource("CodexLoggedOut"));
         }
         catch (OperationCanceledException) when (login.IsCancellationRequested)
         {
             if (channel == _pickerChannel)
             {
                 PickerSignInCancelled = true;
-                PickerSignInFailed(channel, "Codex sign-in cancelled. Choose Sign in to try again.");
+                PickerSignInFailed(channel, UiMessage.Resource("CodexLoginCancelled"));
             }
         }
         finally { _codexLogin = null; SigningIn = false; }
@@ -87,7 +87,7 @@ internal sealed partial class SetupController
             catch (OperationCanceledException) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
             {
-                ConnectionFailed(ConnectionState.Error, "Could not apply the Codex model settings. Press FOX IT! to check the chat. " + ex.Message);
+                ConnectionFailed(ConnectionState.Error, UiMessage.WithDetail("CodexModelApply", ex));
                 return;
             }
             finally { FinishOperation(); }
@@ -113,7 +113,7 @@ internal sealed partial class SetupController
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (inPicker && (!PickerOpen || revision != _pickerRevision)) return;
-            if (inPicker) { PickerMessage = ex.Message; Changed?.Invoke(); }
+            if (inPicker) { pickerNotice = ex.Message; Changed?.Invoke(); }
             else ConnectionFailed(ConnectionState.Unavailable, ex.Message);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -149,9 +149,9 @@ internal sealed partial class SetupController
             _initialized = false;
             var view = await OpenDestinationAsync(id, token);
             token.ThrowIfCancellationRequested();
-            if (view?.State != "signedIn" || !view.Matches(id)) throw new IOException("The thread is unavailable.");
+            if (view?.State != "signedIn" || !view.Matches(id)) throw UiMessage.Resource("ThreadUnavailable").AsException(text => new IOException(text));
             if (Settings.ProvisionalCodexThread != id)
-                throw new IOException("The provisional Codex selection changed.");
+                throw UiMessage.Resource("CodexProvisionalChanged").AsException(text => new IOException(text));
             if (view.Title != ServiceCoordinator.SuggestedTitle)
                 await channel.NameNewThreadAsync(id, token);
             token.ThrowIfCancellationRequested();
@@ -161,7 +161,8 @@ internal sealed partial class SetupController
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
             if (channel.NeedsRecovery) await channel.ReleaseAsync(CancellationToken.None);
-            throw new DestinationUnavailableException($"Codex chat creation is unconfirmed. Thread ID: {id}. " + ex.Message + " No new chat or input was repeated.");
+            throw UiMessage.Resource("MessageDetail", UiMessage.Resource("CodexUncertainId", id),
+                UiMessage.Resource("MessageDetail", UiMessage.From(ex), UiMessage.Resource("NoRepeatedInput"))).AsException(text => new DestinationUnavailableException(text));
         }
         finally { channel.Exchanging = false; }
     }

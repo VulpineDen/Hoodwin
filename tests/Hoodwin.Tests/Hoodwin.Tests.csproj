@@ -16,9 +16,14 @@
     <DefineConstants>$(DefineConstants);HOODWIN_SHARED_PROFILE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <!-- A test checkout may also be used against an earlier recorded product. -->
+    <Compile Remove="Application/LocalizationChecks.cs" Condition="!Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')" />
     <ProjectReference Include="$(HoodwinRoot)/src/Hoodwin/Hoodwin.csproj" />
     <!-- PowerShell loads these helpers independently of the managed build. -->
     <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs" />
     <Using Include="System.IO" />
   </ItemGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_LOCALIZATION</DefineConstants>
+  </PropertyGroup>
 </Project>

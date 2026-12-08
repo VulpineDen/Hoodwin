@@ -4,7 +4,7 @@ internal sealed class HoodwinProfile
     public HoodwinProfile(string localApplicationData)
     {
         if (!Path.IsPathFullyQualified(localApplicationData))
-            throw new IOException("Windows did not provide a local application data folder.");
+            throw UiMessage.Resource("LocalDataUnavailable").AsException(text => new IOException(text));
         Root = Path.Combine(localApplicationData, "Hoodwin");
     }
 

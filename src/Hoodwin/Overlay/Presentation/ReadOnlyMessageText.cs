@@ -64,13 +64,15 @@ internal class ReadOnlyMessageText : C.RichTextBox
         SelectionBrush = new SolidColorBrush(SelectionColor); SelectionOpacity = selectionHighlightOpacity;
         Document = new FlowDocument { PagePadding = new(0), ColumnWidth = double.PositiveInfinity };
         ContextMenu = new C.ContextMenu { PlacementTarget = this };
-        ContextMenu.Items.Add(new C.MenuItem { Header = "Copy", Command = ApplicationCommands.Copy, CommandTarget = this });
+        var copyItem = new C.MenuItem { Command = ApplicationCommands.Copy, CommandTarget = this };
+        copyItem.SetBinding(C.MenuItem.HeaderProperty, UiLanguage.Binding("Copy"));
+        ContextMenu.Items.Add(copyItem);
         InputBindings.Add(new KeyBinding(ApplicationCommands.Copy, Key.C, ModifierKeys.Control));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, (_, e) => {
             e.Handled = true;
             if (Selection.IsEmpty) return;
             try { this.copy(literal ? LiteralSelectionText : Extract(Selection.Start, Selection.End)); }
-            catch (System.Runtime.InteropServices.ExternalException) { CopyFailed?.Invoke("Could not copy text because the clipboard is busy. Try Copy again."); }
+            catch (System.Runtime.InteropServices.ExternalException) { CopyFailed?.Invoke(UiLanguage.Get("CopyError")); }
         }, (_, e) => { e.CanExecute = !Selection.IsEmpty; e.Handled = true; }));
         foreach (var command in new[] { ApplicationCommands.Cut, ApplicationCommands.Paste, ApplicationCommands.Undo, ApplicationCommands.Redo })
             CommandBindings.Add(new CommandBinding(command, (_, e) => e.Handled = true, (_, e) => { e.CanExecute = false; e.Handled = true; }));
@@ -263,9 +265,13 @@ internal class ReadOnlyMessageText : C.RichTextBox
         {
             section.Blocks.Clear();
             var panel = new C.StackPanel { Orientation = C.Orientation.Horizontal };
-            var previous = new C.Button { Content = "Previous part", IsEnabled = sourcePage > 0, Margin = PreviousPageMargin };
-            var next = new C.Button { Content = "Next part", IsEnabled = sourcePage + 1 < pages, Margin = NextPageMargin };
-            panel.Children.Add(previous); panel.Children.Add(new C.TextBlock { Text = $"Part {sourcePage + 1} / {pages}", Foreground = Foreground }); panel.Children.Add(next);
+            var previous = new C.Button { IsEnabled = sourcePage > 0, Margin = PreviousPageMargin };
+            previous.SetBinding(C.Button.ContentProperty, UiLanguage.Binding("PreviousPart"));
+            var next = new C.Button { IsEnabled = sourcePage + 1 < pages, Margin = NextPageMargin };
+            next.SetBinding(C.Button.ContentProperty, UiLanguage.Binding("NextPart"));
+            var number = new C.TextBlock { Foreground = Foreground };
+            number.SetBinding(C.TextBlock.TextProperty, UiLanguage.Binding("PartNumber", sourcePage + 1, pages));
+            panel.Children.Add(previous); panel.Children.Add(number); panel.Children.Add(next);
             previous.Click += (_, _) => { sourcePage--; Fill(); ContentChanged?.Invoke(); };
             next.Click += (_, _) => { sourcePage++; Fill(); ContentChanged?.Invoke(); };
             section.Blocks.Add(new BlockUIContainer(panel));

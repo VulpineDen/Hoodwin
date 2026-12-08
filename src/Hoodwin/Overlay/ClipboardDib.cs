@@ -8,7 +8,7 @@ internal static class ClipboardDib
     {
         const int fileHeaderBytes = 14, infoHeaderBytes = 40, v4HeaderBytes = 108, v5HeaderBytes = 124;
         const uint rgb = 0, bitfields = 3, linkedProfile = 0x4C494E4B;
-        static InvalidDataException Invalid() => new("The clipboard bitmap is damaged or unsupported.");
+        static InvalidDataException Invalid() => UiMessage.Resource("BadClipboardBitmap").AsException(text => new InvalidDataException(text));
         if (dib.Length < infoHeaderBytes) throw Invalid();
         int Int32At(int offset) => BinaryPrimitives.ReadInt32LittleEndian(dib.AsSpan(offset));
         uint UInt32At(int offset) => BinaryPrimitives.ReadUInt32LittleEndian(dib.AsSpan(offset));

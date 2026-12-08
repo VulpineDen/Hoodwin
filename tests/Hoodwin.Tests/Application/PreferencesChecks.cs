@@ -25,6 +25,7 @@ internal static partial class LauncherChecks
 
     internal static async Task CheckPreferencesAsync(string directory, Action<string, bool> check)
     {
+        await CheckLocalizationAsync(directory, check);
         var root = Directory.CreateDirectory(Path.Combine(directory, "profile")).FullName;
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         store.Save(new() { ConversationId = Saved, ConversationTitle = "Saved fixture chat",
@@ -154,6 +155,15 @@ internal static partial class LauncherChecks
         await restarted.Controller.PrepareExitAsync();
     }
 
+    static Task CheckLocalizationAsync(string directory, Action<string, bool> check)
+    {
+        Task work = Task.CompletedTask;
+        StartLocalizationChecks(directory, check, ref work);
+        return work;
+    }
+
+    static partial void StartLocalizationChecks(string directory, Action<string, bool> check, ref Task work);
+
     static async Task CheckDataFolderAsync(PreferencesView view, string profile, Action<string, bool> check)
     {
         var button = (C.Button)view.FindName("OpenDataFolder");
@@ -188,7 +198,7 @@ internal static partial class LauncherChecks
         var originalSize = form.Size;
         form.Width = form.MinimumSize.Width;
         (C.TabItem Tab, C.ScrollViewer Scroll, int Count)[] pages = [
-            (view.GeneralTab, view.GeneralScroll, 5), (view.OverlayTab, view.OverlayScroll, 14),
+            (view.GeneralTab, view.GeneralScroll, view.FindName("LanguagePicker") == null ? 5 : 6), (view.OverlayTab, view.OverlayScroll, 14),
             (view.MemoryTab, view.MemoryScroll, 5), (view.DebugTab, view.DebugScroll, 1)];
         foreach (var (tab, scroll, count) in pages)
         {
@@ -301,7 +311,7 @@ internal static partial class LauncherChecks
         KeysToPreferences("^+{TAB}");
         check("Ctrl+Shift+Tab returns without restoring the previous editor", view.GeneralTab.IsSelected && !view.GeneralScroll.IsKeyboardFocusWithin);
         KeysToPreferences("{TAB}");
-        check("Tab starts at the first option after a keyboard page change", view.OverlayEnabled.IsKeyboardFocused);
+        check("Tab starts at the first option after a keyboard page change", FirstGeneralOption(view).IsKeyboardFocused);
         Edit("24");
         view.MemoryTab.IsSelected = true;
         check("Selecting a page programmatically saves the editor text and resets editing focus", SavedSeconds() == 24 &&
@@ -353,7 +363,8 @@ internal static partial class LauncherChecks
     {
         check("Opening Preferences leaves the General options unfocused", !view.GeneralScroll.IsKeyboardFocusWithin);
         keys("{TAB}");
-        check("The first Tab after opening focuses the first General option", view.OverlayEnabled.IsKeyboardFocused);
+        var firstGeneral = FirstGeneralOption(view);
+        check("The first Tab after opening focuses the first General option", firstGeneral.IsKeyboardFocused);
 
         async Task EnterPage(C.TabItem tab, FrameworkElement first)
         {
@@ -375,8 +386,11 @@ internal static partial class LauncherChecks
         check("Returning to Memory leaves its previous editor unfocused", view.MemoryTab.IsSelected && !view.MemoryScroll.IsKeyboardFocusWithin);
         keys("{TAB}");
         check("Tab starts again at the first Memory editor", view.TextBudget.IsKeyboardFocused);
-        await EnterPage(view.GeneralTab, view.OverlayEnabled);
+        await EnterPage(view.GeneralTab, firstGeneral);
     }
+
+    static FrameworkElement FirstGeneralOption(PreferencesView view) =>
+        view.FindName("LanguagePicker") as FrameworkElement ?? view.OverlayEnabled;
 
     [DllImport("user32.dll")] static extern nint WindowFromPoint(System.Drawing.Point point);
     [DllImport("user32.dll")] static extern nint GetAncestor(nint window, uint flags);

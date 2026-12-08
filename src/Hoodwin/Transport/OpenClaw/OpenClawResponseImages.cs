@@ -5,19 +5,20 @@ using System.Text.Json;
 
 internal static class OpenClawResponseImages
 {
-    internal sealed record Reference(string? Source, string? Artifact = null, string? Error = null, int TextOffset = 0)
+    internal sealed record Reference(string? Source, string? Artifact = null, ImageNotice? Error = null, int TextOffset = 0)
     {
-        public (string? Source, string? Artifact, string? Error) Identity => (Source, Artifact, Error);
+        public (string? Source, string? Artifact, ImageNotice? Error) Identity => (Source, Artifact, Error);
     }
-    const string Unreadable = "Hoodwin could not decode the image returned by OpenClaw.";
-    const string TooLarge = "This image exceeds Hoodwin’s download limit.";
+    static readonly ImageNotice Unreadable = new("ClawImageDecode");
+    static readonly ImageNotice TooLarge = new("ImageOversize");
+    sealed class ImageLimitException() : IOException(TooLarge.Render());
     const int ReadBufferBytes = 64 * 1024;
     static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
 
     internal static Reference[] References(JsonElement message, string? text)
     {
         var result = new List<Reference>();
-        var seen = new HashSet<(string? Source, string? Artifact, string? Error)>();
+        var seen = new HashSet<(string? Source, string? Artifact, ImageNotice? Error)>();
         int textLength = 0;
         bool hasTextBlock = false;
         foreach (var block in OpenClawChannel.Items(message.Member("content")))
@@ -71,7 +72,7 @@ internal static class OpenClawResponseImages
     static async Task<ReceivedImage> DownloadAsync(Reference image, string id, OpenClawChannel channel,
         string? messageId, CancellationToken budget, CancellationToken caller)
     {
-        ReceivedImage Missing(string reason) => new(id, "unavailable", UnavailableReason: reason);
+        ReceivedImage Missing(ImageNotice notice) => notice.Missing(id);
         try
         {
             budget.ThrowIfCancellationRequested();
@@ -87,13 +88,13 @@ internal static class OpenClawResponseImages
                     sessionKey = channel.SessionKey, artifactId = artifact, messageRole = "assistant", transport = "http" }, budget);
                 var info = reply.Member("artifact");
                 if (info.Field("id") != artifact || info.Field("type") != "image" || info.Field("sessionKey") != channel.SessionKey)
-                    return Missing("OpenClaw did not confirm the image for this conversation.");
+                    return Missing(new("ImageRefused"));
                 if (info.Number("sizeBytes") > remaining) return Missing(TooLarge);
                 if (reply.Field("encoding") == "base64" && reply.Field("data") is { } encoded) bytes = Decode(encoded, remaining);
                 else if (reply.Field("url") is { } route && (route.StartsWith("/api/artifacts/download/", StringComparison.Ordinal)
                     || route.StartsWith("/api/chat/media/outgoing/", StringComparison.Ordinal)))
                     bytes = await GetAsync(endpoint, route, null, remaining, budget);
-                else return Missing("The Gateway did not provide an image download.");
+                else return Missing(new("MissingImageDownload"));
             }
             else if (source?.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) == true)
             {
@@ -109,15 +110,15 @@ internal static class OpenClawResponseImages
                 bytes = await GetAsync(endpoint, route, channel.Access.MediaCredential(endpoint), remaining, budget, assistantMedia: true);
             }
             else if (PublicReplyImages.Address(source) is { } address) return new ReceivedImage(id, "loading") { PublicSource = address };
-            else return Missing("OpenClaw did not provide a supported Gateway image reference.");
+            else return Missing(new("ClawImageReference"));
             return await Task.Run(() => ReceivedImage.FromBytes(id, bytes), budget);
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
-        { return Missing(caller.IsCancellationRequested ? "Image download cancelled." : "The OpenClaw image download timed out."); }
-        catch (OpenClawMediaFailure ex) { return Missing(ex.Message); }
-        catch (HttpRequestException ex) { return Missing(ex.StatusCode is { } code ? $"Image unavailable · OpenClaw HTTP {(int)code}" : "The Gateway image download failed."); }
-        catch (OpenClawRefusal ex) { return Missing(ex.Message); }
-        catch (InvalidDataException ex) when (ex.Message == TooLarge) { return Missing(TooLarge); }
+        { return Missing(new(caller.IsCancellationRequested ? "ImageCancelled" : "ClawImageTimeout")); }
+        catch (OpenClawMediaFailure ex) { return Missing(ex.Notice); }
+        catch (HttpRequestException ex) { return Missing(ex.StatusCode is { } code ? new("ImageHttp", "OpenClaw", (int)code) : new("GatewayDownloadFailed")); }
+        catch (OpenClawRefusal ex) { return new(id, "unavailable", UnavailableReason: ex.Message); }
+        catch (ImageLimitException) { return Missing(TooLarge); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or ArgumentException or NotSupportedException
             or InvalidOperationException or System.Runtime.InteropServices.COMException or System.Security.Cryptography.CryptographicException)
         { return Missing(Unreadable); }
@@ -125,9 +126,9 @@ internal static class OpenClawResponseImages
 
     static byte[] Decode(string value, int limit)
     {
-        if (value.Length > Base64.GetMaxEncodedToUtf8Length(limit)) throw new InvalidDataException(TooLarge);
+        if (value.Length > Base64.GetMaxEncodedToUtf8Length(limit)) throw new ImageLimitException();
         var bytes = Convert.FromBase64String(value);
-        if (bytes.Length > limit) throw new InvalidDataException(TooLarge);
+        if (bytes.Length > limit) throw new ImageLimitException();
         return bytes;
     }
 
@@ -136,20 +137,20 @@ internal static class OpenClawResponseImages
         var root = new UriBuilder(endpoint) { Scheme = endpoint.Scheme == "wss" ? "https" : "http", Port = endpoint.Port,
             Path = endpoint.AbsolutePath.TrimEnd('/') + "/" }.Uri;
         var address = new Uri(root, route.TrimStart('/'));
-        if (!root.IsBaseOf(address)) throw new InvalidDataException("Invalid OpenClaw media route.");
+        if (!root.IsBaseOf(address)) throw UiMessage.Resource("BadClawMediaPath").AsException(text => new InvalidDataException(text));
         using var request = new HttpRequestMessage(HttpMethod.Get, address);
         if (credential != null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
         using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         if (!response.IsSuccessStatusCode)
             throw await OpenClawMediaFailure.FromResponseAsync(Http, request, response, assistantMedia, token);
-        if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException(TooLarge);
+        if (response.Content.Headers.ContentLength > limit) throw new ImageLimitException();
         using var stream = await response.Content.ReadAsStreamAsync(token);
         using var output = new MemoryStream();
         var chunk = new byte[ReadBufferBytes];
         int count;
         while ((count = await stream.ReadAsync(chunk, token)) != 0)
         {
-            if (output.Length + count > limit) throw new InvalidDataException(TooLarge);
+            if (output.Length + count > limit) throw new ImageLimitException();
             output.Write(chunk, 0, count);
         }
         return output.ToArray();
