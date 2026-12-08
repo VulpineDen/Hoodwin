@@ -56,6 +56,18 @@ internal static partial class LauncherChecks
                 form.Width = form.MinimumSize.Width;
                 var sameForm = form.Handle;
                 var english = UiLanguage.Read("en");
+                var picker = view.LanguagePicker;
+                picker.IsDropDownOpen = true;
+                await System.Windows.Threading.Dispatcher.Yield();
+                var popup = (C.Primitives.Popup)picker.Template.FindName("PART_Popup", picker);
+                var list = (W.FrameworkElement)popup.Child;
+                list.UpdateLayout();
+                check("The open language list displays all eleven native names",
+                    popup.IsOpen && UiLanguage.Choices.All(choice =>
+                        picker.ItemContainerGenerator.ContainerFromItem(choice) is C.ComboBoxItem item &&
+                        Visuals<C.TextBlock>(item).Select(text => text.Text).SequenceEqual([choice.Name])));
+                Capture(list, directory, "language-list");
+                picker.IsDropDownOpen = false;
                 var menu = run.View.Gear.ContextMenu;
                 var aboutItem = menu.Items.OfType<C.MenuItem>().Single(item => Equals(item.Header, "About"));
                 aboutItem.RaiseEvent(new W.RoutedEventArgs(C.MenuItem.ClickEvent));
@@ -88,6 +100,11 @@ internal static partial class LauncherChecks
                     view.LanguagePicker.SelectedValue = tag;
                     await System.Windows.Threading.Dispatcher.Yield();
                     view.UpdateLayout();
+                    var selected = (C.ContentPresenter)picker.Template.FindName("Selected", picker);
+                    var name = UiLanguage.Choices.Single(choice => choice.Tag == tag).Name;
+                    check(tag + " displays only the native language name in the closed selector",
+                        Visuals<C.TextBlock>(selected).Select(text => text.Text).SequenceEqual([name]));
+                    if (tag == "ru") Capture(view, directory, "language-setting");
                     check(tag + " updates the same Preferences, launcher and About", form.Handle == sameForm &&
                         Equals(languageLabel.Content, entries["Language"]) &&
                         Equals(group.Header, entries["Application"]) && Equals(aboutItem.Header, entries["About"]) &&
@@ -117,7 +134,8 @@ internal static partial class LauncherChecks
                     check(tag + " keeps the language hint and selector usable at minimum width",
                         hint.Text == entries["LanguageHelp"] && hint.TextWrapping == W.TextWrapping.Wrap &&
                         languageLabel.ActualWidth >= languageLabel.DesiredSize.Width &&
-                        view.LanguagePicker.ActualWidth >= view.LanguagePicker.MinWidth &&
+                        picker.ActualWidth == view.PopupPosition.Width && Equals(languageLabel.Foreground, view.OverlayEnabled.Foreground) &&
+                        languageLabel.TranslatePoint(new W.Point(), panel).X == hint.TranslatePoint(new W.Point(), panel).X &&
                         view.CloseButton.IsVisible && Equals(view.CloseButton.Content, entries["Close"]));
                 }
                 toast.Close();

@@ -35,12 +35,17 @@
             <TextBlock Text="{loc:Loc GeneralHelp}" Style="{StaticResource Help}"/>
             <GroupBox Header="{loc:Loc Application}">
               <StackPanel>
-                <DockPanel Margin="0,4">
-                  <ComboBox x:Name="LanguagePicker" AutomationProperties.Name="{loc:Loc Language}" DisplayMemberPath="Name"
-                            SelectedValuePath="Tag" DockPanel.Dock="Right" MinWidth="155"/>
-                  <Label Target="{Binding ElementName=LanguagePicker}" Content="{loc:Loc Language}" Padding="0" VerticalAlignment="Center"/>
+                <DockPanel Margin="27,4,0,4">
+                  <ComboBox x:Name="LanguagePicker" AutomationProperties.Name="{loc:Loc Language}" TextSearch.TextPath="Name"
+                            SelectedValuePath="Tag" DockPanel.Dock="Right" Width="150">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate><TextBlock Text="{Binding Name}"/></DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <Label Target="{Binding ElementName=LanguagePicker}" Content="{loc:Loc Language}" Padding="0,2,8,2"
+                         VerticalAlignment="Center" Foreground="{StaticResource Ink}"/>
                 </DockPanel>
-                <TextBlock Text="{loc:Loc LanguageHelp}" Style="{StaticResource SettingHint}"/>
+                <TextBlock Text="{loc:Loc LanguageHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="OverlayEnabled" Content="{loc:Loc EnableOverlay}" AutomationProperties.Name="{loc:Loc EnableOverlay}"/>
                 <TextBlock Text="{loc:Loc EnableOverlayHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="Experimental" Content="{loc:Loc ColourEmoji}" AutomationProperties.Name="{loc:Loc ColourEmoji}"/>
