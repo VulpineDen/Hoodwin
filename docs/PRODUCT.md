@@ -1,4 +1,4 @@
-# Current product behavior
+# Hoodwin player guide
 
 Hoodwin is a Windows x64 game overlay for text, images and streaming replies.
 Choose a conversation in the main window, press **FOX IT!**, then attach to
@@ -41,13 +41,18 @@ background handshake starts. Attach is available at that point. The handshake
 timeout in **Preferences → General → Connection** defaults to 15 seconds
 (range 1–300). An edit takes effect on the next handshake.
 
-The gear menu contains **Preferences**, **Sign Out**, **About** and **Exit**.
+The gear menu contains **Preferences**, **Sign Out**, **About**, **Check for updates** and **Exit**.
+Use **Check for updates** to check the latest stable release on GitHub. When a newer
+version is available, open its release page to download and run the installer.
 Sign Out ends the selected account's connection and returns it to Sign in.
 Other accounts and local history are preserved. Local Codex uses credentials
 managed by the external client, so Sign Out is disabled there.
 Preferences has General, Overlay, Memory and Debug tabs with help under each
 setting. Switches save immediately. Valid numeric edits save on Enter or
-when focus leaves the field.
+when focus leaves the field. Change the interface language in **Preferences → General → Application**.
+The change takes effect immediately and is saved for the next launch.
+Choose **Open data folder** at the bottom of **General** to open your Hoodwin
+profile in `%LOCALAPPDATA%\Hoodwin`. Installed and source builds use this same folder.
 
 Attach selects the foreground game's process and prepares its chat. In ChatGPT
 Web the connection and gameplay WebViews share one signed-in profile. The
@@ -208,8 +213,3 @@ Game and anti-cheat compatibility, exclusive fullscreen and exhaustive IME
 coverage remain unverified. HDR capture must fit on one unrotated monitor.
 Display HDR alone cannot identify a game's HDR mode. The emoji renderer
 retains library caches and may fall back for unsupported sequences.
-
-The 0.8.0 rename was qualified with a fresh profile. Migration of settings,
-authorizations and history from GameFox was outside that qualification.
-Movement between physical monitors with different DPI was not tested
-separately. Alt+Tab while editing a draft remains a follow-up.

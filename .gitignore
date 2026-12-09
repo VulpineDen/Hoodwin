@@ -1,5 +1,6 @@
 .cache/
 /docs/versions/
+!/docs/AAD/
 /build/
 artifacts/
 **/private/
