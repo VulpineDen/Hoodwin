@@ -110,6 +110,27 @@ internal static partial class LauncherChecks
         var link = SetupSelfTest.Descendants(popup).OfType<LinkLabel>().Single();
         await Until(() => link.Visible);
         check("Repeated manual checks share one lookup and one owned result window", feed.Requests.Count == 2 && popup.Visible);
+        var close = SetupSelfTest.Descendants(popup).OfType<Button>().Single();
+        void CheckPopupLayout(Label text, string state)
+        {
+            popup.PerformLayout();
+            var client = popup.RectangleToScreen(popup.ClientRectangle);
+            var caption = text.RectangleToScreen(text.ClientRectangle);
+            var action = close.RectangleToScreen(close.ClientRectangle);
+            check("Result and Close are centered, separated and fully visible: " + state,
+                client.Contains(caption) && client.Contains(action) &&
+                Math.Abs(action.Left + action.Right - client.Left - client.Right) <= 2 &&
+                Math.Abs(caption.Left + caption.Right - client.Left - client.Right) <= 2 &&
+                action.Top - caption.Bottom >= popup.LogicalToDeviceUnits(14));
+        }
+        void CapturePopup(string name)
+        {
+            var body = popup.Controls[0];
+            using var image = new Bitmap(body.Width, body.Height);
+            body.DrawToBitmap(image, new System.Drawing.Rectangle(System.Drawing.Point.Empty, body.Size));
+            image.Save(Path.Combine(root, name + ".png"));
+        }
+        CapturePopup("update-dialog-available");
         foreach (var choice in UiLanguage.Choices)
         {
             UiLanguage.Current.Select(choice.Tag);
@@ -117,6 +138,7 @@ internal static partial class LauncherChecks
             string expected = UiLanguage.Format("UpdateAvailable", offered);
             check("Release controls update immediately in " + choice.Tag, link.Text == expected &&
                 view.ReleaseCaption.Text == expected && Equals(view.UpdateItem.Header, UiLanguage.Get("CheckUpdates")));
+            CheckPopupLayout(link, choice.Tag);
         }
         UiLanguage.Current.Select("en");
         opened = null;
@@ -132,6 +154,8 @@ internal static partial class LauncherChecks
             var label = SetupSelfTest.Descendants(popup).OfType<Label>().Single(c => c is not LinkLabel);
             await Until(() => label.Visible && label.Text == UiLanguage.Get(key));
             check(key + " clears the previous launcher offer", view.UpdateFooter.Visibility == Visibility.Collapsed && !link.Visible);
+            CheckPopupLayout(label, key);
+            if (key == "UpdateCurrent") CapturePopup("update-dialog-current");
         }
         await Expect(() => Task.FromResult(Release("v" + installed.ToString(3))), "UpdateCurrent");
         await Expect(() => Task.FromResult(Release("v0.9.9")), "UpdateCurrent");
