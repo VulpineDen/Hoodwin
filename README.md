@@ -6,8 +6,9 @@
 
 | Puzzle help | Crafting | Translation |
 | :--- | :--- | :--- |
-| **“A hint for the next move? No spoilers.”** | **“What am I missing to craft this?”** | **“What does the sign on the gate say?”** |
-| Select the puzzle board to show your agent the pieces in play. | Capture the recipe and your inventory together. | Select the sign and ask for a translation in chat. |
+| <a href="assets/readme/cyber-puzzle.gif"><img src="assets/readme/cyber-puzzle.gif" width="240" alt="Hoodwin shares a Cyberpunk 2077 puzzle screenshot and shows the suggested moves in the overlay."></a> | | |
+| **“Can you help me to solve this puzzle?”** | **“What am I missing to craft this?”** | **“What does the sign on the gate say?”** |
+| Share a screenshot of the code matrix and read the suggested moves in the overlay. | Capture the recipe and your inventory together. | Select the sign and ask for a translation in chat. |
 
 ## Bring your own agent
 
