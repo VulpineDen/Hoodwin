@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Bundle, [Parameter(Mandatory)][string]$SevenZip,
-    [version]$OldVersion = '0.9.99', [version]$NewVersion = '1.0.0')
+    [version]$OldVersion = '0.9.99', [version]$NewVersion = '1.0.0',
+    [string]$PublicUpdateProbeBundle)
 $ErrorActionPreference = 'Stop'
 if ($NewVersion -le $OldVersion) { throw 'Upgrade checks require a higher target version.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -45,6 +46,28 @@ function Action($package,[string]$name) {
         try { $package.type.GetMethod($name,$bindings).Invoke($package.files,[object[]]@($stream)) }
         finally { $stream.Dispose() }
     } else { $package.type.GetMethod($name,$bindings).Invoke($package.files,@()) }
+}
+# With an explicitly selected public rehearsal, run the launcher against the installed
+# Hoodwin.dll on both sides of replacement. The test host operates on a synthetic player.
+function Test-InstalledUpdate($profileAction, $expected) {
+    if (!$PublicUpdateProbeBundle) { return }
+    $files = 'Hoodwin.Tests.exe','Hoodwin.Tests.dll','Hoodwin.Tests.deps.json','Hoodwin.Tests.runtimeconfig.json'
+    $copied = @()
+    try {
+        foreach ($name in $files) {
+            $target = Join-Path $app $name
+            [IO.File]::Copy((Join-Path $PublicUpdateProbeBundle $name),$target)
+            $copied += $target
+        }
+        $runner = Join-Path $app 'Hoodwin.Tests.exe'
+        $player = Join-Path $evidence 'update-player'
+        & $runner probe $profileAction $player
+        Check ($LASTEXITCODE -eq 0) "Installed launcher and retained player data ($profileAction)"
+        & $runner probe --public-release $player $expected
+        Check ($LASTEXITCODE -eq 0) "Installed launcher reports the expected public release ($expected)"
+    } finally {
+        foreach ($target in $copied) { [IO.File]::Delete($target) }
+    }
 }
 function Validate-Runtime($package) {
     $version = $package.record.version
@@ -168,6 +191,7 @@ public class LanguageCommandRecorder {
     $saved = Get-Content -Raw -Encoding UTF8 $settings | ConvertFrom-Json
     Check ($saved.UiLanguage -ceq 'tlh' -and $saved.UseCtrlEnterToSend -and $saved.PlayerValue -eq 42) 'Selecting Klingon replaces retained English and preserves other fields'
     $before = (Get-FileHash $settings).Hash
+    Test-InstalledUpdate '--profile-create' $NewVersion.ToString()
     Action $new Prepare
     Validate-Runtime $new
     Action $new Recover
@@ -178,6 +202,7 @@ public class LanguageCommandRecorder {
     Validate-Runtime $new
     Initialize-FromPackage 'ru' 0 -ExpectedStartup 'tlh'
     Check ((Get-FileHash $settings).Hash -eq $before) 'An unattended update preserves the retained language and settings bytes'
+    Test-InstalledUpdate '--profile-reopen' 'current'
     Initialize-FromPackage 'ru' 0 -Confirmed -ExpectedStartup 'ru'
     $before = (Get-FileHash $settings).Hash
     [IO.File]::Delete((Join-Path $app 'HdrCaptureNative.dll'))
