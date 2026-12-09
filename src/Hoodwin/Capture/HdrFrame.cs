@@ -125,7 +125,6 @@ internal static class HdrNative
         Info info;
         int hr;
         fixed (byte* pixels = bytes) hr = ProbeCapture(Rect.From(bounds), (IntPtr)pixels, (uint)bytes.Length, out info);
-        if (info.ProtectedMasked != 0) throw UiMessage.Resource("ProtectedCapture").AsException(text => new IOException(text));
         Check(hr);
         if (!info.Hdr || info.Format != DxgiFormatR16G16B16A16Float) throw UiMessage.Resource("HdrChanged").AsException(text => new IOException(text));
         return new(bytes, bounds.Width, bounds.Height, info);

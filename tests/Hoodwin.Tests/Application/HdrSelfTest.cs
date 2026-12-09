@@ -6,6 +6,9 @@ using C = System.Windows.Controls;
 
 internal static class HdrSelfTest
 {
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetWindowDisplayAffinity(nint window, uint affinity);
+
     internal static HdrFrame Fixture(Func<int, Vector3> value, int width = 100, int height = 100)
     {
         var values = new Half[width * height * 4];
@@ -90,7 +93,17 @@ internal static class HdrSelfTest
         T? Field<T>(string name) => (T?)typeof(OverlayController).GetField(name, flags)!.GetValue(owner);
         Task Open(bool region) => (Task)typeof(OverlayController).GetMethod("OpenCaptureAsync", flags)!.Invoke(owner, [game.Handle, region])!;
         void Cancel() => typeof(OverlayController).GetMethod("CancelScreenshot", flags)!.Invoke(owner, null);
-        game.Show(); await Task.Delay(100); game.Activate(); Native.SetForegroundWindow(game.Handle); game.Refresh();
+        await FixtureForeground.ShowAndActivateAsync(game);
+        // Model recording controls inside the captured client using a fixture-owned protected window.
+        var overlayArea = new Rectangle(90, 80, 60, 40);
+        using var recordingControls = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Bounds = game.RectangleToScreen(overlayArea), BackColor = Color.Magenta };
+        const uint displayOnMonitorOnly = 1;
+        if (!SetWindowDisplayAffinity(recordingControls.Handle, displayOnMonitorOnly))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        recordingControls.Show(game);
+        await FixtureForeground.ShowAndActivateAsync(game);
+        game.Refresh(); recordingControls.Refresh(); ScreenshotCapture.DwmFlush();
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, new AttachedWindow(game.Handle, processes.Process));
         bool hdr = HdrNative.RequiresHdr(Native.ClientBounds(game.Handle)!.Value);
         await Open(false);
@@ -102,6 +115,8 @@ internal static class HdrSelfTest
         using (var imageStream = new MemoryStream(draft.Image.Bytes)) using (var captured = new Bitmap(imageStream)) {
             var center = captured.GetPixel(captured.Width / 2, captured.Height / 2);
             check("HDR native: corrected payload contains the blue fixture, not a blank frame", center.B > center.R && center.G > center.R && center.B > 100);
+            var masked = captured.GetPixel(overlayArea.Left + overlayArea.Width / 2, overlayArea.Top + overlayArea.Height / 2);
+            check("A full capture with monitor-only recording controls preserves the OS mask", masked.R == 0 && masked.G == 0 && masked.B == 0);
         }
         var preview = Field<ScreenshotPreview>("preview")!;
         await Task.Delay(80); // Allow WPF to present the newly decoded image before layout evidence.
@@ -119,6 +134,8 @@ internal static class HdrSelfTest
         var selected = Field<ScreenshotDraft>("screenshot");
         using var stream = new MemoryStream(selected!.Image.Bytes); using var pixels = new Bitmap(stream);
         check("HDR native: region retains cropped raw source and applies saved correction", selected.Source != null && selected.Source.IsHdr == hdr && selected.HdrCorrection && pixels.Size == new Size(200, 100) && selected.Image.Source == "region" && browser.Sends == 0);
+        var regionMask = pixels.GetPixel(overlayArea.Left + overlayArea.Width / 2 - 50, overlayArea.Top + overlayArea.Height / 2 - 60);
+        check("A region capture with monitor-only recording controls preserves the OS mask", regionMask.R == 0 && regionMask.G == 0 && regionMask.B == 0);
         Cancel();
         check("HDR native: Cancel releases the retained draft", Field<ScreenshotDraft>("screenshot") == null);
     }

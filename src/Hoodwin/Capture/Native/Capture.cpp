@@ -125,8 +125,8 @@ extern "C" __declspec(dllexport) HRESULT __cdecl ProbeCapture(RECT region, void*
     } while (GetTickCount64() < deadline);
     if (!acquired) return DXGI_ERROR_WAIT_TIMEOUT;
     struct Release { IDXGIOutputDuplication* p; ~Release() { p->ReleaseFrame(); } } release{duplication.Get()};
+    // DXGI already masked protected pixels in the acquired desktop image, possibly outside our crop.
     info->protectedMasked = frame.ProtectedContentMaskedOut;
-    if (frame.ProtectedContentMaskedOut) return E_ACCESSDENIED;
     ComPtr<ID3D11Texture2D> texture;
     hr = resource.As(&texture); if (FAILED(hr)) return hr;
     D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
