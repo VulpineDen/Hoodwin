@@ -8,9 +8,9 @@
 | :--- | :--- | :--- |
 | <a href="assets/readme/cyber-puzzle.gif"><img src="assets/readme/cyber-puzzle.gif" width="240" alt="Hoodwin shares a Cyberpunk 2077 puzzle screenshot and shows the suggested moves in the overlay."></a> | <a href="assets/readme/enshrouded-crafting.gif"><img src="assets/readme/enshrouded-crafting.gif" width="240" alt="Nova searches the web and shows how to craft Shroud Nexus in the Enshrouded overlay."></a> | <a href="assets/readme/eco-translation.gif"><img src="assets/readme/eco-translation.gif" width="240" alt="A Hoodwin popup translates a French chat in Eco and suggests a greeting."></a> |
 | **“Can you help me to solve this puzzle?”** | **“How do I get?”** | **“What are these guys talking about?”** |
-| Share a screenshot of the code matrix and read the suggested moves in the overlay. | Share the altar’s upgrade requirements and ask how to get the missing Shroud Nexus. | Select the French chat messages and read the translation in a popup while you play. |
+| Share a screenshot of the code matrix and read the suggested moves in the overlay. | Ask how to get the missing ingredients. | Select chat messages in another language and read the translation in a popup while you play. |
 
-<p align="center">And many more</p>
+<h3 align="center">And many more</h3>
 
 ## Bring your own agent
 
