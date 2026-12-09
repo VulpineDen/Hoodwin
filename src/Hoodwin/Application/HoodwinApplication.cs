@@ -38,6 +38,7 @@ internal sealed class HoodwinApplication : ApplicationContext
         UiLanguage.Current.Changed += LocalizeMenu;
         menu.Disposed += (_, _) => UiLanguage.Current.Changed -= LocalizeMenu;
         tray = new HoodwinTray(menu, ShowSettings);
+        tray.MaintenanceExitRequested += ExitThread;
         overlay = new OverlayController(controller, processes, message => tray.Notify("Hoodwin", message, warning: true));
         settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
         settings.FormClosing += (_, e) => {

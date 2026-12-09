@@ -37,6 +37,10 @@ internal static class ManualProbes
         var mode = args[1];
         ArtifactsRoot = Path.GetFullPath(args[2]);
         TestProgram.InitializeDesktop();
+#if HOODWIN_SHARED_PROFILE && HOODWIN_LOCALIZATION
+        if (mode == "--maintenance-exit" && args.Length == 5)
+            return InstallerExitChecks.RunPlayer(ArtifactsRoot, args[3], args[4]);
+#endif
         if (mode == "--deleted-chat-validation")
         {
             using var validation = new TestProgram.FixtureHost();

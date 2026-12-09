@@ -174,12 +174,14 @@ internal sealed class SettingsStore(string path)
     }
 
     // Called while holding the same profile lease as an interactive launch.
-    internal void InitializeLanguage(string tag)
+    internal void SetInstallerLanguage(string tag, bool confirmedChoice)
     {
         if (!File.Exists(path)) { Save(new HoodwinSettings { UiLanguage = tag }); return; }
         var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as System.Text.Json.Nodes.JsonObject
             ?? throw UiMessage.Resource("BadSettingsDoc").AsException(text => new InvalidDataException(text));
-        if (document[nameof(HoodwinSettings.UiLanguage)] != null) return;
+        var saved = document[nameof(HoodwinSettings.UiLanguage)];
+        if (saved != null && !confirmedChoice) return;
+        if (saved?.GetValueKind() == JsonValueKind.String && saved.GetValue<string>() == tag) return;
         document[nameof(HoodwinSettings.UiLanguage)] = tag;
         File.WriteAllText(path + ".tmp", document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         WindowsFileReplacement.Commit(path);

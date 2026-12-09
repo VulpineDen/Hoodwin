@@ -1,0 +1,166 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+Builds the unsigned Windows x64 Hoodwin installer and ready-to-run ZIP.
+.DESCRIPTION
+Writes both downloads and their build record under artifacts/installer/<run>/<version>.
+Requires the application build toolchain, the .NET Framework 4.8 reference assemblies,
+NSIS 3.13 (use -NsisDirectory for a custom location) and the project's populated NuGet cache.
+The application comes from the requested Git revision. With no explicit revision,
+tracked local application edits are included. Packaging uses the current checkout.
+Use -IncludeNextPatchFixture to also build a simulated update for installer testing.
+.EXAMPLE
+pwsh -File scripts/build-installer.ps1
+#>
+param([string]$Revision = 'HEAD', [switch]$IncludeUpgradeFixture,
+    [string]$NsisDirectory, [switch]$IncludeNextPatchFixture, [version[]]$UpgradeFixtureVersion)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$packaging = Join-Path $root 'packaging/windows'
+$publisher = 'VulpineDen'
+if (!$NsisDirectory) { $NsisDirectory = Join-Path $root '.cache/nsis-toolset/nsis-3.13' }
+$makeNsis = Join-Path $NsisDirectory 'makensis.exe'
+$framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8'
+$nuget = Join-Path $root '.cache/nuget'
+$commit = (& git -C $root rev-parse --verify "$Revision^{commit}").Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Unknown product revision.' }
+$run = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$scratch = [IO.Directory]::CreateDirectory((Join-Path $root "build/installer/$run")).FullName
+$retained = [IO.Directory]::CreateDirectory((Join-Path $root "artifacts/installer/$run")).FullName
+
+function Invoke-Tool($command, [string[]]$arguments) {
+    & $command @arguments
+    if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($command)) failed ($LASTEXITCODE)." }
+}
+function Compile-Worker($output, $inventory, $languages, $payload) {
+    $argsCsc = @($compiler,'/nologo','/nostdlib+','/target:winexe','/platform:x64','/optimize+','/deterministic+',
+        "/out:$output","/win32icon:$icon","/resource:$inventory,inventory","/resource:$languages,languages",
+        "/resource:$(Join-Path $source 'src/Hoodwin/Assets/fox-header-preferences.png'),picker-fox")
+    foreach ($assembly in 'mscorlib','System','System.Core','Microsoft.CSharp','System.IO.Compression','System.Drawing','System.Windows.Forms','System.Web.Extensions') {
+        $argsCsc += "/reference:$(Join-Path $framework "$assembly.dll")"
+    }
+    if ($payload) { $argsCsc += "/resource:$payload,payload" }
+    $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs').FullName
+    Invoke-Tool dotnet $argsCsc
+
+}
+function Build-Version($version, $fixture) {
+    $work = [IO.Directory]::CreateDirectory((Join-Path $scratch $version)).FullName
+    $runtime = Join-Path $work 'publish'
+    $out = [IO.Directory]::CreateDirectory((Join-Path $retained $version)).FullName
+    Invoke-Tool dotnet @('publish',$project,'-c','Release','--no-restore','--no-self-contained','-o',$runtime,
+        "-p:Version=$version","-p:Company=$publisher",'-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
+    $inventory = Join-Path $work 'inventory.txt'
+    $names = @(Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object { [IO.Path]::GetRelativePath($runtime,$_.FullName) })
+    foreach ($required in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json','Hoodwin.deps.json','HdrCaptureNative.dll','runtimes\win-x64\native\WebView2Loader.dll') {
+        if ($names -notcontains $required) { throw "Missing runtime file $required" }
+    }
+    # Archive the clean publish before NSIS adds the installer-only uninstaller.
+    $runtimeArchive = Join-Path $out "Hoodwin-$version-win-x64.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($runtime,$runtimeArchive,[IO.Compression.CompressionLevel]::Optimal,$false)
+    [IO.File]::WriteAllLines($inventory,[string[]]($names + 'Uninstall.exe'))
+    $removeWorker = Join-Path $work 'RemoveWorker.exe'
+    Compile-Worker $removeWorker $inventory $langFile $null
+    $generator = Join-Path $work 'GenerateUninstaller.exe'
+    $uninstaller = Join-Path $runtime 'Uninstall.exe'
+    $common = @('/INPUTCHARSET','UTF8','/V2',"/DVERSION=$version","/DPUBLISHER=$publisher","/DICON=$icon","/DCATALOG=$catalog")
+    $nsi = Join-Path $packaging 'Hoodwin.nsi'
+    $protectedNsi = Join-Path $packaging 'ProtectedFiles.nsi'
+    $protectedRemove = Join-Path $work 'ProtectedRemove.exe'
+    Invoke-Tool $makeNsis ($common + @("/DOUTPUT=$protectedRemove","/DWORKER=$removeWorker",$protectedNsi))
+
+    Invoke-Tool $makeNsis ($common + @('/DGENERATOR',"/DUNINSTALLER=$uninstaller","/DOUTPUT=$generator","/DWORKER=$removeWorker","/DPROTECTED_WORKER=$protectedRemove",$nsi))
+    $generatorProcess = Start-Process -FilePath $generator -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+    if ($generatorProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $uninstaller)) { throw 'Could not produce NSIS uninstaller.' }
+
+    $payload = Join-Path $work 'payload.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($runtime,$payload,[IO.Compression.CompressionLevel]::Optimal,$false)
+    $installWorker = Join-Path $work 'InstallWorker.exe'
+    Compile-Worker $installWorker $inventory $langFile $payload
+    $installer = Join-Path $out "Hoodwin-$version-win-x64-setup.exe"
+    $protectedInstall = Join-Path $work 'ProtectedInstall.exe'
+    Invoke-Tool $makeNsis ($common + @("/DOUTPUT=$protectedInstall","/DWORKER=$installWorker",$protectedNsi))
+
+    $runtimeKiB = [math]::Ceiling((Get-ChildItem -Recurse -File -LiteralPath $runtime | Measure-Object Length -Sum).Sum / 1KB)
+    Invoke-Tool $makeNsis ($common + @("/DRUNTIME_KIB=$runtimeKiB","/DOUTPUT=$installer","/DWORKER=$installWorker","/DPROTECTED_WORKER=$protectedInstall",$nsi))
+
+    $files = Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object {
+        [ordered]@{path=[IO.Path]::GetRelativePath($runtime,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash;bytes=$_.Length}
+    }
+    [ordered]@{ version=$version;productCommit=$commit;publisher=$publisher;upgradeFixture=$fixture;profile='unsigned NSIS, unpackaged Win32';
+        installer=[IO.Path]::GetFileName($installer);sha256=(Get-FileHash -LiteralPath $installer).Hash;
+        bytes=(Get-Item -LiteralPath $installer).Length;
+        runtimeArchive=[ordered]@{name=[IO.Path]::GetFileName($runtimeArchive);sha256=(Get-FileHash -LiteralPath $runtimeArchive).Hash;bytes=(Get-Item -LiteralPath $runtimeArchive).Length};
+        nsis=$nsisVersion;dotnetSdk=$dotnetVersion;windows=[Environment]::OSVersion.VersionString;
+        productPatchSha256=$productPatchSha256;packagingInputs=$inputs;payload=$files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'build.json') -Encoding utf8
+    Write-Host "Built $installer"
+    Write-Host "Built $runtimeArchive"
+}
+
+$nsisVersion = (& $makeNsis /VERSION | Out-String).Trim()
+if ($nsisVersion -notmatch '^v?3\.13$') { throw "Expected NSIS 3.13. Found $nsisVersion" }
+$dotnetVersion = (& dotnet --version).Trim()
+$compiler = Join-Path $env:ProgramFiles "dotnet/sdk/$dotnetVersion/Roslyn/bincore/csc.dll"
+$snapshot = Join-Path $retained 'product-source.zip'
+Invoke-Tool git @('-C',$root,'archive','--format=zip',"-o",$snapshot,$commit)
+$source = Join-Path $scratch 'source'
+[IO.Compression.ZipFile]::ExtractToDirectory($snapshot,$source)
+$productPatchSha256 = $null
+if (!$PSBoundParameters.ContainsKey('Revision')) {
+    # Local test builds include tracked product edits. An explicit revision uses the clean export.
+    $patch = Join-Path $retained 'product-changes.patch'
+    Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--','src/Hoodwin')
+    if ((Get-Item -LiteralPath $patch).Length) {
+        Invoke-Tool git @('-C',$source,"--work-tree=$source",'apply','--whitespace=nowarn',$patch)
+        $productPatchSha256 = (Get-FileHash -LiteralPath $patch).Hash
+    }
+}
+$project = Join-Path $source 'src/Hoodwin/Hoodwin.csproj'
+$productVersion = ([xml](Get-Content -Raw -LiteralPath $project)).Project.PropertyGroup.Version
+foreach ($fixture in $UpgradeFixtureVersion) {
+    if ($fixture -le [version]$productVersion -or $fixture.Build -lt 0 -or $fixture.Revision -ge 0 -or
+        [Math]::Max([Math]::Max($fixture.Major, $fixture.Minor), $fixture.Build) -gt [uint16]::MaxValue) {
+        throw 'The test upgrade requires a higher three-part Windows product version.'
+    }
+}
+$icon = Join-Path $source 'src/Hoodwin/Assets/Hoodwin.ico'
+Invoke-Tool dotnet @('restore',$project,'--packages',$nuget,'--source',$nuget,'-p:NuGetAudit=false','--nologo')
+$inputs = @(Get-ChildItem -LiteralPath $packaging -File) + @(Get-Item -LiteralPath $PSCommandPath) | ForEach-Object {
+    [ordered]@{path=[IO.Path]::GetRelativePath($root,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}
+}
+$packagingSnapshot = [IO.Compression.ZipFile]::Open((Join-Path $retained 'installer-source.zip'),'Create')
+try {
+    foreach ($inputFile in $inputs) {
+        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($packagingSnapshot,(Join-Path $root $inputFile.path),$inputFile.path.Replace('\','/'))
+    }
+} finally { $packagingSnapshot.Dispose() }
+$langFile = Join-Path $scratch 'languages.txt'
+$catalog = Join-Path $scratch 'catalog.nsh'
+$klingon = [IO.Directory]::CreateDirectory((Join-Path $scratch 'klingon')).FullName
+foreach ($extension in 'nlf','nsh') {
+    $name = "Klingon.$extension"
+    [IO.File]::WriteAllText((Join-Path $klingon $name),[IO.File]::ReadAllText((Join-Path $packaging $name)),[Text.UTF8Encoding]::new($true))
+}
+$nsisLines = [Collections.Generic.List[string]]::new()
+$pickerRows = foreach ($line in Get-Content -Encoding utf8 -LiteralPath (Join-Path $packaging 'languages.txt')) {
+    if ($line.StartsWith('#') -or !$line) { continue }
+    $fields = $line.Split('|')
+    if ($fields.Count -ne 21) { throw "Invalid language row $($fields[0])" }
+    $name = $fields[2]
+    if ($name -eq 'Klingon') {
+        $nsisLines.Add("!insertmacro MUI_LANGUAGEEX `"$klingon`" Klingon")
+    } else { $nsisLines.Add("!insertmacro MUI_LANGUAGE $name") }
+    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20}
+    foreach ($key in $keys.Keys) { $nsisLines.Add(('LangString {0} {1} "{2}"' -f $key,$fields[1],$fields[$keys[$key]])) }
+    $ok = @{en='OK';es='Aceptar';de='OK';fr='OK';'zh-Hans'='确定';ru='ОК';uk='Гаразд';ko='확인';ja='OK';el='Εντάξει';tlh="lu'"}
+    "$line|$($ok[$fields[0]])"
+}
+[IO.File]::WriteAllLines($langFile,[string[]]$pickerRows)
+[IO.File]::WriteAllLines($catalog,$nsisLines,[Text.UTF8Encoding]::new($true))
+if ($IncludeUpgradeFixture) { Build-Version '0.9.99' $true }
+Build-Version $productVersion $false
+if ($IncludeNextPatchFixture -and !$UpgradeFixtureVersion) {
+    $current = [version]$productVersion
+    $UpgradeFixtureVersion = [version]::new($current.Major, $current.Minor, $current.Build + 1)
+}
+foreach ($fixture in ($UpgradeFixtureVersion | Sort-Object -Unique)) { Build-Version $fixture.ToString() $true }

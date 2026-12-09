@@ -53,12 +53,14 @@ internal static class Program
     internal static int InitializeLanguage(string[] args, HoodwinProfile? profile = null)
     {
         const int invalidArgument = 2, profileUnavailable = 1;
-        if (args.Length != 2 || UiLanguage.Supported(args[1]) is not { } tag) return invalidArgument;
+        bool confirmedChoice = args is ["--initialize-language", _, "--replace-existing"];
+        if ((!confirmedChoice && args is not ["--initialize-language", _]) ||
+            UiLanguage.Supported(args[1]) is not { } tag) return invalidArgument;
         try
         {
             profile ??= HoodwinProfile.CurrentUser();
             using var lease = profile.Acquire();
-            new SettingsStore(profile.Settings).InitializeLanguage(tag);
+            new SettingsStore(profile.Settings).SetInstallerLanguage(tag, confirmedChoice);
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)

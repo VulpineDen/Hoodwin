@@ -1,0 +1,224 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace Hoodwin.Setup
+{
+    internal sealed class SetupFailure : Exception
+    {
+        internal readonly int Code;
+        internal SetupFailure(int code, string message) : base(message) { Code = code; }
+    }
+
+    internal static class Package
+    {
+        internal const string Name = "Hoodwin.ClassicInstallerTest";
+        internal const int ProfileError = 21, LanguageError = 22, DotNetError = 23, WebViewError = 24, VcError = 25;
+        internal const int FileInUse = 29, ManualExit = 30;
+        const string FileInUseResponse = "file-in-use";
+
+        const int PackageError = 26, AccountError = 27, Cancelled = 28;
+        const int ConsentTimeoutMilliseconds = 120000;
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try
+            {
+                if (args.Length == 1 && args[0] == "language") return Language.SuggestForPlayer();
+                if (args.Length == 2 && args[0] == "desktop-uninstall")
+                {
+                    DesktopWizard.Open(Path.Combine(args[1], "Uninstall.exe"));
+                    return 0;
+                }
+                if (args.Length == 3 && args[0] == "desktop-install")
+                {
+                    DesktopWizard.Open(args[1], args[2]);
+                    return 0;
+                }
+                uint wizardProcess;
+                if (args.Length == 2 && args[0] == "pick" && uint.TryParse(args[1], out wizardProcess) &&
+                    wizardProcess != 0 && wizardProcess != uint.MaxValue)
+                    return Language.Pick(Language.SuggestForPlayer(), wizardProcess);
+                if (args.Length == 3 && args[0] == "files") return RunFileWorker(args[1], args[2]);
+                bool confirmedChoice = args.Length == 4 && args[0] == "install" && args[3] == "--replace-existing";
+                if (!confirmedChoice && (args.Length != 3 || (args[0] != "install" && args[0] != "uninstall"))) return PackageError;
+                if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
+                return Maintain(args[0], args[1], args[2], confirmedChoice);
+            }
+            catch (SetupFailure ex) { Console.Error.WriteLine(ex.Message); return ex.Code; }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return Cancelled; }
+            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return PackageError; }
+        }
+
+        static bool NeedsElevation(string root)
+        {
+            var directory = new DirectoryInfo(root);
+            while (directory != null && !directory.Exists) directory = directory.Parent;
+            if (directory == null) throw new DirectoryNotFoundException(root);
+            try
+            {
+                using (new FileStream(Path.Combine(directory.FullName, Path.GetRandomFileName()), FileMode.CreateNew,
+                    FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+                return false;
+            }
+            catch (UnauthorizedAccessException) { return true; }
+        }
+
+        static int Maintain(string operation, string root, string choice, bool confirmedChoice)
+        {
+            root = Path.GetFullPath(root);
+            ProgramFiles.OrdinaryPath(root);
+            string profile = Player.Profile.TrimEnd(Path.DirectorySeparatorChar);
+            if (root.TrimEnd(Path.DirectorySeparatorChar).Equals(profile, StringComparison.OrdinalIgnoreCase) ||
+                root.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Choose a program directory outside the shared Hoodwin profile.");
+            bool install = operation == "install";
+            if (install)
+            {
+                if (!Language.Offered.ContainsKey(choice)) return LanguageError;
+                Player.CheckPrerequisites();
+            }
+            else if (choice != "keep" && choice != "delete") return PackageError;
+            using (var current = WindowsIdentity.GetCurrent())
+            using (var instance = new Mutex(false, @"Local\Hoodwin.Setup." + current.User.Value))
+            {
+                bool acquired;
+                try { acquired = instance.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
+                if (!acquired) return ProfileError;
+                try
+                {
+                    // Hoodwin starts an interactive instance only when it creates this named mutex.
+                    // Keep the handle alive until the maintenance transaction has finished.
+                    using (var appInstance = RunningApplication.Reserve(root, Player.Profile, current.User.Value))
+                        return ApplyFiles(operation, root, choice, confirmedChoice, current);
+                }
+                finally { instance.ReleaseMutex(); }
+            }
+        }
+
+        static int ApplyFiles(string operation, string root, string choice, bool confirmedChoice, WindowsIdentity current)
+        {
+            bool install = operation == "install";
+            string pipeName = "Hoodwin.Setup." + Guid.NewGuid().ToString("N");
+            var acl = new PipeSecurity();
+            acl.AddAccessRule(new PipeAccessRule(current.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            using (var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 0, 0, acl))
+            {
+                var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "files " + pipeName + " " + current.User.Value)
+                    { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
+                if (NeedsElevation(root))
+                {
+                    start.FileName = Path.Combine(Path.GetDirectoryName(start.FileName), "Hoodwin.Files.exe");
+                    start.Arguments = pipeName + " " + current.User.Value;
+                    start.WorkingDirectory = Environment.SystemDirectory;
+                    start.Verb = "runas";
+                }
+                using (var child = Process.Start(start))
+                {
+                    var connecting = server.BeginWaitForConnection(null, null);
+                    if (!connecting.AsyncWaitHandle.WaitOne(ConsentTimeoutMilliseconds)) throw new IOException("File worker did not connect.");
+                    server.EndWaitForConnection(connecting);
+                    using (var input = new BinaryReader(server, System.Text.Encoding.UTF8, true))
+                    using (var output = new BinaryWriter(server, System.Text.Encoding.UTF8, true))
+                    {
+                        output.Write(root);
+                        output.Write(operation);
+                        output.Flush();
+                        string result = ReadWorkerResponse(input);
+                        if (result != "ready") throw new IOException(result);
+                        try
+                        {
+                            if (install) Player.Initialize(root, choice, confirmedChoice);
+                            if (!install && choice == "delete") Player.RemoveProfile(Player.Profile);
+                        }
+                        catch
+                        {
+                            output.Write("rollback");
+                            output.Flush();
+                            if (ReadWorkerResponse(input) != "done") throw new IOException("Program-file rollback failed.");
+                            throw;
+                        }
+                        output.Write("commit");
+                        output.Flush();
+                        result = ReadWorkerResponse(input);
+                        if (result != "done") throw new IOException(result);
+                    }
+                    child.WaitForExit();
+                    return child.ExitCode;
+                }
+            }
+        }
+
+        static string ReadWorkerResponse(BinaryReader input)
+        {
+            string response = input.ReadString();
+            if (response == FileInUseResponse) throw new SetupFailure(FileInUse, input.ReadString());
+            return response;
+        }
+
+        static int RunFileWorker(string name, string sid)
+        {
+            if (!name.StartsWith("Hoodwin.Setup.", StringComparison.Ordinal)) return PackageError;
+            using (var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Identification))
+            {
+                pipe.Connect(ConsentTimeoutMilliseconds);
+                using (var input = new BinaryReader(pipe, System.Text.Encoding.UTF8, true))
+                using (var output = new BinaryWriter(pipe, System.Text.Encoding.UTF8, true))
+                {
+                    try
+                    {
+                        string root = input.ReadString();
+                        string operation = input.ReadString();
+                        var files = new ProgramFiles(root, sid);
+                        ProgramFiles.OrdinaryPath(root);
+                        Directory.CreateDirectory(root);
+                        var lockFile = Path.Combine(root, ".hoodwin-maintenance.lock");
+                        ProgramFiles.OrdinaryPath(lockFile);
+                        using (new FileStream(lockFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
+                        {
+                            files.Recover();
+                            if (operation == "install")
+                            {
+                                using (var payload = typeof(Package).Assembly.GetManifestResourceStream("payload"))
+                                {
+                                    if (payload == null) throw new IOException("Installation payload is unavailable.");
+                                    files.Prepare(payload);
+                                }
+                            }
+                            else if (operation == "uninstall") files.PrepareRemoval();
+                            else throw new IOException("Unknown maintenance operation.");
+                            string command;
+                            try { output.Write("ready"); output.Flush(); command = input.ReadString(); }
+                            catch { files.Recover(); throw; }
+                            if (command == "commit") files.Commit();
+                            else files.Recover();
+                        }
+                        if (operation == "uninstall") ProgramFiles.TryRemoveEmptyDirectory(root);
+                        output.Write("done");
+                        output.Flush();
+                        return 0;
+                    }
+                    catch (SetupFailure ex) when (ex.Code == FileInUse)
+                    {
+                        output.Write(FileInUseResponse);
+                        output.Write(ex.Message);
+                        output.Flush();
+                        return ex.Code;
+                    }
+                    catch (Exception ex) { output.Write(ex.Message); output.Flush(); return PackageError; }
+                }
+            }
+        }
+    }
+}
