@@ -36,7 +36,7 @@ Hoodwin was built following [AAD Revision 1](docs/AAD/README.md).
 
 - [ ] Text-to-speech and speech-to-text
 - [ ] Hoodwin Soul with direct API integration
-- [ ] Multi agents foxhole chat
+- [ ] Multi-agent Foxhole Chat
 
 ## Changelog
 
