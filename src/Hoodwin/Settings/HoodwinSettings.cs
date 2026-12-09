@@ -58,10 +58,10 @@ internal sealed record HoodwinSettings
     public int HistoryPreload { get; init; } = HistoryLimits.DefaultPreload;
     public int HistoryTextMemoryMiB { get; init; } = HistoryLimits.DefaultTextMiB;
     public int HistoryImageMemoryMiB { get; init; } = HistoryLimits.DefaultImageMiB;
-    public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F8);
-    public HotkeySpec ChatHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F9);
-    public HotkeySpec ScreenshotHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F10);
-    public HotkeySpec RegionHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F11);
+    public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.H);
+    public HotkeySpec ChatHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.C);
+    public HotkeySpec ScreenshotHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.S);
+    public HotkeySpec RegionHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.T);
     public int RegionDimmingPercent { get; init; } = RegionSelection.DefaultDimmingPercent;
     public bool HdrCorrectionEnabled { get; init; }
     public bool SendEscapeToGame { get; init; }
@@ -196,18 +196,7 @@ internal sealed class SettingsStore(string path)
         if (value.LauncherChoices == null) value = value with { LauncherChoices = [] };
         if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.SaveHistoryEnabled), out _))
             value = value with { SaveHistoryEnabled = false };
-        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.ScreenshotHotkey), out _))
-        {
-            var available = MigrationHotkeysFrom(Keys.F10)
-                .First(key => key != value.AttachHotkey && key != value.ChatHotkey);
-            value = value with { ScreenshotHotkey = available };
-        }
-        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.RegionHotkey), out _))
-        {
-            var available = MigrationHotkeysFrom(Keys.F11)
-                .First(key => key != value.AttachHotkey && key != value.ChatHotkey && key != value.ScreenshotHotkey);
-            value = value with { RegionHotkey = available };
-        }
+        value = ResolveMissingHotkeyConflicts(value, document.RootElement);
         if (value.ChatPosition is { Valid: false }) value = value with { ChatPosition = null };
         if (!double.IsFinite(value.ChatHeightDip) || value.ChatHeightDip < ChatPlacement.MinimumHeightDip)
             value = value with { ChatHeightDip = ChatPlacement.MinimumHeightDip };
@@ -223,9 +212,30 @@ internal sealed class SettingsStore(string path)
         return value;
     }
 
-    static IEnumerable<HotkeySpec> MigrationHotkeysFrom(Keys first) =>
-        Enumerable.Range((int)first, (int)HotkeySpec.LastFunctionKey - (int)first + 1)
-            .Select(key => new HotkeySpec(HotkeySpec.DefaultModifiers, key));
+    static HoodwinSettings ResolveMissingHotkeyConflicts(HoodwinSettings settings, JsonElement saved)
+    {
+        // Deserialization supplies today's defaults for missing fields. A saved shortcut
+        // can already own one of those defaults in a partially populated profile.
+        HotkeySpec[] bindings = [settings.AttachHotkey, settings.ChatHotkey, settings.ScreenshotHotkey, settings.RegionHotkey];
+        var occupied = bindings.ToHashSet();
+        if (occupied.Count == bindings.Length) return settings;
+
+        HotkeySpec Resolve(string property, HotkeySpec binding, Keys fallback)
+        {
+            if (saved.TryGetProperty(property, out _) || bindings.Count(key => key == binding) == 1) return binding;
+            return Enumerable.Range((int)fallback, (int)HotkeySpec.LastFunctionKey - (int)fallback + 1)
+                .Select(key => new HotkeySpec(HotkeySpec.LegacyFunctionKeyModifiers, key))
+                .First(occupied.Add);
+        }
+
+        return settings with
+        {
+            AttachHotkey = Resolve(nameof(settings.AttachHotkey), settings.AttachHotkey, Keys.F8),
+            ChatHotkey = Resolve(nameof(settings.ChatHotkey), settings.ChatHotkey, Keys.F9),
+            ScreenshotHotkey = Resolve(nameof(settings.ScreenshotHotkey), settings.ScreenshotHotkey, Keys.F10),
+            RegionHotkey = Resolve(nameof(settings.RegionHotkey), settings.RegionHotkey, Keys.F11)
+        };
+    }
 
     public HoodwinSettings Save(HoodwinSettings settings)
     {

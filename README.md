@@ -2,7 +2,7 @@
 <h1 align="center">Hoodwin</h1>
 <p align="center"><strong>Your in-game companion.</strong></p>
 <p align="center">Bring your AI chat into your game. Share what you see and read the reply in the overlay.</p>
-<p align="center">Windows x64 · Setup installer · Ready-to-run ZIP</p>
+<p align="center">Windows x64<br>Setup installer · Ready-to-run ZIP</p>
 
 | Puzzle help | Crafting | Translation |
 | :--- | :--- | :--- |
@@ -18,15 +18,12 @@
   <a href="https://openclaw.ai/"><img src="assets/readme/openclaw.png" width="156" alt="OpenClaw"></a>
 </p>
 
-ChatGPT opens in Hoodwin's sign-in window. Codex connects to your local CLI.
-Hermes and OpenClaw connect to your gateway. The ChatGPT and Codex marks belong to OpenAI.
-
 ## Getting Started
 
-1. Launch Hoodwin on Windows. To run it from source, use [Build Hoodwin.cmd](Build%20Hoodwin.cmd), then [Start Hoodwin.cmd](Start%20Hoodwin.cmd).
-2. Choose a provider, sign in if prompted, select a conversation and press **FOX IT!**
-3. In **Preferences → Overlay → Shortcuts**, set **Alt+H** to attach and **Alt+C** to open or hide chat. Switch to your game, press **Alt+H**, then **Alt+C** for your first question.
-4. To share an image, assign **Alt+S** to capture the game window and **Alt+T** to select a region. Review the capture, choose **Attach to chat**, add your question and press **Send**.
+1. Launch Hoodwin, choose a provider and sign in if prompted.
+2. Select an existing conversation or choose **+ New chat** to start a new one, then press **FOX IT!**
+3. Switch to your game. By default, **Alt+H** attaches Hoodwin to the game window and **Alt+C** opens or hides chat.
+4. Press **Alt+S** to capture the game window or **Alt+T** to select a region. Review the image, choose **Attach to chat**, then press **Send** when you're ready.
 
 [Read the full Hoodwin documentation](docs/PRODUCT.md)
 

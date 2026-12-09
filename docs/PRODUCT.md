@@ -70,10 +70,10 @@ The handshake explains the prefix to the provider and stays outside the feed.
 
 | Default control | Action |
 | --- | --- |
-| Ctrl+Alt+F8 | Attach to the foreground game window |
-| Ctrl+Alt+F9 | Open or hide chat |
-| Ctrl+Alt+F10 | Open full-client capture preview |
-| Ctrl+Alt+F11 | Select a client region, then open capture preview |
+| Alt+H | Attach to the foreground game window |
+| Alt+C | Open or hide chat |
+| Alt+S | Open full-client capture preview |
+| Alt+T | Select a client region, then open capture preview |
 | Enter / Send in chat | Submit the current text and/or image |
 | Shift+Enter in chat | Insert a newline |
 | Enter in capture preview | Attach the previewed image to chat |

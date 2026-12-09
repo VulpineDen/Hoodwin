@@ -15,6 +15,7 @@ It includes 32-bit frames at 16, 20, 24, 28, 32, 40, 48, 64, 96, 128 and
 ## Provider icons
 
 The desktop provider selector embeds the publisher artwork for each product.
+The ChatGPT and Codex marks belong to OpenAI.
 
 | Asset | Publisher source |
 | --- | --- |

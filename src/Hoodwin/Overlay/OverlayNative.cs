@@ -2,9 +2,10 @@ using System.Runtime.InteropServices;
 
 internal sealed record HotkeySpec(int Modifiers, int Key)
 {
-    const int Alt = 1, Control = 2, Shift = 4, Windows = 8;
+    internal const int Alt = 1;
+    const int Control = 2, Shift = 4, Windows = 8;
     const int AllModifiers = Alt | Control | Shift | Windows;
-    internal const int DefaultModifiers = Control | Alt;
+    internal const int LegacyFunctionKeyModifiers = Control | Alt;
     internal const Keys LastFunctionKey = Keys.F24;
 
     public bool Valid => Modifiers is > 0 and <= AllModifiers &&

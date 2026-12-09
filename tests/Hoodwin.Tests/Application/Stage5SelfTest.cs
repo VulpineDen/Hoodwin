@@ -41,15 +41,40 @@ internal static class Stage5SelfTest
         var conversation = new UserConversation(browser, userPath);
         var settingsPath = Path.Combine(directory, "stage5-settings.json");
         var store = new SettingsStore(settingsPath);
+        var fresh = store.Load();
+        Check("fresh profile assigns Alt+H/C/S/T to attach, chat, capture and region",
+            fresh.AttachHotkey.ToString() == "Alt+H" && fresh.ChatHotkey.ToString() == "Alt+C" &&
+            fresh.ScreenshotHotkey.ToString() == "Alt+S" && fresh.RegionHotkey.ToString() == "Alt+T");
         File.WriteAllText(settingsPath, JsonSerializer.Serialize(new { ConversationId = Chat, AttachHotkey = new HotkeySpec(3, (int)Keys.F10), BlockGameInput = true }));
-        Check("older profiles enable optional compression by default", store.Load().CompressImagesBeforeSending);
-        Check("old settings migrate without conflicting with an existing F10 binding", store.Load().ScreenshotHotkey == new HotkeySpec(3, (int)Keys.F11));
+        var partial = store.Load();
+        Check("older profiles enable optional compression by default", partial.CompressImagesBeforeSending);
+        Check("older profile retains its F10 binding and receives the missing letter shortcuts",
+            partial.AttachHotkey.ToString() == "Ctrl+Alt+F10" && partial.ChatHotkey == fresh.ChatHotkey &&
+            partial.ScreenshotHotkey == fresh.ScreenshotHotkey && partial.RegionHotkey == fresh.RegionHotkey);
+
+        File.WriteAllText(settingsPath, JsonSerializer.Serialize(new { RegionHotkey = HotkeySpec.Parse("Alt+S"), ChatHotkey = HotkeySpec.Parse("Ctrl+Alt+F10") }));
+        var conflicting = store.Load();
+        Check("a missing capture shortcut avoids both saved shortcuts",
+            conflicting.RegionHotkey.ToString() == "Alt+S" && conflicting.ChatHotkey.ToString() == "Ctrl+Alt+F10" &&
+            conflicting.ScreenshotHotkey.ToString() == "Ctrl+Alt+F11");
+        store.Save(conflicting);
+        Check("saving a migrated profile preserves its resolved capture binding", store.Load().ScreenshotHotkey == conflicting.ScreenshotHotkey);
+
+        var oldDefaults = fresh with { AttachHotkey = HotkeySpec.Parse("Ctrl+Alt+F8"), ChatHotkey = HotkeySpec.Parse("Ctrl+Alt+F9"),
+            ScreenshotHotkey = HotkeySpec.Parse("Ctrl+Alt+F10"), RegionHotkey = HotkeySpec.Parse("Ctrl+Alt+F11") };
+        store.Save(oldDefaults);
+        var existing = store.Load();
+        Check("all four explicitly saved pre-upgrade shortcuts survive an update",
+            existing.AttachHotkey == oldDefaults.AttachHotkey && existing.ChatHotkey == oldDefaults.ChatHotkey &&
+            existing.ScreenshotHotkey == oldDefaults.ScreenshotHotkey && existing.RegionHotkey == oldDefaults.RegionHotkey);
         store.Save(new() { ConversationId = Chat });
         using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "stage5-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "stage5-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
-        Check("default screenshot key is distinct F10", controller.Settings.ScreenshotHotkey == new HotkeySpec(3, (int)Keys.F10));
+        Check("controller loads the four default overlay shortcuts", controller.Settings.AttachHotkey == fresh.AttachHotkey &&
+            controller.Settings.ChatHotkey == fresh.ChatHotkey && controller.Settings.ScreenshotHotkey == fresh.ScreenshotHotkey &&
+            controller.Settings.RegionHotkey == fresh.RegionHotkey);
         foreach (var duplicate in new[] { controller.Settings.AttachHotkey, controller.Settings.ChatHotkey }) {
             bool rejected = false;
             try { controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, false, screenshot: duplicate); } catch (InvalidDataException) { rejected = true; }
