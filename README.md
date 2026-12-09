@@ -24,17 +24,17 @@
 ## Supported Languages
 
 <p>
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ec-1f1e7.png?v8" width="20" align="absmiddle" alt="🇬🇧">&nbsp;English&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ea-1f1f8.png?v8" width="20" align="absmiddle" alt="🇪🇸">&nbsp;Spanish&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1e9-1f1ea.png?v8" width="20" align="absmiddle" alt="🇩🇪">&nbsp;German&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1eb-1f1f7.png?v8" width="20" align="absmiddle" alt="🇫🇷">&nbsp;French&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1f7-1f1fa.png?v8" width="20" align="absmiddle" alt="🇷🇺">&nbsp;Russian&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1fa-1f1e6.png?v8" width="20" align="absmiddle" alt="🇺🇦">&nbsp;Ukrainian&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ec-1f1f7.png?v8" width="20" align="absmiddle" alt="🇬🇷">&nbsp;Greek&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1e8-1f1f3.png?v8" width="20" align="absmiddle" alt="🇨🇳">&nbsp;Simplified&nbsp;Chinese&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1f0-1f1f7.png?v8" width="20" align="absmiddle" alt="🇰🇷">&nbsp;Korean&nbsp;·
-  <img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ef-1f1f5.png?v8" width="20" align="absmiddle" alt="🇯🇵">&nbsp;Japanese&nbsp;·
-  <a href="https://commons.wikimedia.org/wiki/File:Klingon_Empire_Flag.svg" title="Klingon Empire flag by Oren neu dag"><img src="assets/readme/klingon-flag.svg" width="20" align="absmiddle" alt="Klingon Empire flag by Oren neu dag"></a>&nbsp;Klingon
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ec-1f1e7.png?v8" width="20" align="absmiddle" alt="🇬🇧">&nbsp;English</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ea-1f1f8.png?v8" width="20" align="absmiddle" alt="🇪🇸">&nbsp;Spanish</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1e9-1f1ea.png?v8" width="20" align="absmiddle" alt="🇩🇪">&nbsp;German</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1eb-1f1f7.png?v8" width="20" align="absmiddle" alt="🇫🇷">&nbsp;French</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1f7-1f1fa.png?v8" width="20" align="absmiddle" alt="🇷🇺">&nbsp;Russian</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1fa-1f1e6.png?v8" width="20" align="absmiddle" alt="🇺🇦">&nbsp;Ukrainian</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ec-1f1f7.png?v8" width="20" align="absmiddle" alt="🇬🇷">&nbsp;Greek</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1e8-1f1f3.png?v8" width="20" align="absmiddle" alt="🇨🇳">&nbsp;Simplified&nbsp;Chinese</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1f0-1f1f7.png?v8" width="20" align="absmiddle" alt="🇰🇷">&nbsp;Korean</kbd>
+  <kbd><img src="https://github.githubassets.com/images/icons/emoji/unicode/1f1ef-1f1f5.png?v8" width="20" align="absmiddle" alt="🇯🇵">&nbsp;Japanese</kbd>
+  <kbd><a href="https://commons.wikimedia.org/wiki/File:Klingon_Empire_Flag.svg" title="Klingon Empire flag by Oren neu dag"><img src="assets/readme/klingon-flag.svg" width="20" align="absmiddle" alt="Klingon Empire flag by Oren neu dag"></a>&nbsp;Klingon</kbd>
 </p>
 
 ## Getting Started
