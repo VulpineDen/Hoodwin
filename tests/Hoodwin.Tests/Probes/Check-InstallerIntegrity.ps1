@@ -20,6 +20,20 @@ function EntryBytes($archive,$name) {
     $bytes = [IO.MemoryStream]::new()
     try { $stream.CopyTo($bytes); return ,$bytes.ToArray() } finally { $bytes.Dispose(); $stream.Dispose() }
 }
+function Check-LicenseFiles($source, $zip) {
+    $noticePath = Join-Path $source 'THIRD-PARTY-NOTICES.md'
+    $notices = Get-Content -Raw -Encoding utf8 -LiteralPath $noticePath
+    $links = [regex]::Matches($notices, '\]\((licenses/[^)]+)\)')
+    $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/WebView2-LICENSE.txt', 'licenses/WebView2-NOTICE.txt')
+    $required += @($links | ForEach-Object { $_.Groups[1].Value })
+    $required += @(Get-ChildItem -File -LiteralPath (Join-Path $source 'licenses') | ForEach-Object { 'licenses/' + $_.Name })
+    foreach ($name in $required | Sort-Object -Unique) {
+        $original = Get-FileHash -LiteralPath (Join-Path $source $name)
+        if (!$zip.GetEntry($name)) { throw "Missing required ZIP document: $name" }
+        $shipped = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData((EntryBytes $zip $name)))
+        if ($original.Hash -ne $shipped) { throw "License material differs from source: $name" }
+    }
+}
 foreach ($version in $Versions) {
     $record = Get-Content -Raw -LiteralPath (Join-Path $bundlePath "$version/build.json") | ConvertFrom-Json
     $setup = Join-Path $bundlePath "$version/$($record.installer)"
@@ -78,7 +92,8 @@ foreach ($version in $Versions) {
     $checks.Add("$version payload digests")
     $zipName = "Hoodwin-$version-win-x64.zip"
     $zipPath = Join-Path $bundlePath "$version/$zipName"
-    if ($record.runtimeArchive -or (Test-Path -LiteralPath $zipPath)) {
+    $hasProjectLicense = Test-Path -LiteralPath (Join-Path $work 'source/LICENSE')
+    if ($record.runtimeArchive -or $hasProjectLicense -or (Test-Path -LiteralPath $zipPath)) {
         if ($record.runtimeArchive -and ($record.runtimeArchive.name -cne $zipName -or
             (Get-Item -LiteralPath $zipPath).Length -ne $record.runtimeArchive.bytes -or
             (Get-FileHash -LiteralPath $zipPath).Hash -ne $record.runtimeArchive.sha256)) {
@@ -88,6 +103,10 @@ foreach ($version in $Versions) {
         $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
             if ($zip.Entries.Count -ne $expected.Count) { throw 'Unexpected runtime ZIP inventory.' }
+            if ($hasProjectLicense) {
+                Check-LicenseFiles (Join-Path $work 'source') $zip
+                $checks.Add("$version source licenses and notices accompany the runtime ZIP")
+            }
             foreach ($file in $expected) {
                 $entry = $zip.GetEntry($file.path.Replace('\','/'))
                 if (!$entry -or $entry.Length -ne $file.bytes) { throw "Missing or incomplete ZIP entry: $($file.path)" }

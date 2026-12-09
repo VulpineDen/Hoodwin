@@ -109,9 +109,12 @@ $productPatchSha256 = $null
 if (!$PSBoundParameters.ContainsKey('Revision')) {
     # Local test builds include tracked product edits. An explicit revision uses the clean export.
     $patch = Join-Path $retained 'product-changes.patch'
-    Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--','src/Hoodwin')
+    Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--',
+        'src/Hoodwin','LICENSE','THIRD-PARTY-NOTICES.md','licenses')
     if ((Get-Item -LiteralPath $patch).Length) {
-        Invoke-Tool git @('-C',$source,"--work-tree=$source",'apply','--whitespace=nowarn',$patch)
+        # Match the archived Git blobs, including the original bytes of license documents.
+        Invoke-Tool git @('-c','core.autocrlf=false','-c','core.eol=lf','-C',$source,"--work-tree=$source",
+            'apply','--whitespace=nowarn',$patch)
         $productPatchSha256 = (Get-FileHash -LiteralPath $patch).Hash
     }
 }

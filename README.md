@@ -60,4 +60,8 @@ Hoodwin was built following [AAD Revision 1](docs/AAD/README.md).
 
 ## License
 
-The project license and third-party notices are being prepared for the first public release.
+Hoodwin was created by Vladyslav Merdov. The software is licensed under the GNU General Public License, version 3 only.
+
+[Project license](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+The gameplay examples are unofficial. They are unaffiliated with and have not been endorsed by CD PROJEKT RED, Keen Games or Strange Loop Games. Enshrouded and its content belong to Keen Games GmbH.
