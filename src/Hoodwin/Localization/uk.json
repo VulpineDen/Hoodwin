@@ -1,4 +1,13 @@
 {
+  "CheckUpdates": "Перевірити оновлення",
+  "UpdateChecking": "Перевіряємо оновлення…",
+  "UpdateAvailable": "Доступна версія Hoodwin {0}. Переглянути випуск",
+  "UpdateCurrent": "У тебе актуальна версія.",
+  "UpdateNotPublished": "Опублікованих випусків поки немає.",
+  "UpdateUnsuitable": "В останньому випуску немає відповідного інсталятора для Windows.",
+  "UpdateCheckFailed": "Не вдалося перевірити оновлення. Спробуй пізніше.",
+  "UpdateRateLimited": "GitHub тимчасово обмежив кількість запитів. Спробуй пізніше.",
+  "UpdateOpenFailed": "Не вдалося відкрити сторінку випуску.",
   "AboutTagline": "Hoodwin — твій напарник у грі",
   "Close": "Закрити",
   "HermesLaunchLink": "Посилання запуску Hermes",

@@ -10,7 +10,7 @@ internal sealed class HoodwinApplication : ApplicationContext
     bool exiting;
     bool exitRequested;
 
-    public HoodwinApplication(HoodwinProfile storage)
+    public HoodwinApplication(HoodwinProfile storage, ReleaseUpdates? updates = null)
     {
         var timing = new StartupTiming();
         var profile = new BrowserProfile(storage.Browser);
@@ -41,6 +41,7 @@ internal sealed class HoodwinApplication : ApplicationContext
         tray.MaintenanceExitRequested += ExitThread;
         overlay = new OverlayController(controller, processes, message => tray.Notify("Hoodwin", message, warning: true));
         settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
+        settings.ConnectUpdates(updates ?? new ReleaseUpdates(storage.Root));
         settings.FormClosing += (_, e) => {
             if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
         };
@@ -48,11 +49,15 @@ internal sealed class HoodwinApplication : ApplicationContext
         settings.ConnectTray(() => tray.Notify("Hoodwin", UiLanguage.Get("HoodwinReady")),
             reason => tray.Notify(UiLanguage.Get("NeedsAttention"), reason, warning: true),
             () => tray.Notify("Hoodwin", UiLanguage.Get("TrayRunning")));
-        monitor.Tick += async (_, _) => await controller.MonitorAsync();
+        monitor.Tick += async (_, _) => {
+            settings.CheckForUpdatesIfDue();
+            await controller.MonitorAsync();
+        };
         // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
         settings.BeginInvoke(async () => {
             monitor.Start();
+            settings.CheckForUpdatesIfDue();
             await settings.StartAsync();
         });
     }

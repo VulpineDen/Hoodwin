@@ -2,7 +2,7 @@ using System.Windows.Forms.Integration;
 using System.Runtime.InteropServices;
 using Hoodwin.Desktop;
 
-internal sealed class LauncherForm : HoodwinForm
+internal sealed partial class LauncherForm : HoodwinForm
 {
     static readonly Size MinimumClientSizeDip = new(554, 600);
     readonly LauncherView view;
@@ -227,7 +227,7 @@ internal sealed class LauncherForm : HoodwinForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
+        if (disposing && !IsDisposed) { CloseUpdates(); controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
         base.Dispose(disposing);
     }
 }

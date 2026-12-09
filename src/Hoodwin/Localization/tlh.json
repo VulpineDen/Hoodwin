@@ -1,4 +1,13 @@
 {
+  "CheckUpdates": "Segh chu' yInej",
+  "UpdateChecking": "Segh chu' nejlI'…",
+  "UpdateAvailable": "Hoodwin {0} lutu'lu'. Segh De' yIlaD",
+  "UpdateCurrent": "Segh chu' Dalo'taH.",
+  "UpdateNotPublished": "pagh Segh lulI'pu'.",
+  "UpdateUnsuitable": "Segh chu'vaD Windows jomwI' lugh tu'lu'be'.",
+  "UpdateCheckFailed": "Segh chu' nejlaHbe'. ghIq yInIDqa'.",
+  "UpdateRateLimited": "DaH tlhoy bIghel 'e' chaw'be' GitHub. ghIq yInIDqa'.",
+  "UpdateOpenFailed": "Segh De' nav poSmoHlaHbe'.",
   "AboutTagline": "QujmeH juplI' ghaH Hoodwin'e'",
   "Close": "SoQmoH",
   "HermesLaunchLink": "Hermes taghmeH rarwI'",

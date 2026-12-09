@@ -96,8 +96,13 @@ internal static partial class LauncherChecks
         }
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
-        check("Gear shows the four ordered actions and disables signed-out Sign Out", !view.SignOutItem.IsEnabled &&
-            view.GearMenu.Items.Cast<MenuItem>().Select(item => item.Header).SequenceEqual(["Preferences", "Sign Out", "About", "Exit"]));
+#if HOODWIN_RELEASE_UPDATES
+        string[] actions = ["Preferences", "Sign Out", "About", "Check for updates", "Exit"];
+#else
+        string[] actions = ["Preferences", "Sign Out", "About", "Exit"];
+#endif
+        check("Gear shows the ordered actions and disables signed-out Sign Out", !view.SignOutItem.IsEnabled &&
+            view.GearMenu.Items.Cast<MenuItem>().Select(item => item.Header).SequenceEqual(actions));
         var oldPointer = System.Windows.Forms.Cursor.Position;
         try
         {
@@ -118,6 +123,9 @@ internal static partial class LauncherChecks
         MenuKey("{ENTER}");
         await Until(() => run.Window.OwnedForms.OfType<AboutForm>().Any());
         await CloseAboutAsync(false);
+#if HOODWIN_RELEASE_UPDATES
+        await CheckUpdatesAsync(run, root, check);
+#endif
 
         async Task LoginAsync()
         {

@@ -88,7 +88,7 @@ internal static class ReleaseProfileChecks
         File.WriteAllText(unrelated, "outside the staging filename contract");
         var timing = new FileInfo(Path.Combine(profile.Diagnostics, "startup-timing.jsonl"));
         long before = timing.Exists ? timing.Length : 0;
-        using var app = new HoodwinApplication(profile);
+        using var app = ManualProbes.OfflineApplication(profile);
         await OpenClawChecks.Until(() => {
             timing.Refresh();
             return timing.Exists && timing.Length > before && Application.OpenForms.OfType<LauncherForm>().Any(window => window.Visible);

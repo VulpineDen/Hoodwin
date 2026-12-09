@@ -4,6 +4,16 @@ namespace Hoodwin.Tests;
 internal static class ManualProbes
 {
     internal static string ArtifactsRoot { get; private set; } = null!;
+#if HOODWIN_SHARED_PROFILE
+    internal static HoodwinApplication OfflineApplication(HoodwinProfile profile)
+    {
+#if HOODWIN_RELEASE_UPDATES
+        return new HoodwinApplication(profile, new ReleaseUpdates(profile.Root, LauncherChecks.EmptyReleaseFeed));
+#else
+        return new HoodwinApplication(profile);
+#endif
+    }
+#endif
     internal static Mutex AcquireApplicationMutex(out bool exclusive)
     {
 #if HOODWIN_SHARED_PROFILE
@@ -62,6 +72,10 @@ internal static class ManualProbes
         }
 
         Func<string, Action<string, bool>, Task> run = mode switch {
+#if HOODWIN_RELEASE_UPDATES
+            "--public-release" when args.Length == 4 => (directory, check) =>
+                LauncherChecks.CheckPublicReleaseAsync(directory, args[3], check),
+#endif
 #if HOODWIN_SHARED_PROFILE
             "--profile-create" or "--profile-reopen" when args.Length == 3 => (directory, check) =>
                 ReleaseProfileChecks.RunAsync(ArtifactsRoot, directory, mode == "--profile-create", check),

@@ -13,7 +13,7 @@ internal static class InstallerExitChecks
         new SettingsStore(profile.Settings).Save(new HoodwinSettings {
             LastLauncherProvider = HermesProvider.Id, LastHermesUrl = "http://127.0.0.1:1", UiLanguage = "uk"
         });
-        using var app = new HoodwinApplication(profile);
+        using var app = ManualProbes.OfflineApplication(profile);
         using var ready = new System.Windows.Forms.Timer { Interval = 100 };
         bool reported = false;
         ready.Tick += (_, _) => {

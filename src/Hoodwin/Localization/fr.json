@@ -1,4 +1,13 @@
 {
+  "CheckUpdates": "Rechercher des mises à jour",
+  "UpdateChecking": "Recherche de mises à jour…",
+  "UpdateAvailable": "Hoodwin {0} est disponible. Voir la version",
+  "UpdateCurrent": "Hoodwin est à jour.",
+  "UpdateNotPublished": "Aucune version n’a encore été publiée.",
+  "UpdateUnsuitable": "La dernière version ne propose aucun programme d’installation compatible pour Windows.",
+  "UpdateCheckFailed": "Impossible de rechercher des mises à jour. Réessayez plus tard.",
+  "UpdateRateLimited": "GitHub limite les requêtes. Réessayez plus tard.",
+  "UpdateOpenFailed": "Impossible d’ouvrir la page de la version.",
   "AboutTagline": "Hoodwin, votre compagnon de jeu",
   "Close": "Fermer",
   "HermesLaunchLink": "Lien de lancement Hermes",

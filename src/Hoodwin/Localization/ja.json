@@ -1,4 +1,13 @@
 {
+  "CheckUpdates": "更新を確認",
+  "UpdateChecking": "更新を確認しています…",
+  "UpdateAvailable": "Hoodwin {0} が利用できます。リリースを見る",
+  "UpdateCurrent": "お使いのバージョンは最新です。",
+  "UpdateNotPublished": "公開されたリリースはまだありません。",
+  "UpdateUnsuitable": "最新リリースには対応する Windows インストーラーがありません。",
+  "UpdateCheckFailed": "更新を確認できませんでした。しばらくしてからもう一度お試しください。",
+  "UpdateRateLimited": "GitHub がリクエスト数を制限しています。しばらくしてからもう一度お試しください。",
+  "UpdateOpenFailed": "リリースページを開けませんでした。",
   "AboutTagline": "ゲームのお供 Hoodwin",
   "Close": "閉じる",
   "HermesLaunchLink": "Hermes 起動リンク",

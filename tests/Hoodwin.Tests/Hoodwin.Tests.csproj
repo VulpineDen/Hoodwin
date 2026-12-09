@@ -26,4 +26,7 @@
   <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')">
     <DefineConstants>$(DefineConstants);HOODWIN_LOCALIZATION</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Application/ReleaseUpdates.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_RELEASE_UPDATES</DefineConstants>
+  </PropertyGroup>
 </Project>
