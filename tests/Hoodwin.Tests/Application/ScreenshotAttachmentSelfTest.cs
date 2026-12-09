@@ -28,6 +28,8 @@ internal static class ScreenshotAttachmentSelfTest
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
         using var game = new Form { Text = "Hoodwin synthetic preview fixture", ClientSize = new(800, 600) };
+        using var fullscreen = new Form { Text = "Hoodwin synthetic fullscreen game", FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen!.Bounds, TopMost = true };
         int captureCount = 0;
         var captureLog = Path.Combine(directory, "preview-capture.jsonl");
         using var owner = new OverlayController(controller, processes, _ => { }, (window, _) => {
@@ -50,7 +52,7 @@ internal static class ScreenshotAttachmentSelfTest
         }
         await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process); Set(owner, "target", target);
-        bool PreviewUsesClientFrame() => Native.ClientBounds(game.Handle) is { } client &&
+        bool PreviewUsesClientFrame(Form targetWindow) => Native.ClientBounds(targetWindow.Handle) is { } client &&
             ScreenshotPreview.Frame(client) is { } frame && Native.WindowBounds(preview.Handle) == frame;
         async Task CheckTracking(string mode)
         {
@@ -62,7 +64,7 @@ internal static class ScreenshotAttachmentSelfTest
             timer.Stop();
             try {
                 game.SetBounds(original.Left + 31, original.Top + 24, original.Width - 56, original.Height - 38);
-                bool Followed() => preview.IsVisible && PreviewUsesClientFrame() &&
+                bool Followed() => preview.IsVisible && PreviewUsesClientFrame(game) &&
                     shield.IsVisible && Native.WindowBounds(shield.Handle) == Native.ClientBounds(game.Handle);
                 for (int attempt = 0; attempt < 50 && !Followed(); attempt++) await Task.Delay(10);
                 Check(mode + " and input shield follow a move and resize without polling",
@@ -79,7 +81,12 @@ internal static class ScreenshotAttachmentSelfTest
         composer.Text = "Keep this capture draft";
         foreach (var (region, openChat, showPopup) in new[] { (false, true, false), (true, true, true), (false, false, true), (true, false, true) }) {
             if (openChat) Call("OpenChat");
-            else Native.SetForegroundWindow(game.Handle);
+            else {
+                await FixtureForeground.ShowAndActivateAsync(fullscreen);
+                Set(owner, "target", new AttachedWindow(fullscreen.Handle, processes.Process));
+            }
+            var captureWindow = openChat ? game : fullscreen;
+            var center = new Point(fullscreen.Left + fullscreen.Width / 2, fullscreen.Top + fullscreen.Height / 2);
             if (showPopup) response.Show();
             var origin = Native.GetForegroundWindow();
             int before = captureCount;
@@ -87,14 +94,24 @@ internal static class ScreenshotAttachmentSelfTest
             if (region) {
                 for (int i = 0; i < 200 && Field<CaptureOperation>(owner, "activeCapture")?.Selector == null; i++) await Task.Delay(10);
                 var selector = Field<CaptureOperation>(owner, "activeCapture")?.Selector ?? throw new IOException("Region hotkey did not open selection.");
+                if (!openChat)
+                    Check("fullscreen region selector receives input above the game", WindowFromPoint(center) == selector.Handle);
                 Field<RegionDrag>(selector, "drag")!.Begin(new(20, 20)); selector.EndDrag(new(120, 100));
             }
             for (int i = 0; i < 200 && !preview.IsVisible; i++) await Task.Delay(10);
             string scenario = $"{(region ? "region" : "full")} capture from {(openChat ? "focused chat" : "game")}{(showPopup ? " with popup" : "")}";
             Check(scenario + " opens preview on the first hotkey",
-                origin == (openChat ? chat.Handle : game.Handle) && captureCount == before + 1 && preview.IsVisible &&
+                origin == (openChat ? chat.Handle : fullscreen.Handle) && captureCount == before + 1 && preview.IsVisible &&
                 !chat.IsVisible && !response.IsVisible && composer.Text == "Keep this capture draft" && browser.Sends == 0);
-            Check(scenario + " centers preview over the visible game client", PreviewUsesClientFrame());
+            Check(scenario + " centers preview over the visible game client", PreviewUsesClientFrame(captureWindow));
+            if (!openChat) {
+                // A borderless game can reassert its topmost position without taking keyboard focus.
+                Native.SetWindowPos(fullscreen.Handle, Native.Topmost, 0, 0, 0, 0, Native.NoMove | Native.NoSize | Native.NoActivate);
+                bool PreviewExposed() => WindowFromPoint(center) == preview.Handle && Native.GetForegroundWindow() == preview.Handle;
+                for (int i = 0; i < 150 && !PreviewExposed(); i++) await Task.Delay(10);
+                Check(scenario + $" exposes the focused preview above a topmost fullscreen game (hit={WindowFromPoint(center)}, " +
+                    $"foreground={Native.GetForegroundWindow()}, preview={preview.Handle}, game={fullscreen.Handle})", PreviewExposed());
+            }
             var phases = File.ReadLines(captureLog).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToList();
             var hiding = phases.Last(p => p.GetProperty("phase").GetString() == "before-hide").GetProperty("ownWindows").EnumerateArray().ToArray();
             var hidden = phases.Last(p => p.GetProperty("phase").GetString() == "after-hide");
@@ -106,6 +123,9 @@ internal static class ScreenshotAttachmentSelfTest
             if (before == 0) await CheckTracking("capture preview");
             Call("CancelScreenshot");
         }
+        fullscreen.Hide();
+        Set(owner, "target", target);
+        await FixtureForeground.ShowAndActivateAsync(game);
         using (var switchedTo = new Form { Text = "Synthetic focus switch" }) {
             Call("OpenChat"); int before = captureCount;
             CaptureHotkey(region: false);
@@ -284,7 +304,7 @@ internal static class ScreenshotAttachmentSelfTest
                 preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == selectedImage.CachedBitmap &&
                 attach.Visibility == W.Visibility.Collapsed && Field<C.CheckBox>(preview, "correction")!.Visibility == W.Visibility.Collapsed &&
                 (string)cancel.Content == "Close · Esc" && Field<ScreenshotDraft>(owner, "screenshot") == null && browser.Sends == viewerSends);
-            Check("viewing centers " + selectedImage.Id + " over the visible game client", PreviewUsesClientFrame());
+            Check("viewing centers " + selectedImage.Id + " over the visible game client", PreviewUsesClientFrame(game));
             preview.HandleKey(I.Key.Escape, I.ModifierKeys.None); await Task.Delay(30);
             Check($"viewing close releases {selectedImage.Id} while preserving history, draft and reading position (opening drift={openedY - readingY:F2}, closing drift={slot.TranslatePoint(new(), history).Y - openedY:F2}, offset change={scroll.VerticalOffset - reading:F2})", !preview.IsVisible && chat.IsVisible &&
                 !preview.ViewingHistory && Field<HistoryImageCache.Lease>(preview, "imageLease") == null && Field<C.Image>(preview, "image")!.Source == null &&

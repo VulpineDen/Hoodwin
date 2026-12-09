@@ -29,15 +29,10 @@ internal static class OverlayWindowOrder
         {
             nint panel = topToBottom[i];
             if (panel == 0) continue;
-            if (panel == foreground)
-            {
-                // Clicking an exposed editor may raise it before the game. Leave it at the
-                // Windows-assigned level; the underlying click shield still follows the game.
-                below = panel;
-                continue;
-            }
             nint above = PreviousVisible(below, topmostOnly: below == game && aboveForegroundGame);
-            if (above != panel)
+            // Keep a focused editor at its existing height if it is already exposed.
+            // A fullscreen game can raise itself over that editor without taking focus.
+            if (above != panel && !(panel == foreground && IsAbove(panel, below)))
             {
                 // Inserting after a topmost HWND can promote an ordinary window into its band.
                 // Use the head of the game's band when its predecessor belongs to a different band.
@@ -49,6 +44,14 @@ internal static class OverlayWindowOrder
     }
 
     static bool IsTopmost(nint window) => (Native.GetWindowLong(window, Native.ExtendedStyleIndex) & TopmostStyle) != 0;
+
+    static bool IsAbove(nint panel, nint below)
+    {
+        var seen = new HashSet<nint>();
+        for (nint window = GetWindow(below, PreviousWindow); window != 0 && seen.Add(window); window = GetWindow(window, PreviousWindow))
+            if (window == panel) return true;
+        return false;
+    }
 
     static nint PreviousVisible(nint window, bool topmostOnly)
     {
