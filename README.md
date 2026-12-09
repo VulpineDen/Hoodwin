@@ -10,7 +10,7 @@
 | **“Can you help me to solve this puzzle?”** | **“How do I get?”** | **“What are these guys talking about?”** |
 | Share a screenshot of the code matrix and read the suggested moves in the overlay. | Ask how to get the missing ingredients. | Select chat messages in another language and read the translation in a popup while you play. |
 
-<h3 align="center">And many more</h3>
+<h3 align="center">And much more</h3>
 
 ## Bring your own agent
 
