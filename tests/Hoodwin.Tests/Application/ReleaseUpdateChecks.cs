@@ -54,8 +54,11 @@ internal static partial class LauncherChecks
 
     static async Task CheckUpdatesAsync(StartupRun run, string root, Action<string, bool> check)
     {
-        const string latest = "v1.0.10", setup = "Hoodwin-1.0.10-win-x64-setup.exe";
-        const string target = "https://github.com/VulpineDen/Hoodwin/releases/tag/v1.0.10";
+        var installed = typeof(ReleaseUpdates).Assembly.GetName().Version!;
+        var offered = new Version(installed.Major, installed.Minor, installed.Build + 10);
+        string latest = "v" + offered, setup = $"Hoodwin-{offered}-win-x64-setup.exe";
+        string target = $"https://github.com/VulpineDen/Hoodwin/releases/tag/{latest}";
+        string zip = $"Hoodwin-{offered}-win-x64.zip";
         var feed = new ReleaseFeed();
         using var http = new HttpClient(feed);
         var updates = new ReleaseUpdates(root, http);
@@ -69,14 +72,14 @@ internal static partial class LauncherChecks
         run.Controller.Games!.Attach(run.Processes.Process);
         run.Window.CheckForUpdatesIfDue();
         run.Window.CheckForUpdatesIfDue();
-        gate.SetResult(Release(latest, false, "Hoodwin-1.0.10-win-x64.zip", setup));
+        gate.SetResult(Release(latest, false, zip, setup));
         await Until(() => view.UpdateFooter.Visibility == Visibility.Visible);
         check("Discovery while attached keeps the game session, hidden launcher and silent tray",
             run.Controller.Games.Current?.ProcessKey == run.Processes.Process.Key && !run.Window.Visible &&
             run.Window.OwnedForms.Length == 0 && run.BackgroundNotices == 0 && run.Notifications == 0);
         run.Controller.Games.Detach();
         run.Window.OpenLauncher();
-        await Until(() => view.ReleaseCaption.Text.Contains("1.0.10"));
+        await Until(() => view.ReleaseCaption.Text.Contains(offered.ToString()));
         view.UpdateLayout();
         var footer = view.UpdateFooter.TransformToAncestor(view).TransformBounds(new Rect(view.UpdateFooter.RenderSize));
         var startup = view.Startup.TransformToAncestor(view).TransformBounds(new Rect(view.Startup.RenderSize));
@@ -85,6 +88,8 @@ internal static partial class LauncherChecks
             footer.Bottom <= view.ActualHeight + 1);
         view.ReleaseLink.Focus();
         check("Release link accepts keyboard focus", view.ReleaseLink.IsKeyboardFocused);
+        if (!view.ReleaseLink.IsKeyboardFocused || Native.GetForegroundWindow() != run.Window.Handle)
+            throw new InvalidOperationException("The launcher link must own keyboard input.");
         SendKeys.SendWait("{ENTER}");
         await Until(() => opened != null);
         check("Keyboard activation opens the versioned public release page", opened!.AbsoluteUri == target);
@@ -109,13 +114,14 @@ internal static partial class LauncherChecks
         {
             UiLanguage.Current.Select(choice.Tag);
             await System.Windows.Threading.Dispatcher.Yield();
-            string expected = UiLanguage.Format("UpdateAvailable", "1.0.10");
+            string expected = UiLanguage.Format("UpdateAvailable", offered);
             check("Release controls update immediately in " + choice.Tag, link.Text == expected &&
                 view.ReleaseCaption.Text == expected && Equals(view.UpdateItem.Header, UiLanguage.Get("CheckUpdates")));
         }
         UiLanguage.Current.Select("en");
         opened = null;
-        link.Focus();
+        if (!link.Focus() || Native.GetForegroundWindow() != popup.Handle)
+            throw new InvalidOperationException("The result link must own keyboard input.");
         SendKeys.SendWait("{ENTER}");
         await Until(() => opened != null);
         check("Manual result opens the same release", opened!.AbsoluteUri == target);
@@ -127,12 +133,12 @@ internal static partial class LauncherChecks
             await Until(() => label.Visible && label.Text == UiLanguage.Get(key));
             check(key + " clears the previous launcher offer", view.UpdateFooter.Visibility == Visibility.Collapsed && !link.Visible);
         }
-        await Expect(() => Task.FromResult(Release("v1.0.0")), "UpdateCurrent");
+        await Expect(() => Task.FromResult(Release("v" + installed.ToString(3))), "UpdateCurrent");
         await Expect(() => Task.FromResult(Release("v0.9.9")), "UpdateCurrent");
         await Expect(() => Task.FromResult(Release("v1.0.10-rc1", true, setup)), "UpdateUnsuitable");
         await Expect(() => Task.FromResult(Release("v1.0.10.0", false, setup)), "UpdateUnsuitable");
         await Expect(() => Task.FromResult(Release("v1.0.99999", false, "Hoodwin-1.0.99999-win-x64-setup.exe")), "UpdateUnsuitable");
-        await Expect(() => Task.FromResult(Release(latest, false, "Hoodwin-1.0.10-win-x64.zip")), "UpdateUnsuitable");
+        await Expect(() => Task.FromResult(Release(latest, false, zip)), "UpdateUnsuitable");
         await Expect(() => Task.FromResult(Release(latest, false, setup, setup)), "UpdateUnsuitable");
         await Expect(() => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)), "UpdateNotPublished");
         await Expect(() => Task.FromException<HttpResponseMessage>(new HttpRequestException("offline")), "UpdateCheckFailed");

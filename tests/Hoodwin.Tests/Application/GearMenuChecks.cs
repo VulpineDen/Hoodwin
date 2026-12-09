@@ -87,6 +87,7 @@ internal static partial class LauncherChecks
                 Native.GetForegroundWindow() == run.Window.Handle && Equals(view.Conversation.SelectedItem, before) && controller.LauncherConnected == connected);
         }
         await CheckAboutPlacementAsync(run, check);
+        Native.SetForegroundWindow(run.Window.Handle);
         if (Native.GetForegroundWindow() != run.Window.Handle)
         {
             run.Window.Location = Screen.FromControl(run.Window).WorkingArea.Location;
