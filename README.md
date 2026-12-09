@@ -12,10 +12,10 @@
 ## Bring your own agent
 
 <p align="center">
-  <a href="https://chatgpt.com/"><img src="src/Hoodwin/Assets/provider-chatgpt.png" width="40" alt="">&nbsp;ChatGPT</a> &ensp;
-  <a href="https://developers.openai.com/codex/cli/"><img src="src/Hoodwin/Assets/provider-codex.png" width="40" alt="">&nbsp;Codex</a> &ensp;
-  <a href="https://hermes-agent.nousresearch.com/"><img src="src/Hoodwin/Assets/provider-hermes.png" width="40" alt="">&nbsp;Hermes</a> &ensp;
-  <a href="https://openclaw.ai/"><img src="src/Hoodwin/Assets/provider-openclaw.png" width="40" alt="">&nbsp;OpenClaw</a>
+  <a href="https://chatgpt.com/"><img src="assets/readme/chatgpt.png" width="156" alt="ChatGPT"></a>
+  <a href="https://developers.openai.com/codex/cli/"><img src="assets/readme/codex.png" width="156" alt="Codex"></a>
+  <a href="https://hermes-agent.nousresearch.com/"><img src="assets/readme/hermes.png" width="156" alt="Hermes"></a>
+  <a href="https://openclaw.ai/"><img src="assets/readme/openclaw.png" width="156" alt="OpenClaw"></a>
 </p>
 
 ChatGPT opens in Hoodwin's sign-in window. Codex connects to your local CLI.
@@ -32,12 +32,11 @@ Hermes and OpenClaw connect to your gateway. The ChatGPT and Codex marks belong 
 
 Hoodwin was built following [AAD Revision 1](docs/AAD/README.md).
 
-## Ideas for the future
+## Feature roadmap
 
-- Text-to-speech and speech-to-text
-- Hoodwin Soul
-- Direct API integration
-- Agents Foxhole Chat
+- [ ] Text-to-speech and speech-to-text
+- [ ] Hoodwin Soul with direct API integration
+- [ ] Multi agents foxhole chat
 
 ## Changelog
 
