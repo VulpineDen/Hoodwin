@@ -93,7 +93,9 @@ internal sealed class OverlayController : IDisposable
     }
     async void OnHotkey(int key, IntPtr foreground)
     {
-        if (!controller.Settings.OverlayEnabled || disposed || activeCapture != null) return;
+        if (!controller.Settings.OverlayEnabled || disposed) return;
+        if (activeCapture is { } capture &&
+            (key != OverlayHotkeys.AttachId || foreground == target?.Handle || foreground == capture.Selector?.Handle)) return;
         try
         {
             switch (key)
@@ -118,31 +120,34 @@ internal sealed class OverlayController : IDisposable
 
     async Task AttachAsync(IntPtr foreground)
     {
-        if (attaching || !controller.CanAttach)
+        if (attaching) return;
+        if (!controller.CanAttach)
         {
             Notify(UiMessage.Resource("OverlayBusy"));
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);
-        var previous = target;
-        CloseChat();
-        ReleaseScreenshot();
-        target = selected;
-        lastStatus = null;
+        bool replacingWindow = target != null && target.Handle != selected.Handle;
+        if (target?.Handle == selected.Handle && target.Process.Key == selected.Process.Key)
+        {
+            CloseChat();
+            ReleaseScreenshot();
+        }
         attaching = true;
         try
         {
             void ConfirmAttachment()
             {
                 const int attachedNoticeSeconds = 2;
-                if (target == selected && selected.Valid(processes) && controller.Settings.OverlayEnabled)
+                if (disposed) return;
+                target = selected;
+                lastStatus = null;
+                if (controller.Settings.OverlayEnabled)
                     Notify(UiMessage.Resource("AttachedGame", selected.Process.Executable), attachedNoticeSeconds);
             }
-            if (!await controller.AttachAsync(selected.Process, ConfirmAttachment) && target == selected)
-            {
-                target = previous?.Valid(processes) == true ? previous : null;
+            if (!await controller.AttachAsync(selected.Process, ConfirmAttachment,
+                () => !disposed && selected.Valid(processes), replacingWindow))
                 Notify(controller.Message.Length > 0 ? controller.CurrentMessage : UiMessage.Resource("FocusAttach"));
-            }
             Render();
         }
         finally
@@ -167,7 +172,7 @@ internal sealed class OverlayController : IDisposable
             report(UiLanguage.Get("ReadyOpenChat"));
             return;
         }
-        if (preview.IsVisible && foreground != preview.Handle && foreground != target.Handle) return;
+        if (foreground != target.Handle && (!preview.IsVisible || foreground != preview.Handle)) return;
         if (screenshot != null) { ReleaseScreenshot(); foreground = Native.GetForegroundWindow(); }
         if (foreground != target.Handle || Native.IsIconic(target.Handle)) return;
         if (controller.Settings.SendEscapeToGame)
@@ -176,7 +181,7 @@ internal sealed class OverlayController : IDisposable
             const int ModifierReleasePollMs = 25;
             var selected = target;
             for (int i = 0; i < ModifierReleasePolls && Native.HotkeyModifiersDown(); i++) await Task.Delay(ModifierReleasePollMs);
-            if (disposed || !controller.Settings.OverlayEnabled || target != selected || !selected.Valid(processes) ||
+            if (disposed || !controller.Settings.OverlayEnabled || !ReferenceEquals(target, selected) || !selected.Valid(processes) ||
                 Native.GetForegroundWindow() != selected.Handle) return;
             if (Native.HotkeyModifiersDown() || !Native.SendEscape(selected.Handle))
             {
@@ -204,18 +209,19 @@ internal sealed class OverlayController : IDisposable
             if (foreground == preview.Handle || foreground == target?.Handle) preview.FocusActions();
             return;
         }
-        if (target?.Valid(processes) != true || Native.IsIconic(target.Handle)) { report(UiLanguage.Get("FocusRestored")); return; }
-        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != target.Process.Key) { Notify(UiMessage.Resource("AttachBeforeCapture")); return; }
+        var selected = target;
+        if (selected?.Valid(processes) != true || Native.IsIconic(selected.Handle)) { report(UiLanguage.Get("FocusRestored")); return; }
         bool fromPanel = chat.IsVisible && foreground == chat.Handle ||
             viewing != null && preview.IsVisible && foreground == preview.Handle;
-        if (foreground == IntPtr.Zero || foreground != target.Handle && !fromPanel) return;
+        if (foreground == IntPtr.Zero || foreground != selected.Handle && !fromPanel) return;
+        if ((attaching && !controller.GameReady) || controller.Games?.Current?.ProcessKey != selected.Process.Key) { Notify(UiMessage.Resource("AttachBeforeCapture")); return; }
         if (PreviewFrame() == null) return;
         if (screenshot == null)
         {
-            await CaptureDraftAsync(target, region, foreground);
+            await CaptureDraftAsync(selected, region, foreground);
             if (screenshot == null) return;
         }
-        if (disposed || !controller.Settings.OverlayEnabled || target is null || Native.GetForegroundWindow() != target.Handle ||
+        if (disposed || !controller.Settings.OverlayEnabled || !ReferenceEquals(target, selected) || Native.GetForegroundWindow() != selected.Handle ||
             PreviewFrame() is not { } frame) return;
         suspended = null;
         chat.Hide();
@@ -230,7 +236,7 @@ internal sealed class OverlayController : IDisposable
     async Task CaptureDraftAsync(AttachedWindow selected, bool region, IntPtr foreground)
     {
         if (activeCapture != null || controller.InteractionChat is not { } selectedChat) return;
-        bool SameScope() => !disposed && controller.Settings.OverlayEnabled && target == selected &&
+        bool SameScope() => !disposed && controller.Settings.OverlayEnabled && ReferenceEquals(target, selected) &&
             selectedChat == controller.InteractionChat && controller.Games?.Current?.ProcessKey == selected.Process.Key;
         var operation = new CaptureOperation(selected, processes, SameScope, controller.DraftImageBudget,
             controller.Settings.CompressImagesBeforeSending);
@@ -283,14 +289,14 @@ internal sealed class OverlayController : IDisposable
         }
         catch (Exception ex)
         {
-            if (operation.Canceled || disposed) return;
+            if (operation.Canceled || !SameScope()) return;
             diagnostic.Record("capture-failed");
             var detail = diagnostic.LastWriteSucceeded ? UiMessage.Resource("DiagnosticFile", "screenshot-diagnostics.jsonl") : UiMessage.Resource("CantWriteLog");
             throw UiMessage.Resource("MessageDetail", UiMessage.From(ex), detail).AsException(text => new InvalidOperationException(text, ex));
         }
         finally
         {
-            activeCapture = null;
+            if (ReferenceEquals(activeCapture, operation)) activeCapture = null;
         }
     }
 
@@ -299,6 +305,7 @@ internal sealed class OverlayController : IDisposable
         if (correcting || disposed) return;
         var draft = screenshot;
         if (draft?.Source == null || draft.HdrCorrection == controller.Settings.HdrCorrectionEnabled) return;
+        var attachment = target;
         correcting = true;
         try {
             while (!disposed && screenshot == draft && draft.HdrCorrection != controller.Settings.HdrCorrectionEnabled) {
@@ -318,10 +325,12 @@ internal sealed class OverlayController : IDisposable
                 Notify(UiMessage.WithDetail("HdrFailed", ex));
             }
         } finally {
-            correcting = false;
-            if (!disposed) {
-                TrackVisibility();
-                if (screenshot != draft) _ = RefreshCorrectionAsync();
+            if (ReferenceEquals(target, attachment)) {
+                correcting = false;
+                if (!disposed) {
+                    TrackVisibility();
+                    if (screenshot != draft) _ = RefreshCorrectionAsync();
+                }
             }
         }
     }
@@ -389,7 +398,7 @@ internal sealed class OverlayController : IDisposable
         }
     }
     bool OwnsHistoryView(HistoryView view) =>
-        target == view.Target && view.InteractionChat == controller.InteractionChat &&
+        ReferenceEquals(target, view.Target) && view.InteractionChat == controller.InteractionChat &&
         view.Context == controller.Games?.Current?.ContextKey && view.Target.Valid(processes) &&
         controller.Conversation is { } conversation && conversation.History.Contains(view.Turn) &&
         (view.Turn.SentImage == view.Image || view.Turn.ResponseImages.Contains(view.Image)) &&
@@ -482,9 +491,21 @@ internal sealed class OverlayController : IDisposable
     }
     void ReleaseSessionResources()
     {
+        var previous = target;
+        var foreground = Native.GetForegroundWindow();
+        bool returnFocus = previous != null && foreground != previous.Handle && GameOrPanelForeground(foreground);
+        target = null;
+        suspended = null;
+        lastStatus = null;
+        toastUntil = default;
+        activeCapture?.Cancel();
+        activeCapture = null;
+        correcting = false;
         CloseChat(); ReleaseScreenshot(); toast.Hide(); response.Hide(); inputShield.Hide();
-        suspended = null; target = null; lastStatus = null;
         chat.ReleaseSessionDraft();
+        if (returnFocus && previous!.Valid(processes) && Native.IsWindowVisible(previous.Handle) &&
+            Native.HasClientArea(previous.Handle) && !Native.IsIconic(previous.Handle))
+            Native.SetForegroundWindow(previous.Handle);
     }
     void TrackVisibility() => UpdateOverlayWindows(placementOnly: false);
     void RefreshOverlayPlacement() => UpdateOverlayWindows(placementOnly: true);
@@ -502,7 +523,7 @@ internal sealed class OverlayController : IDisposable
             return;
         }
         var client = OverlayClient();
-        if (suspended != null && (!controller.Settings.OverlayEnabled || suspended.Target != target ||
+        if (suspended != null && (!controller.Settings.OverlayEnabled || !ReferenceEquals(suspended.Target, target) ||
             suspended.Chat != controller.InteractionChat || target?.Valid(processes) != true)) suspended = null;
         if (client is { } bounds) {
             var previewFrame = preview.IsVisible || suspended?.Window == preview ? ScreenshotPreview.Frame(bounds) : null;

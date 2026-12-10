@@ -602,7 +602,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     void SetCheckProgress(ConnectionState state, UiMessage detail) =>
         Set(state, _connecting ? "" : detail, settingsProgress: detail);
 
-    public async Task<bool> AttachAsync(GameProcess process, Action? onAttached = null)
+    public async Task<bool> AttachAsync(GameProcess process, Action? onAttached = null,
+        Func<bool>? targetAvailable = null, bool replacingWindow = false)
     {
         if (manageLifecycle) await PollGameAsync();
         if (!CanAttach || games == null || !Settings.OverlayEnabled) return false;
@@ -613,9 +614,26 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         var attachment = Guid.NewGuid().ToString("N");
         try
         {
+            void CheckTarget()
+            {
+                if (targetAvailable?.Invoke() == false)
+                    throw UiMessage.Resource("FocusTarget").AsException(text => new InvalidOperationException(text));
+            }
+
             _resettingHistory = true;
-            if (manageLifecycle && _gameTouched) await ReleaseGameplayAsync();
-            if (_reconnecting || _preparingExit) return false;
+            CheckTarget();
+            bool replacing = games.Current is { } current && (current.ProcessKey != process.Key || replacingWindow);
+            if (replacing) ReleaseGameAttachment();
+            try
+            {
+                if (replacing && conversation != null) await conversation.EndSessionAsync();
+            }
+            finally
+            {
+                if (manageLifecycle && _gameTouched) await ReleaseGameplayAsync();
+            }
+            if (_reconnecting || EndingApplication) return false;
+            CheckTarget();
             games.Attach(process);
             _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
             _attachmentId = attachment;
@@ -624,14 +642,17 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             _cancelledQueuedNotice = null;
             if (!manageLifecycle) services?.RefreshGameIdentity();
             if (conversation != null) await conversation.BeginSessionAsync();
-            Changed?.Invoke();
+            CheckTarget();
+            if (manageLifecycle && HandshakeReady) Set(ConnectionState.Connected);
+            else Changed?.Invoke();
         }
         catch (Exception ex)
         {
+            if (_attachmentId == attachment) ReleaseGameAttachment();
             Set(ConnectionState.ServiceError, UiMessage.Resource("AttachError", UiMessage.From(ex))); return false;
         }
         finally { _resettingHistory = false; }
-        if (_attachmentId != attachment || _reconnecting || _preparingExit) return false;
+        if (_attachmentId != attachment || _reconnecting || EndingApplication) return false;
         onAttached?.Invoke();
         if (manageLifecycle)
         {

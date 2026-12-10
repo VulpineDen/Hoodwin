@@ -167,8 +167,13 @@ internal static class LifecycleSelfTest
         using (var f = new Fixture(directory)) {
             f.Picker.State = f.Browser.State = "signIn"; await f.Controller.StartAsync();
             Check("expired startup login retains direct manual sign-in without sending", f.Controller.State == ConnectionState.SignInRequired && f.Controller.CanSignIn && f.Browser.Requests.Count == 0 && f.Browser.Releases == 0);
+#if HOODWIN_LOCALIZATION
+            var signInRequired = Hoodwin.Localization.UiLanguage.Get("NeedSignIn");
+#else
+            const string signInRequired = "Sign-in required";
+#endif
             Check("F8 before sign-in preserves the manual setup action",
-                !await f.Controller.AttachAsync(f.Processes.Process) && f.Controller.CanSignIn && f.Controller.HandshakeStatus == "Sign-in required");
+                !await f.Controller.AttachAsync(f.Processes.Process) && f.Controller.CanSignIn && f.Controller.HandshakeStatus == signInRequired);
             await f.Controller.OpenChatPickerAsync();
             Check("picker retains manual sign-in access", f.Controller.PickerSignInRequired);
             f.Picker.State = "loading";

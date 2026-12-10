@@ -118,6 +118,8 @@ internal static class Stage3SelfTest
         Check("native hotkey conflict is reported", second.Configure(true, one, two) != null);
         first.Configure(false, one, two);
         Check("Overlay Off unregisters both native hotkeys", second.Configure(true, one, two) == null);
+        second.Configure(false, one, two);
+        await GameSwitchChecks.RunAsync(directory, check);
     }
     static void Render(System.Windows.Window window, string path)
     {
