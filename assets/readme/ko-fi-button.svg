@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="170" height="44" viewBox="0 0 170 44">
-  <rect x="0.75" y="0.75" width="168.5" height="42.5" rx="21.25" fill="#111114" stroke="#595960" stroke-width="1.5"/>
-  <g transform="translate(16 14)">
-    <path d="M11 4h3a2 2 0 0 1 0 4h-3" fill="none" stroke="#ecdde9" stroke-width="1.5"/>
-    <path d="M0 13h16c-1 2-4 3-8 3s-7-1-8-3Z" fill="#c6b0d6"/>
-    <path d="M2 4h11v4.5a5.5 5.5 0 0 1-11 0Z" fill="#ecdde9"/>
-    <ellipse cx="7.5" cy="4" rx="5.5" ry="2.5" fill="#ecdde9"/>
-    <ellipse cx="7.5" cy="4" rx="4.25" ry="1.5" fill="#81503b"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="44" viewBox="0 0 180 44">
+  <rect width="180" height="44" rx="13" fill="#ff5a16"/>
+  <g transform="translate(13 11.5)">
+    <path d="M8 0h9.5C23 0 26 3 26 7.8c0 3.9-2.2 6.5-5.8 7.1C18.4 19 14.8 21 10.6 21 3.7 21 0 16.4 0 8.6 0 3 2.8 0 8 0Z" fill="#fff"/>
+    <path d="M8 1.7h9.5c4.4 0 6.8 2.2 6.8 6.1 0 3.3-1.9 5.5-5.3 5.6-1.3 3.9-4.3 5.9-8.4 5.9-5.8 0-8.9-3.8-8.9-10.7C1.7 4 3.7 1.7 8 1.7Z" fill="#202020"/>
+    <path d="M8 3.7h9.5c3.2 0 4.7 1.4 4.7 4.1 0 2.6-1.6 3.8-3.8 3.8h-.9c-1.1 3.8-3.4 5.7-6.9 5.7-4.7 0-6.9-3-6.9-8.7 0-3.4 1.2-4.9 4.3-4.9Z" fill="#fff"/>
+    <path d="M18.1 5.8h.6a2 2 0 0 1 0 4h-.6Z" fill="#202020"/>
+    <path d="M11 14.6C8.5 13.4 5.9 11 5.9 8.8c0-2.7 3.1-4 5.1-1.5 2-2.5 5.1-1.2 5.1 1.5 0 2.2-2.6 4.6-5.1 5.8Z" fill="#ff5a16"/>
   </g>
-  <text x="40" y="28" fill="#fafafa" font-family="system-ui, 'Segoe UI', sans-serif" font-size="16" font-weight="700">Buy me a coffee</text>
+  <text x="47" y="27.5" fill="#202020" font-family="system-ui, 'Segoe UI', sans-serif" font-size="16" font-weight="650">Buy me a coffee</text>
 </svg>
