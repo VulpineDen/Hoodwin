@@ -16,7 +16,8 @@
   </UserControl.Resources>
   <Viewbox Stretch="Uniform" StretchDirection="DownOnly" VerticalAlignment="Top">
     <!-- Let the Viewbox scale the page before the header or paired fields collapse. -->
-    <Border x:Name="Page" MinWidth="400" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}">
+    <Border x:Name="Page" MinWidth="400" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=UserControl}}"
+            Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
     <Grid Margin="22,10,22,18">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>

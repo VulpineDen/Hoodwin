@@ -59,10 +59,11 @@ internal static partial class LauncherChecks
         int pickerCount = 0;
         ISetupBrowser OpenWebPicker() { pickerCount++; return web; }
         var opened = new List<Uri>();
+        Action? whenSupportOpens = null;
         var supportPage = new Uri("https://ko-fi.com/hoodwin");
         const string draft = "Keep this unsent draft";
         using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))),
-            store, root, openSupportPage: opened.Add);
+            store, root, openSupportPage: page => { opened.Add(page); whenSupportOpens?.Invoke(); });
         var view = run.View;
         var controller = run.Controller;
         bool KoFiCaptionUnderlined() => view.KoFiLink.TextDecorations is null or { Count: 0 } &&
@@ -173,7 +174,26 @@ internal static partial class LauncherChecks
         await Until(() => run.Window.OwnedForms.OfType<AboutForm>().Any());
         await CloseAboutAsync(false);
         var startupValue = view.Startup.IsChecked;
-        await ClickPreferenceAsync(run.Window, view.KoFiFooter);
+        bool focusMovedBeforeBrowser = false;
+        using (var browserWindow = new Form { ShowInTaskbar = false, Text = "Ko-fi browser fixture" })
+        {
+            whenSupportOpens = () =>
+            {
+                focusMovedBeforeBrowser = view.Page.IsKeyboardFocused;
+                browserWindow.Show(run.Window);
+                browserWindow.Activate();
+            };
+            await ClickPreferenceAsync(run.Window, view.KoFiFooter);
+            if (opened.Count != 1 || !browserWindow.Visible)
+                throw new InvalidOperationException("The mouse click did not open the Ko-fi fixture window.");
+            await Until(() => Native.GetForegroundWindow() == browserWindow.Handle);
+            whenSupportOpens = null;
+            browserWindow.Close();
+        }
+        run.Window.Activate();
+        await Until(() => Native.GetForegroundWindow() == run.Window.Handle);
+        check("Mouse activation clears the link focus before opening Ko-fi and keeps its normal color on return",
+            focusMovedBeforeBrowser && !view.KoFiLink.IsKeyboardFocused && view.KoFiLink.Foreground.ToString() == "#FFDDB38F");
         check("The launcher Ko-fi link opens the same destination before sign-in",
             opened.Count == 1 && opened[0] == supportPage && !web.SignInVisible && !controller.LauncherConnected &&
             view.Startup.IsChecked == startupValue && AutomationProperties.GetName(view.KoFiLink) == "Buy Hoodwin a coffee on Ko-fi");
@@ -268,6 +288,7 @@ internal static partial class LauncherChecks
         Capture(view, root, "launcher-ko-fi-focus");
         MenuKey("{ENTER}");
         await Until(() => opened.Count == previousOpens + 1);
+        check("Keyboard activation retains the visible link focus", view.KoFiLink.IsKeyboardFocused && KoFiCaptionUnderlined());
         check("The launcher Ko-fi link follows Startup in tab order and Enter preserves the attached game and draft",
             opened[^1] == supportPage && attached != null && ReferenceEquals(controller.Games.Current, attached) &&
             controller.LauncherConnected && feed.Draft == draft && gameplay.UserCalls == 0 && view.Startup.IsChecked == startupValue);
