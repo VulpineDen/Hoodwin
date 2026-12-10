@@ -198,8 +198,18 @@ internal static partial class LauncherChecks
                         aboutView.VersionText.Text == UiLanguage.Format("AboutVersion", aboutVersion) &&
                         aboutView.AuthorText.Text == UiLanguage.Format("AboutCreatedBy", "Vladyslav Merdov") &&
                         aboutView.LicenseText.Text == entries["AboutLicense"] && Equals(close.Content, entries["Close"]) &&
-                        AutomationProperties.GetName(aboutView.KoFiButton) == entries["AboutKoFi"] &&
+                        AutomationProperties.GetName(aboutView.KoFiButton) == entries["KoFiSupportAction"] &&
                         closeBottom <= aboutView.ActualHeight);
+                    var launcher = run.View;
+                    launcher.UpdateLayout();
+                    var startupEdge = launcher.Startup.TranslatePoint(new W.Point(launcher.Startup.ActualWidth, 0), launcher);
+                    var linkStart = launcher.KoFiFooter.TranslatePoint(new W.Point(), launcher);
+                    var linkBottom = launcher.KoFiFooter.TranslatePoint(new W.Point(0, launcher.KoFiFooter.ActualHeight), launcher).Y;
+                    var primaryBottom = launcher.Primary.TranslatePoint(new W.Point(0, launcher.Primary.ActualHeight), launcher).Y;
+                    check(tag + " updates the launcher Ko-fi link and keeps it beside Startup below the primary action",
+                        launcher.KoFiCaption.Text == entries["BuyMeACoffee"] &&
+                        AutomationProperties.GetName(launcher.KoFiLink) == entries["KoFiSupportAction"] &&
+                        startupEdge.X <= linkStart.X && primaryBottom <= linkStart.Y && linkBottom <= launcher.ActualHeight);
                     if (tag == "de")
                     {
                         Capture(aboutView, directory, "about-de");

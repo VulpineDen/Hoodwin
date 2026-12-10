@@ -17,7 +17,7 @@
       <TextBlock x:Name="Tagline" Text="{loc:Loc AboutTagline}" FontSize="14"/>
       <TextBlock x:Name="VersionText" Style="{StaticResource Help}" Margin="0,5,0,0"/>
       <Button x:Name="KoFiButton" KeyboardNavigation.AcceptsReturn="True" HorizontalAlignment="Center"
-              AutomationProperties.Name="{loc:Loc AboutKoFi}" Margin="0,12" FocusVisualStyle="{x:Null}">
+              AutomationProperties.Name="{loc:Loc KoFiSupportAction}" Margin="0,12" FocusVisualStyle="{x:Null}">
         <Button.Template>
           <ControlTemplate TargetType="Button">
             <Grid Background="Transparent">

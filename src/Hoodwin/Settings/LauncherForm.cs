@@ -17,7 +17,7 @@ internal sealed partial class LauncherForm : HoodwinForm
 
     internal LauncherForm(SetupController controller, Action exit,
         Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null,
-        Action<Uri>? openAboutPage = null)
+        Action<Uri>? openSupportPage = null)
     {
         this.controller = controller;
         Text = "Hoodwin";
@@ -34,9 +34,10 @@ internal sealed partial class LauncherForm : HoodwinForm
             preferences.Activate();
         }, () =>
         {
-            if (about == null || about.IsDisposed) about = new AboutForm(this, openAboutPage);
+            if (about == null || about.IsDisposed) about = new AboutForm(this, openSupportPage);
             about.Open();
         }, exit, ChooseCodexFolder, BrowseCodexAsync);
+        view.KoFiLink.Click += (_, _) => KoFiSupport.Open(this, openSupportPage);
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
         controller.Changed += ShowCodexLogin;

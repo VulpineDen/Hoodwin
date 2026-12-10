@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Reflection;
 using System.Windows.Forms.Integration;
 using System.Windows.Input;
@@ -9,7 +7,6 @@ using TextBlock = System.Windows.Controls.TextBlock;
 internal sealed class AboutForm : HoodwinForm
 {
     static readonly Size ClientSizeDip = new(360, 338);
-    static readonly Uri KoFiPage = new("https://ko-fi.com/hoodwin");
     const string Author = "Vladyslav Merdov";
     readonly LauncherForm launcher;
 
@@ -33,7 +30,7 @@ internal sealed class AboutForm : HoodwinForm
             ?? assembly.GetName().Version!.ToString();
         view.VersionText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutVersion", productVersion));
         view.AuthorText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutCreatedBy", Author));
-        view.KoFiButton.Click += (_, _) => OpenSupportPage(openPage ?? OpenBrowser);
+        view.KoFiButton.Click += (_, _) => KoFiSupport.Open(this, openPage);
         view.CloseButton.Click += (_, _) => Close();
         view.PreviewKeyDown += (_, e) =>
         {
@@ -53,21 +50,6 @@ internal sealed class AboutForm : HoodwinForm
         CenterOnLauncher();
         if (!Visible) Show(launcher);
         Activate();
-    }
-
-    void OpenSupportPage(Action<Uri> openPage)
-    {
-        try { openPage(KoFiPage); }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-        {
-            MessageBox.Show(this, UiLanguage.Get("AboutOpenKoFiFailed") + Environment.NewLine + KoFiPage.AbsoluteUri,
-                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    static void OpenBrowser(Uri page)
-    {
-        using var browser = Process.Start(new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true });
     }
 
     void Recenter(object? sender, EventArgs e) => CenterOnLauncher();

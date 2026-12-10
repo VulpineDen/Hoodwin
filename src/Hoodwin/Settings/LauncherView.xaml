@@ -209,21 +209,45 @@
         </WrapPanel>
         <Button x:Name="Primary" MinHeight="58" FontSize="25" FontWeight="Bold" Style="{StaticResource FoxItButton}" Content="{loc:Loc SignIn}"/>
       </StackPanel>
-      <CheckBox x:Name="Startup" Grid.Row="5" Content="{loc:Loc AutoConnect}" Margin="3,12,0,0"
-                Foreground="#E1E3E8" VerticalContentAlignment="Center">
-        <CheckBox.Template><ControlTemplate TargetType="CheckBox">
-          <StackPanel Orientation="Horizontal" Background="Transparent">
-            <Border x:Name="Box" Width="18" Height="18" CornerRadius="3" BorderThickness="1.5" BorderBrush="#BCC1CA" VerticalAlignment="Center">
-              <Path x:Name="CheckMark" Data="M 2,7 L 6,11 L 13,3" Stroke="White" StrokeThickness="2" Visibility="Hidden"/>
-            </Border>
-            <ContentPresenter VerticalAlignment="Center" Margin="9,0,0,0"/>
-          </StackPanel>
-          <ControlTemplate.Triggers>
-            <Trigger Property="IsChecked" Value="True"><Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/><Setter TargetName="Box" Property="Background" Value="#A44C0C"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#FFAA61"/></Trigger>
-          </ControlTemplate.Triggers>
-        </ControlTemplate></CheckBox.Template>
-      </CheckBox>
+      <Grid Grid.Row="5" Margin="3,12,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <CheckBox x:Name="Startup" Content="{loc:Loc AutoConnect}" Foreground="#E1E3E8" VerticalAlignment="Center">
+          <CheckBox.Template><ControlTemplate TargetType="CheckBox">
+            <DockPanel Background="Transparent">
+              <Border DockPanel.Dock="Left" x:Name="Box" Width="18" Height="18" CornerRadius="3" BorderThickness="1.5" BorderBrush="#BCC1CA" VerticalAlignment="Center">
+                <Path x:Name="CheckMark" Data="M 2,7 L 6,11 L 13,3" Stroke="White" StrokeThickness="2" Visibility="Hidden"/>
+              </Border>
+              <TextBlock x:Name="StartupCaption" Text="{TemplateBinding Content}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="9,0,0,0"/>
+            </DockPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/><Setter TargetName="Box" Property="Background" Value="#A44C0C"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#FFAA61"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate></CheckBox.Template>
+        </CheckBox>
+        <TextBlock Grid.Column="1" x:Name="KoFiFooter" MaxWidth="185" Margin="14,0,0,0" VerticalAlignment="Center"
+                   TextAlignment="Right" TextWrapping="Wrap">
+          <Hyperlink x:Name="KoFiLink" AutomationProperties.Name="{loc:Loc KoFiSupportAction}">
+            <Hyperlink.Style>
+              <Style TargetType="Hyperlink">
+                <Setter Property="Foreground" Value="#DDB38F"/>
+                <Setter Property="TextDecorations" Value="None"/>
+                <Style.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter Property="TextDecorations" Value="Underline"/></Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="Foreground" Value="White"/>
+                    <Setter Property="TextDecorations" Value="Underline"/>
+                  </Trigger>
+                </Style.Triggers>
+              </Style>
+            </Hyperlink.Style>
+            <InlineUIContainer BaselineAlignment="Center">
+              <Path Data="M 2,8 H 14 V 10 A 6,6 0 0 1 2,10 Z M 14,9 H 16 A 2,2 0 0 1 16,13 H 13 M 1,17 H 15 M 5,6 C 3.5,4.5 6.5,3 5,1.5 M 9,6 C 7.5,4.5 10.5,3 9,1.5 M 13,6 C 11.5,4.5 14.5,3 13,1.5"
+                    Width="18" Height="18" Margin="0,0,7,0" Stroke="#FF9D43" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </InlineUIContainer><Run x:Name="KoFiCaption" Text="{loc:Loc BuyMeACoffee}"/>
+          </Hyperlink>
+        </TextBlock>
+      </Grid>
       <TextBlock x:Name="UpdateFooter" Grid.Row="6" HorizontalAlignment="Center" TextAlignment="Center"
                  TextWrapping="Wrap" Visibility="Collapsed" FontSize="13" Margin="0,6,0,0">
         <Hyperlink x:Name="ReleaseLink" Foreground="#DDB38F"><Run x:Name="ReleaseCaption"/></Hyperlink>

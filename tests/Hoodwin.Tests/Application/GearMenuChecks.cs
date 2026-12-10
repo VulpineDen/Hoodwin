@@ -59,8 +59,10 @@ internal static partial class LauncherChecks
         int pickerCount = 0;
         ISetupBrowser OpenWebPicker() { pickerCount++; return web; }
         var opened = new List<Uri>();
+        var supportPage = new Uri("https://ko-fi.com/hoodwin");
+        const string draft = "Keep this unsent draft";
         using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))),
-            store, root, openAboutPage: opened.Add);
+            store, root, openSupportPage: opened.Add);
         var view = run.View;
         var controller = run.Controller;
         await run.Window.StartAsync();
@@ -102,10 +104,9 @@ internal static partial class LauncherChecks
             }
             else
             {
-                const string draft = "Keep this unsent draft";
                 feed.Draft = draft;
                 var game = controller.Games!.Current;
-                var page = new Uri("https://ko-fi.com/hoodwin");
+                var previous = opened.Count;
                 bool Retained() => game != null && ReferenceEquals(controller.Games.Current, game) &&
                     controller.LauncherConnected && feed.Draft == draft && gameplay.UserCalls == 0 && form.Visible;
 
@@ -115,23 +116,20 @@ internal static partial class LauncherChecks
                 await Until(() => about.KoFiButton.IsKeyboardFocused);
                 Capture(about, root, "about-kofi-focus");
                 SendKeys.SendWait("{ENTER}");
-                await Until(() => opened.Count == 1);
-                check("Enter requests the Hoodwin Ko-fi page and preserves the attached game and draft", opened[0] == page && Retained());
+                await Until(() => opened.Count == previous + 1);
+                check("Enter requests the Hoodwin Ko-fi page and preserves the attached game and draft", opened[^1] == supportPage && Retained());
                 SendKeys.SendWait(" ");
-                await Until(() => opened.Count == 2);
-                check("Space requests the same Ko-fi page and preserves the attached game and draft", opened[1] == page && Retained());
+                await Until(() => opened.Count == previous + 2);
+                check("Space requests the same Ko-fi page and preserves the attached game and draft", opened[^1] == supportPage && Retained());
                 await ClickPreferenceAsync(form, about.KoFiButton);
-                check("Click requests the same Ko-fi page and preserves the attached game and draft", opened.Count == 3 && opened[2] == page && Retained());
+                check("Click requests the same Ko-fi page and preserves the attached game and draft",
+                    opened.Count == previous + 3 && opened[^1] == supportPage && Retained());
                 SendKeys.SendWait("{ESC}");
             }
             await Until(() => form.IsDisposed);
             check("About returns to the launcher with the same selection and connection", run.Window.Visible &&
                 Native.GetForegroundWindow() == run.Window.Handle && Equals(view.Conversation.SelectedItem, before) && controller.LauncherConnected == connected);
-            if (connected)
-            {
-                check("Closing About preserves the draft", feed.Draft == "Keep this unsent draft");
-                feed.Draft = string.Empty;
-            }
+            if (connected) check("Closing About preserves the draft", feed.Draft == draft);
         }
         await CheckAboutPlacementAsync(run, check);
         Native.SetForegroundWindow(run.Window.Handle);
@@ -171,6 +169,11 @@ internal static partial class LauncherChecks
         MenuKey("{ENTER}");
         await Until(() => run.Window.OwnedForms.OfType<AboutForm>().Any());
         await CloseAboutAsync(false);
+        var startupValue = view.Startup.IsChecked;
+        await ClickPreferenceAsync(run.Window, view.KoFiFooter);
+        check("The launcher Ko-fi link opens the same destination before sign-in",
+            opened.Count == 1 && opened[0] == supportPage && !web.SignInVisible && !controller.LauncherConnected &&
+            view.Startup.IsChecked == startupValue && AutomationProperties.GetName(view.KoFiLink) == "Buy Hoodwin a coffee on Ko-fi");
 #if HOODWIN_RELEASE_UPDATES
         await CheckUpdatesAsync(run, root, check);
 #endif
@@ -185,6 +188,7 @@ internal static partial class LauncherChecks
         }
         await LoginAsync();
         view.Conversation.SelectedItem = controller.PickerChats.Single();
+        Capture(view, root, "launcher-ko-fi");
         Toggle(view.NewChat);
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
@@ -240,6 +244,19 @@ internal static partial class LauncherChecks
         run.Window.Location = Screen.FromControl(run.Window).WorkingArea.Location;
         Choose(view.AboutItem);
         await CloseAboutAsync(true);
+        var attached = controller.Games!.Current;
+        var previousOpens = opened.Count;
+        view.Startup.Focus();
+        await Until(() => view.Startup.IsKeyboardFocused);
+        MenuKey("{TAB}");
+        await Until(() => view.KoFiLink.IsKeyboardFocused);
+        Capture(view, root, "launcher-ko-fi-focus");
+        MenuKey("{ENTER}");
+        await Until(() => opened.Count == previousOpens + 1);
+        check("The launcher Ko-fi link follows Startup in tab order and Enter preserves the attached game and draft",
+            opened[^1] == supportPage && attached != null && ReferenceEquals(controller.Games.Current, attached) &&
+            controller.LauncherConnected && feed.Draft == draft && gameplay.UserCalls == 0 && view.Startup.IsChecked == startupValue);
+        feed.Draft = string.Empty;
         var release = new TaskCompletionSource();
         var entered = new TaskCompletionSource();
         gameplay.OnRelease = async () =>
