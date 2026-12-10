@@ -10,24 +10,30 @@ Hoodwin runs on Windows 10 and Windows 11 with an Intel or AMD x64 processor
 and a 64-bit operating system. Check **Settings → System → About → System type**.
 Setup and the ZIP require the x64 .NET Desktop Runtime 10, Microsoft Edge
 WebView2 Evergreen Runtime and the x64 Microsoft Visual C++ v14 Redistributable.
-Setup checks these before closing Hoodwin or changing program files. If it
-finds a missing component or an older VC++ runtime, open the Microsoft link,
+
+For the installer, download `Hoodwin-X.Y.Z-win-x64-setup.exe` from the GitHub
+release, where `X.Y.Z` is the release version. On older Windows 10 systems,
+setup may ask for .NET Framework 4.8 before the language picker appears.
+If prompted, install it and reopen setup. Setup checks the three application
+runtimes before closing Hoodwin or changing program files. If it finds a
+missing component or an older VC++ runtime, open the Microsoft link,
 finish installing the component and choose **Check again**. If Windows needs
 a restart, reopen setup afterwards.
 
-For the ZIP, extract the whole archive, open **WINDOWS-SETUP.txt** for the
-Microsoft download links, then run **Hoodwin.exe**. The instructions also
-cover offline WebView2 installation and recovery when Hoodwin cannot start.
-[Windows setup instructions](../packaging/windows/WINDOWS-SETUP.txt)
+For the ZIP, download `Hoodwin-X.Y.Z-win-x64.zip` from the release, extract
+the whole archive and run **Hoodwin.exe** once the required components are
+installed. The included plain-text guide opens in Windows Notepad even when
+you are offline or Hoodwin cannot start. For Microsoft download addresses
+and offline WebView2 instructions, see [WINDOWS-SETUP.txt](../packaging/windows/WINDOWS-SETUP.txt).
 
 ## Providers and conversations
 
 | Provider | Selection and connection |
 | --- | --- |
 | ChatGPT Web | Sign in through the official form in WebView2. Pick a chat from the list, enter its URL or ID, or prepare a new chat. |
-| Local Codex | Hoodwin discovers a CLI that supports App Server over stdio. The launcher can also open a file picker for the executable and a folder picker for a new thread. Choose a thread, workspace, supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
-| Hermes | Test the Gateway Webapp address, sign in on the selected server, then choose a profile, session and supported reasoning level. A sign-in error can be corrected in the same window. |
-| OpenClaw | Test the Gateway WebSocket address. The sign-in window accepts a token or password and can recheck device pairing after approval. Choose an agent, session and supported reasoning level. The Gateway supplies the model. Remote connections use `wss`. |
+| Local Codex | Hoodwin discovers a CLI that supports App Server over stdio. You can also select the executable in the launcher. An existing thread uses its own working folder. For a new thread, use the default workspace or choose **New chat in another folder…**. Choose a supported model and reasoning level. If another client holds the writer, release the chat there and connect again. |
+| Hermes | Test the Gateway Webapp address. Use HTTPS for a remote Webapp. Sign in on the selected server, then choose a profile, session and supported reasoning level. A sign-in error can be corrected in the same window. |
+| OpenClaw | Test the Gateway WebSocket address. The sign-in window accepts a token or password and can recheck device pairing after approval. Choose an agent, session and supported reasoning level. The Gateway supplies the model. Remote connections use `wss`. Read-only access lets you list sessions. Sending requires write access, and **+ New chat** is available when the Gateway permits session creation. |
 
 Selecting a provider checks access and restores its choices. Conversation,
 model and reasoning become available after authorization where supported.
@@ -58,29 +64,42 @@ timeout in **Preferences → General → Connection** defaults to 15 seconds
 (range 1–300). An edit takes effect on the next handshake.
 
 The gear menu contains **Preferences**, **Sign Out**, **About**, **Check for updates** and **Exit**.
-Use **Check for updates** to check the latest stable release on GitHub. When a newer
-version is available, open its release page to download and run the installer.
+Use **Check for updates** to check the latest stable release on GitHub. Hoodwin
+also checks at startup when a check is due and about every 24 hours while running.
+If the release is newer and includes the matching Windows installer, a **View release**
+link appears below **FOX IT! automatically on startup**. You can keep playing and
+open the release page when you are ready to download and run the installer.
+
 Sign Out ends the selected account's connection and returns it to Sign in.
 Other accounts and local history are preserved. Local Codex uses credentials
 managed by the external client, so Sign Out is disabled there.
 Preferences has General, Overlay, Memory and Debug tabs with help under each
 setting. Switches save immediately. Valid numeric edits save on Enter or
-when focus leaves the field. Change the interface language in **Preferences → General → Application**.
+when focus leaves the field.
+
+Setup uses the language you confirm in the wizard. A ZIP copy starts in English
+on a fresh profile. Change the interface language in **Preferences → General → Application**.
 The change takes effect immediately and is saved for the next launch.
 Choose **Open data folder** at the bottom of **General** to open your Hoodwin
-profile in `%LOCALAPPDATA%\Hoodwin`. Installed and source builds use this same folder.
+profile in `%LOCALAPPDATA%\Hoodwin`. Installed, ZIP and source copies share
+settings, sign-ins and local history for your Windows account. The uninstaller
+selects **Keep my data** by default. **Delete my data** removes this shared
+profile, including files in its default Codex workspace.
 
 Attach selects the foreground game's process and prepares its chat. In ChatGPT
-Web the connection and gameplay WebViews share one signed-in profile. The
-composer opens while the connection is preparing. One explicitly submitted
-message can wait for both the handshake and gameplay transport, while the
-next draft remains editable. Losing the attached game cancels the queued send.
+Web the connection and gameplay WebViews share one signed-in profile. Once
+Hoodwin shows the attachment notice, press the chat shortcut (default **Alt+C**)
+to open the composer, even while the connection is still preparing. One
+explicitly submitted message can wait for both the handshake and gameplay
+transport, while the next draft remains editable. Losing the attached game
+cancels the queued send.
 Attaching, detaching and exiting a game send no service notices.
 
 An ordinary Send includes the attached process name followed by the user's
-text, for example `[Hoodwin | game=Cyberpunk2077] Hello`. An image sent without
+text, for example `[Hoodwin | game=<process_name>] Hello`. An image sent without
 a caption carries the prefix alone. **Hide game prefix in chat** defaults on.
-The handshake explains the prefix to the provider and stays outside the feed.
+The handshake explains the prefix to the provider and stays outside the Hoodwin feed.
+The connection check and any new-chat introduction can appear in the provider's conversation.
 
 ## Controls and presentation
 
@@ -145,8 +164,10 @@ replaces it, and removal preserves text. Ordinary text paste remains available.
 Send immediately clears the composer and freezes its submitted payload. Subsequent
 text edits, image paste and captures belong to the independent next draft.
 
-Capture includes visible third-party overlays inside the foreground game's client
-and hides Hoodwin windows first. Region selection has configurable dimming from 0
+Keep the entire game client on screen for either capture shortcut. Hoodwin hides
+its own windows before capture. Visible third-party overlays can appear in the
+screenshot. In HDR capture, areas Windows masks, such as protected recording
+controls, can appear black. Region selection has configurable dimming from 0
 to 100%, default 50%, with the selected area fully bright. Cancellation during a
 drag is final; losing the target, foreground or valid geometry cancels selection.
 
@@ -158,7 +179,9 @@ Capture preview provides Cancel/Esc, metadata, HDR correction and Attach to chat
 Attachment transfers the exact image, replacing the composer's image while preserving
 text; it sends nothing. Opening chat directly cancels capture. Capture/Attach remain
 available during a response; only main-chat Send submits. No separate capture draft
-remains behind chat. Alt+Tab and Overlay Off temporarily hide a retained preview.
+remains behind chat. Returning to the game after Alt+Tab restores the preview.
+After switching the overlay off and on, press either capture shortcut to reopen
+the retained screenshot.
 
 HDR correction defaults off and is shared by Preferences and preview. A
 retained HDR-compatible source allows changing correction without recapture.
@@ -180,8 +203,9 @@ and start capture. Viewing preserves drafts, reading position and active receipt
 
 Session history uses text paging and a separate lazy image cache: defaults are 50 MiB
 text (20–500) and 80 MiB images (50–1024). These are cache budgets, not process-memory
-caps. Temporary disk spill is used even with saving off. Missing images expose
-retryable states without blocking readable text or completion indefinitely.
+caps. Temporary disk spill is used even with saving off. If a local image fails
+to load, choose **Retry image** when the button appears. An unavailable provider
+attachment shows a notice in its place. You can still read the reply.
 
 Saving local history defaults on for new installations. Upgrades keep the
 existing preference. One chronological Hoodwin feed holds ordinary exchanges
