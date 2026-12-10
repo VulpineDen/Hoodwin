@@ -21,8 +21,6 @@
   <ItemGroup>
     <Content Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Link="%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="../../licenses/*.txt" Link="licenses/%(Filename)%(Extension)"
-             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="Hoodwin.Tests" />
     <EmbeddedResource Include="Localization/*.json" WithCulture="false" LogicalName="Hoodwin.Localization.%(Filename)%(Extension)" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />

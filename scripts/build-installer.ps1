@@ -110,7 +110,7 @@ if (!$PSBoundParameters.ContainsKey('Revision')) {
     # Local test builds include tracked product edits. An explicit revision uses the clean export.
     $patch = Join-Path $retained 'product-changes.patch'
     Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--',
-        'src/Hoodwin','LICENSE','THIRD-PARTY-NOTICES.md','licenses')
+        'src/Hoodwin','LICENSE','THIRD-PARTY-NOTICES.md')
     if ((Get-Item -LiteralPath $patch).Length) {
         # Match the archived Git blobs, including the original bytes of license documents.
         Invoke-Tool git @('-c','core.autocrlf=false','-c','core.eol=lf','-C',$source,"--work-tree=$source",

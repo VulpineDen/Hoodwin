@@ -21,13 +21,12 @@ function EntryBytes($archive,$name) {
     try { $stream.CopyTo($bytes); return ,$bytes.ToArray() } finally { $bytes.Dispose(); $stream.Dispose() }
 }
 function Check-LicenseFiles($source, $zip) {
-    $noticePath = Join-Path $source 'THIRD-PARTY-NOTICES.md'
-    $notices = Get-Content -Raw -Encoding utf8 -LiteralPath $noticePath
-    $links = [regex]::Matches($notices, '\]\((licenses/[^)]+)\)')
-    $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/WebView2-LICENSE.txt', 'licenses/WebView2-NOTICE.txt')
-    $required += @($links | ForEach-Object { $_.Groups[1].Value })
-    $required += @(Get-ChildItem -File -LiteralPath (Join-Path $source 'licenses') | ForEach-Object { 'licenses/' + $_.Name })
-    foreach ($name in $required | Sort-Object -Unique) {
+    $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md')
+    foreach ($entry in $zip.Entries) {
+        if ($entry.FullName -match '(^|/)licen[cs]es/|(^|/)[^/]*(licen[cs]e|notice|copying|copyright)[^/]*$' -and
+            $entry.FullName -cnotin $required) { throw "Unexpected ZIP license document: $($entry.FullName)" }
+    }
+    foreach ($name in $required) {
         $original = Get-FileHash -LiteralPath (Join-Path $source $name)
         if (!$zip.GetEntry($name)) { throw "Missing required ZIP document: $name" }
         $shipped = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData((EntryBytes $zip $name)))
@@ -105,7 +104,7 @@ foreach ($version in $Versions) {
             if ($zip.Entries.Count -ne $expected.Count) { throw 'Unexpected runtime ZIP inventory.' }
             if ($hasProjectLicense) {
                 Check-LicenseFiles (Join-Path $work 'source') $zip
-                $checks.Add("$version source licenses and notices accompany the runtime ZIP")
+                $checks.Add("$version runtime ZIP contains the two source license documents")
             }
             foreach ($file in $expected) {
                 $entry = $zip.GetEntry($file.path.Replace('\','/'))

@@ -7,5 +7,3 @@
 *.cmd text eol=crlf
 *.png binary
 LICENSE text eol=lf
-# Preserve upstream notice formatting, including original line endings.
-licenses/*.txt -text -whitespace
