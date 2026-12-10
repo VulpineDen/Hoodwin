@@ -196,13 +196,14 @@ internal static partial class LauncherChecks
 #endif
         check("Gear shows the ordered actions and isolates disabled Sign Out with two separators", !view.SignOutItem.IsEnabled &&
             view.GearMenu.Items.Cast<object>().Select(item => item is MenuItem command ? command.Header : item.GetType()).SequenceEqual(actions));
+        static Border MenuRow(MenuItem item) => (Border)item.Template.FindName("Row", item);
         var oldPointer = System.Windows.Forms.Cursor.Position;
         try
         {
             var target = view.AboutItem.PointToScreen(new System.Windows.Point(12, 8));
             System.Windows.Forms.Cursor.Position = new((int)target.X, (int)target.Y);
             await Until(() => view.AboutItem.IsMouseOver && view.AboutItem.IsHighlighted);
-            var row = (Border)view.AboutItem.Template.FindName("Row", view.AboutItem);
+            var row = MenuRow(view.AboutItem);
             check("Mouse hover uses a graphite highlight and disabled Sign Out has muted text",
                 row.Background.ToString() == "#FF444A55" && row.BorderBrush.ToString() == "#00FFFFFF" &&
                 view.SignOutItem.Foreground.ToString() == "#FF9296A0");
@@ -263,6 +264,34 @@ internal static partial class LauncherChecks
         MenuKey("{UP}");
         await Until(() => aboveSignOut.IsKeyboardFocused);
         check("Keyboard navigation skips both separators in both directions", view.GearMenu.IsOpen && web.SignOutCalls == 0);
+        check("Arrow navigation keeps the orange keyboard focus outline", MenuRow(aboveSignOut).BorderBrush.ToString() == "#FFFF9D43");
+        var separators = view.GearMenu.Items.OfType<Separator>().ToArray();
+        System.Drawing.Point MoveMenuPointer(FrameworkElement element)
+        {
+            var target = element.PointToScreen(new System.Windows.Point(element.ActualWidth / 2, element.ActualHeight / 2));
+            var position = new System.Drawing.Point((int)target.X, (int)target.Y);
+            Cursor.Position = position;
+            return position;
+        }
+        var pointerBeforeSeparators = Cursor.Position;
+        try
+        {
+            foreach (var (separator, item) in separators.Zip(new[] { aboveSignOut, view.SignOutItem }))
+            {
+                MoveMenuPointer(item);
+                await Until(() => item.IsMouseOver && item.IsHighlighted);
+                var separatorPoint = MoveMenuPointer(separator);
+                await Until(() => Cursor.Position == separatorPoint && view.GearMenu.IsMouseOver && !item.IsMouseOver);
+                check("Moving from " + item.Header + " to a separator leaves every menu outline clear",
+                    view.GearMenu.Items.OfType<MenuItem>().All(command => MenuRow(command).BorderBrush.ToString() == "#00FFFFFF"));
+            }
+            Capture(view.GearMenu, root, "menu-separator-hover");
+            MenuKey("{DOWN}");
+            await Until(() => view.ExitItem.IsKeyboardFocused);
+            check("The next arrow key restores a visible outline after hovering a separator",
+                MenuRow(view.ExitItem).BorderBrush.ToString() == "#FFFF9D43");
+        }
+        finally { Cursor.Position = pointerBeforeSeparators; }
         MenuKey("{ESC}");
         await Until(() => !view.GearMenu.IsOpen);
         await ClickPreferenceAsync(run.Window, view.Gear);

@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using WpfBrush = System.Windows.Media.Brush;
 using WpfBrushes = System.Windows.Media.Brushes;
@@ -12,6 +13,14 @@ internal sealed record ProviderRow(ITransportProvider Transport, BitmapImage Ico
 
 public partial class LauncherView : System.Windows.Controls.UserControl
 {
+    public static readonly DependencyProperty ShowGearKeyboardFocusProperty = DependencyProperty.RegisterAttached(
+        "ShowGearKeyboardFocus", typeof(bool), typeof(LauncherView),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits));
+
+    public static bool GetShowGearKeyboardFocus(DependencyObject target) => (bool)target.GetValue(ShowGearKeyboardFocusProperty);
+
+    public static void SetShowGearKeyboardFocus(DependencyObject target, bool value) => target.SetValue(ShowGearKeyboardFocusProperty, value);
+
     ChatChoice manualEntry = new("", UiLanguage.Get("ManualEntry"));
     readonly SetupController controller;
     bool rendering, restored, editingId, returningToPicker;
@@ -90,6 +99,13 @@ public partial class LauncherView : System.Windows.Controls.UserControl
         ExitItem.Click += (_, _) => exit();
         SignOutItem.Click += async (_, _) => await RunAsync(SignOutAsync);
         Gear.Click += (_, _) => { GearMenu.PlacementTarget = Gear; GearMenu.IsOpen = true; };
+        // Menu items also take keyboard focus on hover. Only keyboard input should show an outline.
+        GearMenu.Opened += (_, _) => SetShowGearKeyboardFocus(GearMenu, InputManager.Current.MostRecentInputDevice is KeyboardDevice);
+        GearMenu.PreviewKeyDown += (_, _) => SetShowGearKeyboardFocus(GearMenu, true);
+        GearMenu.PreviewMouseMove += (_, _) =>
+        {
+            if (GetShowGearKeyboardFocus(GearMenu)) SetShowGearKeyboardFocus(GearMenu, false);
+        };
         controller.Changed += Render;
         UiLanguage.Current.Changed += LanguageChanged;
         controller.ConnectionVerified += EndAutomaticStartup;
