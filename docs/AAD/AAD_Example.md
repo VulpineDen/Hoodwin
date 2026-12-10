@@ -1,47 +1,62 @@
-# AAD in practice with Hoodwin 0.8.0
+# How Hoodwin 0.8.0 Used AAD
 
-A player could glance at the ChatGPT card in Hoodwin's launcher and see the connection status in orange. On the Codex, Hermes and OpenClaw cards, that line was missing. Preferences had a similar gap. **Auto-scroll** explained what it did, but several settings on the same tab had no hint.
+Hoodwin 0.8.0 was developed using **AI-Associated Development (AAD)**. One of its 13 tasks called for clearer hints in Preferences and a consistent status line across four providers. Before implementation began, the engineer had to decide what the launcher should show after a player edited a gateway address they had already tested.
 
-Task 12 of Hoodwin 0.8.0 called for a short explanation under each of the 25 settings and a consistent status line across all four providers. Making room for the text was only part of the work. What should that line say when a player edits a gateway address they have already tested?
+## 1. Planning the version
 
-## 1. Agree on what the player should see
+Development began in a **Version Thread**, where the engineer and coordinating agent agreed on the goals for 0.8.0, divided the work into tasks and established their acceptance criteria.
 
-The engineer opened a **Version Thread** to plan 0.8.0 with a coordinating agent. They agreed on the release goals, task order and acceptance criteria. The team built the C# application locally on Windows with .NET and Visual Studio build tools. Each task started from the preceding task's accepted commit on `codex/v0.8.0`, a Git branch created from `main` at `v0.5.0`.
+The coordinator maintained a local `ROADMAP.md` and individual task cards under `docs/versions/0.8.0/`, outside Git. Each card described what needed to change, how success would be verified and what references the task agent could use.
 
-The coordinator kept the roadmap and task cards outside Git, under `docs/versions/0.8.0/`. Two screenshots in the card for task 12 showed what success would look like. One showed the hint beneath **Auto-scroll**, visible without hovering. The other showed the status line on the ChatGPT card. The engineer and coordinator also agreed on a requirement that a screenshot alone could never verify. After a player switched chats, the new selection must never display the previous assistant's name.
+The Git branch `codex/v0.8.0` started from `v0.5.0` on `main`. The C# application was built locally on Windows using the .NET SDK and Visual Studio build tools. As tasks were accepted, their recorded results became the starting point for the next assignment.
 
-## 2. Open a Task Thread for investigation
+## 2. Assigning task 12
 
-Once the engineer accepted the preceding task at `4eea024`, the coordinator prepared the assignment and the engineer used it to open a **Task Thread**. The following is an abbreviated example of that handoff.
+Some settings in Preferences already had helpful descriptions. Task 12 called for consistent, visible hints under all **25 settings**, readable even at the minimum window width. The launcher had a similar gap. The ChatGPT card displayed connection status in orange. The Codex, Hermes and OpenClaw cards lacked that line.
 
-> Start task 0.8.0/12 from `4eea024` on `codex/v0.8.0`. Use the Auto-scroll hint and the ChatGPT status line as the references for Preferences and the other provider cards. The screenshots and acceptance criteria are in `docs/versions/0.8.0/tasks/12-preferences-help-provider-cards.md`.
+The task card used screenshots of the **Auto-scroll** hint and the ChatGPT status line as visual references. It also specified a behavior to verify when switching conversations. The new selection must never display the previous assistant's name.
+
+Once the engineer accepted the preceding task at `4eea024`, the coordinator prepared the assignment. The engineer used it to open a **Task Thread**. Here is an abbreviated example of the handoff.
+
+> Start task 0.8.0/12 from `4eea024` on `codex/v0.8.0`. Make the Preferences hints consistent and bring the ChatGPT status line to the other three provider cards. See `docs/versions/0.8.0/tasks/12-preferences-help-provider-cards.md` for screenshots and acceptance criteria.
 >
-> Inspect the current UI and propose an approach. Wait for my confirmation before implementing it.
+> Inspect the current implementation and propose an approach. Wait for my confirmation before changing the code.
 
-## 3. Decide what an edited address means
+## 3. Deciding what an edited address means
 
-In the launcher code, the agent found that Hoodwin already calculated the selected provider's status. The orange line disappeared because it was drawn inside the ChatGPT card. The agent proposed moving it into the shared layout, where all four cards could use the existing connection state and the assistant name verified for the current conversation.
+The agent found that Hoodwin already tracked the selected provider's connection status. The orange text lived inside the ChatGPT card. Moving it into the shared launcher layout would let all four cards use the existing connection state and show the assistant name verified for the current conversation.
 
-That design exposed a gap in the rules. Suppose a player tests one Hermes or OpenClaw gateway, then edits the address. The successful check belongs to the old address. Carrying **Signed in** forward would imply that Hoodwin had checked the new one. The agent raised the case before changing the code. The engineer chose **Access not checked** for the edited address. It would stay on the card until **Test** started a new check. With that rule settled, the engineer explicitly authorized the implementation and the proposed checks.
+The agent raised a question during the design discussion. What should happen if a player successfully tests a Hermes or OpenClaw gateway, then edits its address? Keeping **Signed in** would imply the new address had passed the earlier check.
 
-## 4. Try the narrow window and switch chats
+The engineer settled the rule. An edited address would show **Access not checked** until **Test** started a new check. With that behavior agreed, the engineer explicitly authorized the implementation and the proposed checks.
 
-The agent connected the shared status line to the launcher's existing state and added the missing hints across the four Preferences tabs. In the local x64 Release build, narrowing Preferences to its minimum width exposed a defect that counting the hints would have missed. The label for saving history was cut off. The agent changed it to wrap and checked that the whole label was readable.
+## 4. Checking the layout and the chat switch
 
-In a local Hermes fixture, the first chat identified its assistant as **Fixture Hermes**. The test switched to a second chat and held its handshake open. During that pause the old name was gone and the card read **Connecting**. Once the handshake completed, the card read **Assistant · Nova**. A check of the final name alone would have passed even if the old name had stayed on screen until Nova appeared.
+The agent implemented the shared status line and added the missing Preferences hints. In the local x64 Release build, the label for saving chat history was cut off at the minimum Preferences width. The agent adjusted the layout to let it wrap and verified that the full label was readable.
 
-The engineer confirmed that the original assignment was complete at `cedf65b`. A condensed return message for that work could read as follows.
+The test for switching Hermes conversations paused the second chat's handshake on purpose. The first chat had shown **Assistant · Fixture Hermes**. During the pause, the old name was already gone and the card read **Connecting**. Once the handshake completed, it showed **Assistant · Nova**. A check of the final name alone could have passed even if the old name stayed on screen until Nova appeared.
 
-> Accepted the Preferences hints and provider status line at `cedf65b`. Preferences passed **124/124** checks and launcher setup passed **393/393**. The provider checks used local fixtures. Full regression is still due on the version candidate.
+| Focused check | Result |
+|---|---:|
+| Preferences | **124/124** |
+| Launcher setup | **393/393** |
 
-The engineer carried the outcome back to the Version Thread. The coordinator checked the accepted revision and working tree, recorded the engineer's decision in `ROADMAP.md` and proposed the next task.
+The provider checks used local fixtures. The engineer accepted the Preferences and provider status changes at `cedf65b`. A short return message for the work shown here could read as follows.
 
-## 5. Take the version through regression and review
+> Accepted the Preferences hints and provider status changes at `cedf65b`. The focused Preferences and launcher checks passed with local fixtures, and full regression is still due on the version candidate.
 
-After all 13 tasks were complete, the engineer initiated full regression on candidate `94a305c`. The Windows x64 Release build succeeded, and **2,161 checks passed across 44 groups**. With that evidence the engineer accepted 0.8.0 and asked the coordinator to update the shared documentation and prepare the pull request.
+The engineer brings that result back to the Version Thread. The coordinator checks the recorded revision and working tree, updates `ROADMAP.md` and prepares the next assignment.
 
-The coordinator opened GitHub pull request #2 for review. Four documentation files, including the changelog, accounted for the difference between the tested candidate and the PR head. The engineer authorized the merge into `main` and the release tag. The tag `v0.8.0` identifies the merge commit, `a6d2e01`. Publishing release downloads is a separate decision for the engineer. [Hoodwin 0.8.0 changelog](../../CHANGELOG.md#080--2026-12-07)
+## 5. From completed tasks to version 0.8.0
 
-The engineer could leave the shared layout and the mid-handshake test to the agent. What the code could never settle was what Hoodwin should tell a player about an untested address. Under AAD, the agent brought that choice back to the engineer while it could still shape the design. By the time the engineer accepted the change, **Access not checked** had an agreed meaning and a tested commit in which to verify it.
+Once all 13 tasks were complete, the engineer initiated full regression on version candidate `94a305c`. The Windows x64 Release build succeeded, and **2,161 checks passed across 44 groups**.
+
+After the engineer accepted the version, the coordinator updated the shared documentation and opened GitHub pull request #2 for review. Four documentation files, including the changelog, accounted for the difference between the tested candidate and the PR head.
+
+The engineer then authorized the merge into `main` and the release tag. The tag `v0.8.0` points to the merge commit, `a6d2e01`. Publishing release downloads remained a separate decision. [Hoodwin 0.8.0 changelog](../../CHANGELOG.md#080--2026-12-07)
+
+## What task 12 demonstrates
+
+The agent traced the status to its source, proposed a shared implementation and tested what players would see during a chat switch. The engineer decided what Hoodwin should say about an untested address and accepted the change against a specific commit. Full regression gave the engineer separate evidence for accepting the version and authorizing the merge.
 
 [Back to the AAD introduction](README.md) · [Read AAD Revision 1](AAD_Revision_1.md)
