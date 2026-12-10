@@ -335,11 +335,12 @@ internal static partial class LauncherChecks
             foreach (var child in Visuals<T>(VisualTreeHelper.GetChild(root, i))) yield return child;
     }
 
-    static void Capture(FrameworkElement element, string directory, string name)
+    static void Capture(FrameworkElement element, string directory, string name, double dpi = 96)
     {
         element.UpdateLayout();
-        var image = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth), (int)Math.Ceiling(element.ActualHeight),
-            96, 96, PixelFormats.Pbgra32);
+        double scale = dpi / 96;
+        var image = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth * scale),
+            (int)Math.Ceiling(element.ActualHeight * scale), dpi, dpi, PixelFormats.Pbgra32);
         image.Render(element);
         var png = new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(image));

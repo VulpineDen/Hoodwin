@@ -10,9 +10,32 @@
         <GradientStop Color="#3E302D" Offset="0"/><GradientStop Color="#202329" Offset=".7"/>
       </RadialGradientBrush>
     </Grid.Background>
-    <StackPanel Margin="20" VerticalAlignment="Center" HorizontalAlignment="Center">
-      <Image x:Name="Fox" Height="88" Stretch="Uniform" AutomationProperties.Name="Hoodwin"/>
-      <TextBlock Text="{loc:Loc AboutTagline}" TextAlignment="Center" TextWrapping="Wrap" FontSize="18" Margin="0,14,0,18"/>
+    <StackPanel Margin="20,12" VerticalAlignment="Center" TextBlock.TextAlignment="Center">
+      <Image x:Name="Fox" Height="74" Stretch="Uniform" Margin="0,0,0,12"
+             RenderOptions.BitmapScalingMode="HighQuality"/>
+      <TextBlock Text="Hoodwin" FontSize="26" FontWeight="SemiBold" Margin="0,0,0,3"/>
+      <TextBlock x:Name="Tagline" Text="{loc:Loc AboutTagline}" FontSize="14"/>
+      <TextBlock x:Name="VersionText" Style="{StaticResource Help}" Margin="0,5,0,0"/>
+      <Button x:Name="KoFiButton" KeyboardNavigation.AcceptsReturn="True" HorizontalAlignment="Center"
+              AutomationProperties.Name="{loc:Loc AboutKoFi}" Margin="0,12" FocusVisualStyle="{x:Null}">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Grid Background="Transparent">
+              <ContentPresenter x:Name="Badge"/>
+              <Border x:Name="FocusRing" Margin="-4" CornerRadius="16" BorderThickness="2"
+                      IsHitTestVisible="False"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Badge" Property="Opacity" Value=".9"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="BorderBrush" Value="White"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Badge" Property="Opacity" Value=".8"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Button.Template>
+        <Image x:Name="KoFiBadge" Width="180" Height="44" RenderOptions.BitmapScalingMode="HighQuality"/>
+      </Button>
+      <TextBlock x:Name="AuthorText" Style="{StaticResource Help}"/>
+      <TextBlock x:Name="LicenseText" Text="{loc:Loc AboutLicense}" Style="{StaticResource Help}" Margin="0,2,0,12"/>
       <Button x:Name="CloseButton" Content="{loc:Loc Close}" HorizontalAlignment="Center" MinWidth="88"/>
     </StackPanel>
   </Grid>

@@ -12,6 +12,10 @@ to three times their respective reference sizes.
 It includes 32-bit frames at 16, 20, 24, 28, 32, 40, 48, 64, 96, 128 and
 256 pixels. All build inputs are in this directory.
 
+`ko-fi-button.png` is the transparent 540 × 132 pixel raster of the [README
+badge](../../../assets/readme/ko-fi-button.svg). About displays it at 180 × 44
+device-independent pixels and opens the same Hoodwin Ko-fi page.
+
 ## Provider icons
 
 The desktop provider selector embeds the publisher artwork for each product.

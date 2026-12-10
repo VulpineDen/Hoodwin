@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Forms.Integration;
 using System.Windows.Interop;
@@ -56,7 +58,9 @@ internal static partial class LauncherChecks
             SaveHistoryEnabled = true }.WithLauncherChoice(other));
         int pickerCount = 0;
         ISetupBrowser OpenWebPicker() { pickerCount++; return web; }
-        using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))), store, root);
+        var opened = new List<Uri>();
+        using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))),
+            store, root, openAboutPage: opened.Add);
         var view = run.View;
         var controller = run.Controller;
         await run.Window.StartAsync();
@@ -78,13 +82,56 @@ internal static partial class LauncherChecks
             var about = (AboutView)form.Controls.OfType<ElementHost>().Single().Child;
             check("Reopened About is centered " + (connected ? "while connected" : "before sign-in"),
                 AboutIsCentered(form, run.Window));
-            check("About contains the exact copy, fox and Close", about.Fox.Source != null &&
-                Visuals<TextBlock>(about).Any(t => t.Text == "Hoodwin your in game companion") && Equals(about.CloseButton.Content, "Close"));
-            if (!connected) Capture(about, root, "about");
-            Invoke(about.CloseButton);
+            var version = FileVersionInfo.GetVersionInfo(typeof(AboutForm).Assembly.Location).ProductVersion;
+            check("About contains the fox, accepted copy and product version from the running build", about.Fox.Source != null &&
+                about.Tagline.Text == "Your in-game companion" && about.VersionText.Text == "Version " + version &&
+                about.AuthorText.Text == "Created by Vladyslav Merdov" && about.LicenseText.Text == "GNU GPL v3 only" &&
+                Equals(about.CloseButton.Content, "Close"));
+            about.UpdateLayout();
+            var badge = about.KoFiButton.TranslatePoint(new System.Windows.Point(), about);
+            var versionBottom = about.VersionText.TranslatePoint(new System.Windows.Point(0, about.VersionText.ActualHeight), about).Y;
+            var authorTop = about.AuthorText.TranslatePoint(new System.Windows.Point(), about).Y;
+            check("The accessible red Ko-fi badge is centered between the version and the author", about.KoFiBadge.Source != null &&
+                AutomationProperties.GetName(about.KoFiButton) == "Buy Hoodwin a coffee on Ko-fi" &&
+                Math.Abs(2 * badge.X + about.KoFiButton.ActualWidth - about.ActualWidth) <= 1 &&
+                versionBottom <= badge.Y && badge.Y + about.KoFiButton.ActualHeight <= authorTop);
+            if (!connected)
+            {
+                Capture(about, root, "about");
+                Invoke(about.CloseButton);
+            }
+            else
+            {
+                const string draft = "Keep this unsent draft";
+                feed.Draft = draft;
+                var game = controller.Games!.Current;
+                var page = new Uri("https://ko-fi.com/hoodwin");
+                bool Retained() => game != null && ReferenceEquals(controller.Games.Current, game) &&
+                    controller.LauncherConnected && feed.Draft == draft && gameplay.UserCalls == 0 && form.Visible;
+
+                await Until(() => Native.GetForegroundWindow() == form.Handle && about.CloseButton.IsKeyboardFocused);
+                check("Opening About keeps focus on Close and preserves the attached game", Retained());
+                SendKeys.SendWait("+{TAB}");
+                await Until(() => about.KoFiButton.IsKeyboardFocused);
+                Capture(about, root, "about-kofi-focus");
+                SendKeys.SendWait("{ENTER}");
+                await Until(() => opened.Count == 1);
+                check("Enter requests the Hoodwin Ko-fi page and preserves the attached game and draft", opened[0] == page && Retained());
+                SendKeys.SendWait(" ");
+                await Until(() => opened.Count == 2);
+                check("Space requests the same Ko-fi page and preserves the attached game and draft", opened[1] == page && Retained());
+                await ClickPreferenceAsync(form, about.KoFiButton);
+                check("Click requests the same Ko-fi page and preserves the attached game and draft", opened.Count == 3 && opened[2] == page && Retained());
+                SendKeys.SendWait("{ESC}");
+            }
             await Until(() => form.IsDisposed);
             check("About returns to the launcher with the same selection and connection", run.Window.Visible &&
                 Native.GetForegroundWindow() == run.Window.Handle && Equals(view.Conversation.SelectedItem, before) && controller.LauncherConnected == connected);
+            if (connected)
+            {
+                check("Closing About preserves the draft", feed.Draft == "Keep this unsent draft");
+                feed.Draft = string.Empty;
+            }
         }
         await CheckAboutPlacementAsync(run, check);
         Native.SetForegroundWindow(run.Window.Handle);
@@ -188,11 +235,11 @@ internal static partial class LauncherChecks
         view.Conversation.SelectedItem = controller.PickerChats.Single();
         Invoke(view.Primary);
         await Until(() => Equals(view.Primary.Content, "Disconnect"));
+        await controller.AttachAsync(run.Processes.Process);
         run.Window.OpenLauncher();
         run.Window.Location = Screen.FromControl(run.Window).WorkingArea.Location;
         Choose(view.AboutItem);
         await CloseAboutAsync(true);
-        await controller.AttachAsync(run.Processes.Process);
         var release = new TaskCompletionSource();
         var entered = new TaskCompletionSource();
         gameplay.OnRelease = async () =>

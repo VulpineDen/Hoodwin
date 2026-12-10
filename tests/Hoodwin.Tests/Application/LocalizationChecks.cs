@@ -142,6 +142,7 @@ internal static partial class LauncherChecks
                 }
                 check("Language is first in General / Application", languageLabel.Target == view.LanguagePicker &&
                     firstRow.Children.Contains(view.LanguagePicker) && UiLanguage.Choices.Select(choice => choice.Tag).SequenceEqual(tags));
+                var aboutVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(AboutForm).Assembly.Location).ProductVersion;
                 foreach (var tag in tags)
                 {
                     var entries = UiLanguage.Read(tag);
@@ -185,11 +186,26 @@ internal static partial class LauncherChecks
                     fresh.FitContent(new W.Size(260, 440));
                     var freshText = (C.TextBlock)((C.Border)fresh.Content).Child;
                     aboutView.UpdateLayout();
-                    var tagline = Visuals<C.TextBlock>(aboutView).First(t => t.Text == entries["AboutTagline"]);
+                    var tagline = aboutView.Tagline;
                     check(tag + " fits a new wrapped notification and the About dialog",
                         freshText.Text == UiLanguage.Format("WebUploadTimeout", 60) &&
                         freshText.DesiredSize.Height <= fresh.Height && tagline.TextWrapping == W.TextWrapping.Wrap &&
                         tagline.ActualWidth <= aboutView.ActualWidth && aboutView.CloseButton.IsVisible);
+                    var close = aboutView.CloseButton;
+                    var closeBottom = close.TranslatePoint(new W.Point(0, close.ActualHeight), aboutView).Y;
+                    check(tag + " updates the open About copy and accessible badge name within the client area",
+                        tagline.Text == entries["AboutTagline"] &&
+                        aboutView.VersionText.Text == UiLanguage.Format("AboutVersion", aboutVersion) &&
+                        aboutView.AuthorText.Text == UiLanguage.Format("AboutCreatedBy", "Vladyslav Merdov") &&
+                        aboutView.LicenseText.Text == entries["AboutLicense"] && Equals(close.Content, entries["Close"]) &&
+                        AutomationProperties.GetName(aboutView.KoFiButton) == entries["AboutKoFi"] &&
+                        closeBottom <= aboutView.ActualHeight);
+                    if (tag == "de")
+                    {
+                        Capture(aboutView, directory, "about-de");
+                        Capture(aboutView, directory, "about-de-150", dpi: 144);
+                        Capture(aboutView, directory, "about-de-200", dpi: 192);
+                    }
                     fresh.Close();
                     var hint = (C.TextBlock)panel.Children[1];
                     check(tag + " keeps the language hint and selector usable at minimum width",

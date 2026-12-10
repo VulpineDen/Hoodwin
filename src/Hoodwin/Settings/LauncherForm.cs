@@ -16,7 +16,8 @@ internal sealed partial class LauncherForm : HoodwinForm
     bool hiddenForHandshake;
 
     internal LauncherForm(SetupController controller, Action exit,
-        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null)
+        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null,
+        Action<Uri>? openAboutPage = null)
     {
         this.controller = controller;
         Text = "Hoodwin";
@@ -33,7 +34,7 @@ internal sealed partial class LauncherForm : HoodwinForm
             preferences.Activate();
         }, () =>
         {
-            if (about == null || about.IsDisposed) about = new AboutForm(this);
+            if (about == null || about.IsDisposed) about = new AboutForm(this, openAboutPage);
             about.Open();
         }, exit, ChooseCodexFolder, BrowseCodexAsync);
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
