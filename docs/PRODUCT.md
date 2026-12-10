@@ -4,6 +4,22 @@ Hoodwin is a Windows x64 game overlay for text, images and streaming replies.
 Choose a conversation in the main window, press **FOX IT!**, then attach to
 the foreground game.
 
+## Windows setup
+
+Hoodwin runs on Windows 10 and Windows 11 with an Intel or AMD x64 processor
+and a 64-bit operating system. Check **Settings → System → About → System type**.
+Setup and the ZIP require the x64 .NET Desktop Runtime 10, Microsoft Edge
+WebView2 Evergreen Runtime and the x64 Microsoft Visual C++ v14 Redistributable.
+Setup checks these before closing Hoodwin or changing program files. If it
+finds a missing component or an older VC++ runtime, open the Microsoft link,
+finish installing the component and choose **Check again**. If Windows needs
+a restart, reopen setup afterwards.
+
+For the ZIP, extract the whole archive, open **WINDOWS-SETUP.txt** for the
+Microsoft download links, then run **Hoodwin.exe**. The instructions also
+cover offline WebView2 installation and recovery when Hoodwin cannot start.
+[Windows setup instructions](../packaging/windows/WINDOWS-SETUP.txt)
+
 ## Providers and conversations
 
 | Provider | Selection and connection |

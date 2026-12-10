@@ -1,13 +1,28 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+param([Parameter(Mandatory=$true, ParameterSetName='Build')][string]$OutputDirectory,
+    [Parameter(ParameterSetName='Build')][string]$Toolset,
+    [Parameter(Mandatory=$true, ParameterSetName='Describe')][switch]$DescribeToolset)
 $ErrorActionPreference = 'Stop'
 $hoodwinRoot = Split-Path -Parent $PSScriptRoot
+$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
+if (!$Toolset) {
+    $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $vsRoot = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vsRoot) { throw 'MSVC x64 tools are required.' }
+    $vcRoot = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC') -Directory | Sort-Object Name -Descending | Select-Object -First 1
+} else { $vcRoot = Get-Item -LiteralPath $Toolset }
+if ($DescribeToolset) {
+    $redistRoot = Join-Path $vsRoot "VC/Redist/MSVC/$($vcRoot.Name)"
+    if (!(Test-Path -LiteralPath $redistRoot)) {
+        $paired = (Get-Content -Raw (Join-Path $vsRoot 'VC/Auxiliary/Build/Microsoft.VCRedistVersion.default.txt')).Trim()
+        if (([version]$paired).ToString(2) -ne ([version]$vcRoot.Name).ToString(2)) { throw 'Install the redistributable for the selected MSVC toolset.' }
+        $redistRoot = Join-Path $vsRoot "VC/Redist/MSVC/$paired"
+    }
+    $crt = @(Get-Item "$redistRoot/x64/Microsoft.VC*.CRT/vcruntime140.dll")
+    if ($crt.Count -ne 1) { throw 'Cannot identify the x64 desktop VC++ redistributable.' }
+    return [pscustomobject]@{Path=$vcRoot.FullName;Version=$vcRoot.Name;MinimumRuntime=$crt[0].VersionInfo.FileVersionRaw.ToString()}
+}
 $nativeOutput = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $nativeOutput | Out-Null
-$programFilesX86 = [Environment]::GetFolderPath('ProgramFilesX86')
-$vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
-$vsRoot = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-if (-not $vsRoot) { throw 'MSVC x64 tools are required.' }
-$vcRoot = Get-ChildItem (Join-Path $vsRoot 'VC/Tools/MSVC') -Directory | Sort-Object Name -Descending | Select-Object -First 1
 $sdkRoot = if ($env:WindowsSdkDir) { $env:WindowsSdkDir } else { Join-Path $programFilesX86 'Windows Kits/10' }
 $sdkVersion = Get-ChildItem (Join-Path $sdkRoot 'Include') -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'um/d3d11.h') } | Sort-Object Name -Descending | Select-Object -First 1
 $compiler = Join-Path $vcRoot.FullName 'bin/Hostx64/x64/cl.exe'

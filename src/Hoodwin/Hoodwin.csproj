@@ -38,7 +38,7 @@
     <ItemGroup><Reference Remove="@(Reference)" Condition="$([System.String]::Copy('%(Reference.Identity)').EndsWith('Microsoft.Web.WebView2.Wpf.dll'))" /></ItemGroup>
   </Target>
   <Target Name="BuildHdrCapture" Inputs="Capture/Native/Capture.cpp;../../scripts/build-capture.ps1" Outputs="$(IntermediateOutputPath)native/HdrCaptureNative.dll">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/build-capture.ps1&quot; -OutputDirectory &quot;$(IntermediateOutputPath)native&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/build-capture.ps1&quot; -OutputDirectory &quot;$(IntermediateOutputPath)native&quot; -Toolset &quot;$(HoodwinCaptureToolset)&quot;" />
   </Target>
   <Target Name="IncludeHdrCapture" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildHdrCapture">
     <ItemGroup>

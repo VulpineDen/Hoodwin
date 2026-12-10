@@ -1,5 +1,6 @@
 Unicode true
 ManifestDPIAware true
+ManifestSupportedOS all
 RequestExecutionLevel user
 Name "Hoodwin"
 BrandingText "Hoodwin"
@@ -12,6 +13,8 @@ SetCompressor /SOLID lzma
 !include WordFunc.nsh
 !include FileFunc.nsh
 !include nsDialogs.nsh
+!include x64.nsh
+!include WinVer.nsh
 !include InstallerShell.nsh
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Hoodwin.ClassicInstallerTest"
 !define MUI_ICON "${ICON}"
@@ -53,6 +56,13 @@ Page custom ShowFinish ApplyFinish
   SetOutPath "$PLUGINSDIR"
   File "/oname=Hoodwin.Package.exe" "${WORKER}"
   File "/oname=Hoodwin.Files.exe" "${PROTECTED_WORKER}"
+  !ifndef GENERATOR
+    SetOutPath "$PLUGINSDIR\desktop"
+    File "/oname=Hoodwin.exe" "${RUNTIME}\Hoodwin.exe"
+    File "/oname=Hoodwin.runtimeconfig.json" "${RUNTIME}\Hoodwin.runtimeconfig.json"
+    File "/oname=Hoodwin.dll" "${DESKTOP_CHECK}"
+    SetOutPath "$PLUGINSDIR"
+  !endif
 !macroend
 
 !macro PickLanguage
@@ -125,16 +135,25 @@ Page custom ShowFinish ApplyFinish
   Pop $0
   Pop $1
   ${If} $0 != 0
+    !if "${mode}" == "install"
+      ${If} $0 == 23
+      ${OrIf} $0 == 24
+      ${OrIf} $0 == 25
+        DetailPrint "$(Prerequisite) $1"
+        IfSilent failed
+        ClearErrors
+        ExecWait '"$PLUGINSDIR\Hoodwin.Package.exe" recover "$Choice" $0' $3
+        IfErrors failed
+        StrCmp $3 0 retry
+        StrCmp $3 $0 0 failed
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    !endif
     StrCpy $2 "$(Failure) ($0)$\r$\n$1"
     ${Select} $0
       ${Case} 21
         StrCpy $2 "$(CloseApp)"
-      ${Case} 23
-        StrCpy $2 "$(Prerequisite)$\r$\n.NET 10 Desktop Runtime (x64)$\r$\nhttps://dotnet.microsoft.com/download/dotnet/10.0"
-      ${Case} 24
-        StrCpy $2 "$(Prerequisite)$\r$\nMicrosoft Edge WebView2 Runtime$\r$\nhttps://developer.microsoft.com/microsoft-edge/webview2/"
-      ${Case} 25
-        StrCpy $2 "$(Prerequisite)$\r$\nMicrosoft Visual C++ v14 (x64)$\r$\nhttps://aka.ms/vc14/vc_redist.x64.exe"
       ${Case} 27
         StrCpy $2 "${SESSION_ERROR}"
       ${Case} 29
@@ -210,6 +229,22 @@ SectionEnd
 Function .onInit
   SetRegView 64
   SetShellVarContext current
+  ${IfNot} ${AtLeastWin10}
+  ${OrIfNot} ${IsNativeAMD64}
+  ${OrIf} ${IsServerOS}
+    MessageBox MB_OK|MB_ICONSTOP "$(WindowsRequired)" /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  ; Older Windows 10 installations can need Framework before the language picker can run.
+  !define NET_FRAMEWORK_48_RELEASE 528040
+  framework:
+  ReadRegDWORD $0 HKLM "SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" "Release"
+  ${If} $0 < ${NET_FRAMEWORK_48_RELEASE}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(Prerequisite)$\r$\nMicrosoft .NET Framework 4.8$\r$\nhttps://dotnet.microsoft.com/download/dotnet-framework/net48" /SD IDCANCEL IDRETRY framework
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
   !insertmacro EnterPlayerSession
   ReadRegStr $InstalledRoot HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ReadRegStr $CurrentVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"

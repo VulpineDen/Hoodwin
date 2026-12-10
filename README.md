@@ -2,7 +2,7 @@
 <h1 align="center">Hoodwin</h1>
 <p align="center"><strong>Your in-game companion.</strong></p>
 <p align="center">Bring your AI chat into your game. Share what you see and read the reply in the overlay.</p>
-<p align="center">Windows x64<br>Setup installer · Ready-to-run ZIP</p>
+<p align="center">Windows 10 and Windows 11 (x64)<br>Setup installer · Ready-to-run ZIP</p>
 
 | <div align="center">Puzzle help</div> | <div align="center">Crafting</div> | <div align="center">Translation</div> |
 | :--- | :--- | :--- |
@@ -38,6 +38,8 @@
 </p>
 
 ## Getting Started
+
+[System requirements and Windows setup](docs/PRODUCT.md#windows-setup)
 
 1. Launch Hoodwin, choose a provider and sign in if prompted.
 2. Select an existing conversation or choose **+ New chat** to start a new one, then press **FOX IT!**

@@ -39,8 +39,8 @@ function Compile-Worker($output, $inventory, $languages, $payload) {
     foreach ($assembly in 'mscorlib','System','System.Core','Microsoft.CSharp','System.IO.Compression','System.Drawing','System.Windows.Forms','System.Web.Extensions') {
         $argsCsc += "/reference:$(Join-Path $framework "$assembly.dll")"
     }
-    if ($payload) { $argsCsc += "/resource:$payload,payload" }
-    $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs').FullName
+    if ($payload) { $argsCsc += "/resource:$payload,payload"; $argsCsc += "/resource:$vcVersionFile,vc-minimum" }
+    $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
     Invoke-Tool dotnet $argsCsc
 
 }
@@ -49,7 +49,8 @@ function Build-Version($version, $fixture) {
     $runtime = Join-Path $work 'publish'
     $out = [IO.Directory]::CreateDirectory((Join-Path $retained $version)).FullName
     Invoke-Tool dotnet @('publish',$project,'-c','Release','--no-restore','--no-self-contained','-o',$runtime,
-        "-p:Version=$version","-p:Company=$publisher",'-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
+        "-p:Version=$version","-p:Company=$publisher","-p:HoodwinCaptureToolset=$($captureTools.Path)",'-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
+    Copy-Item -LiteralPath (Join-Path $packaging 'WINDOWS-SETUP.txt') -Destination $runtime
     $inventory = Join-Path $work 'inventory.txt'
     $names = @(Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object { [IO.Path]::GetRelativePath($runtime,$_.FullName) })
     foreach ($required in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json','Hoodwin.deps.json','HdrCaptureNative.dll','runtimes\win-x64\native\WebView2Loader.dll') {
@@ -82,7 +83,7 @@ function Build-Version($version, $fixture) {
     Invoke-Tool $makeNsis ($common + @("/DOUTPUT=$protectedInstall","/DWORKER=$installWorker",$protectedNsi))
 
     $runtimeKiB = [math]::Ceiling((Get-ChildItem -Recurse -File -LiteralPath $runtime | Measure-Object Length -Sum).Sum / 1KB)
-    Invoke-Tool $makeNsis ($common + @("/DRUNTIME_KIB=$runtimeKiB","/DOUTPUT=$installer","/DWORKER=$installWorker","/DPROTECTED_WORKER=$protectedInstall",$nsi))
+    Invoke-Tool $makeNsis ($common + @("/DRUNTIME_KIB=$runtimeKiB","/DRUNTIME=$runtime","/DDESKTOP_CHECK=$desktopCheck","/DOUTPUT=$installer","/DWORKER=$installWorker","/DPROTECTED_WORKER=$protectedInstall",$nsi))
 
     $files = Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object {
         [ordered]@{path=[IO.Path]::GetRelativePath($runtime,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash;bytes=$_.Length}
@@ -92,6 +93,7 @@ function Build-Version($version, $fixture) {
         bytes=(Get-Item -LiteralPath $installer).Length;
         runtimeArchive=[ordered]@{name=[IO.Path]::GetFileName($runtimeArchive);sha256=(Get-FileHash -LiteralPath $runtimeArchive).Hash;bytes=(Get-Item -LiteralPath $runtimeArchive).Length};
         nsis=$nsisVersion;dotnetSdk=$dotnetVersion;windows=[Environment]::OSVersion.VersionString;
+        captureToolset=$captureTools.Version;minimumVcRuntimeX64=$captureTools.MinimumRuntime;
         productPatchSha256=$productPatchSha256;packagingInputs=$inputs;payload=$files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'build.json') -Encoding utf8
     Write-Host "Built $installer"
     Write-Host "Built $runtimeArchive"
@@ -101,6 +103,12 @@ $nsisVersion = (& $makeNsis /VERSION | Out-String).Trim()
 if ($nsisVersion -notmatch '^v?3\.13$') { throw "Expected NSIS 3.13. Found $nsisVersion" }
 $dotnetVersion = (& dotnet --version).Trim()
 $compiler = Join-Path $env:ProgramFiles "dotnet/sdk/$dotnetVersion/Roslyn/bincore/csc.dll"
+$captureTools = & (Join-Path $PSScriptRoot 'build-capture.ps1') -DescribeToolset
+$vcVersionFile = Join-Path $scratch 'vc-minimum.txt'
+[IO.File]::WriteAllText($vcVersionFile,$captureTools.MinimumRuntime)
+$desktopCheck = Join-Path $scratch 'DesktopRuntimeCheck.dll'
+Invoke-Tool dotnet @($compiler,'/nologo','/nostdlib+','/target:exe','/platform:x64','/optimize+','/deterministic+',
+    "/reference:$(Join-Path $framework 'mscorlib.dll')","/out:$desktopCheck",(Join-Path $packaging 'DesktopRuntimeCheck.cs'))
 $snapshot = Join-Path $retained 'product-source.zip'
 Invoke-Tool git @('-C',$root,'archive','--format=zip',"-o",$snapshot,$commit)
 $source = Join-Path $scratch 'source'
@@ -110,7 +118,7 @@ if (!$PSBoundParameters.ContainsKey('Revision')) {
     # Local test builds include tracked product edits. An explicit revision uses the clean export.
     $patch = Join-Path $retained 'product-changes.patch'
     Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--',
-        'src/Hoodwin','LICENSE','THIRD-PARTY-NOTICES.md')
+        'src/Hoodwin','scripts/build-capture.ps1','LICENSE','THIRD-PARTY-NOTICES.md')
     if ((Get-Item -LiteralPath $patch).Length) {
         # Match the archived Git blobs, including the original bytes of license documents.
         Invoke-Tool git @('-c','core.autocrlf=false','-c','core.eol=lf','-C',$source,"--work-tree=$source",
@@ -128,7 +136,7 @@ foreach ($fixture in $UpgradeFixtureVersion) {
 }
 $icon = Join-Path $source 'src/Hoodwin/Assets/Hoodwin.ico'
 Invoke-Tool dotnet @('restore',$project,'--packages',$nuget,'--source',$nuget,'-p:NuGetAudit=false','--nologo')
-$inputs = @(Get-ChildItem -LiteralPath $packaging -File) + @(Get-Item -LiteralPath $PSCommandPath) | ForEach-Object {
+$inputs = @(Get-ChildItem -LiteralPath $packaging -File) + @(Get-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'build-capture.ps1')) | ForEach-Object {
     [ordered]@{path=[IO.Path]::GetRelativePath($root,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}
 }
 $packagingSnapshot = [IO.Compression.ZipFile]::Open((Join-Path $retained 'installer-source.zip'),'Create')
@@ -148,12 +156,12 @@ $nsisLines = [Collections.Generic.List[string]]::new()
 $pickerRows = foreach ($line in Get-Content -Encoding utf8 -LiteralPath (Join-Path $packaging 'languages.txt')) {
     if ($line.StartsWith('#') -or !$line) { continue }
     $fields = $line.Split('|')
-    if ($fields.Count -ne 21) { throw "Invalid language row $($fields[0])" }
+    if ($fields.Count -ne 24) { throw "Invalid language row $($fields[0])" }
     $name = $fields[2]
     if ($name -eq 'Klingon') {
         $nsisLines.Add("!insertmacro MUI_LANGUAGEEX `"$klingon`" Klingon")
     } else { $nsisLines.Add("!insertmacro MUI_LANGUAGE $name") }
-    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20}
+    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20;WindowsRequired=22}
     foreach ($key in $keys.Keys) { $nsisLines.Add(('LangString {0} {1} "{2}"' -f $key,$fields[1],$fields[$keys[$key]])) }
     $ok = @{en='OK';es='Aceptar';de='OK';fr='OK';'zh-Hans'='确定';ru='ОК';uk='Гаразд';ko='확인';ja='OK';el='Εντάξει';tlh="lu'"}
     "$line|$($ok[$fields[0]])"

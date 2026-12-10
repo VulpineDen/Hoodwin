@@ -32,6 +32,9 @@ namespace Hoodwin.Setup
         {
             try
             {
+                int component;
+                if (args.Length == 3 && args[0] == "recover" && int.TryParse(args[2], out component))
+                    return Recovery.Show(args[1], component);
                 if (args.Length == 1 && args[0] == "language") return Language.SuggestForPlayer();
                 if (args.Length == 2 && args[0] == "desktop-uninstall")
                 {

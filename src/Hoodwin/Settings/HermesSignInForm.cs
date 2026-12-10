@@ -98,6 +98,7 @@ internal sealed class HermesSignInForm : WebSignInForm
             core.Navigate(login.AbsoluteUri);
             if (ContainsFocus && linkHost?.ContainsFocus != true) browser.Focus();
         }
+        catch (WebView2RuntimeNotFoundException ex) { ShowFeedback(UiMessage.From(ex)); }
         catch (Exception) { ShowFeedback(UiMessage.Resource("ReloadHermes")); }
     }
 

@@ -129,6 +129,17 @@ internal static partial class LauncherChecks
                 toast.Show();
                 var toastText = (C.TextBlock)((C.Border)toast.Content).Child;
                 var preview = new ScreenshotPreview();
+                UiMessage? missingRuntime = null;
+                if (english.ContainsKey("WebViewRuntimeRecovery"))
+                {
+                    var empty = Directory.CreateDirectory(Path.Combine(directory, "empty-webview-runtime")).FullName;
+                    try
+                    {
+                        await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(empty, Path.Combine(directory, "webview-player"));
+                    }
+                    catch (Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException ex) { missingRuntime = UiMessage.From(ex); }
+                    check("Empty browser distribution yields WebView2 recovery guidance", missingRuntime.HasValue);
+                }
                 check("Language is first in General / Application", languageLabel.Target == view.LanguagePicker &&
                     firstRow.Children.Contains(view.LanguagePicker) && UiLanguage.Choices.Select(choice => choice.Tag).SequenceEqual(tags));
                 foreach (var tag in tags)
@@ -143,6 +154,13 @@ internal static partial class LauncherChecks
                     view.LanguagePicker.SelectedValue = tag;
                     await System.Windows.Threading.Dispatcher.Yield();
                     view.UpdateLayout();
+                    if (entries.TryGetValue("WebViewRuntimeRecovery", out var recovery))
+                    {
+                        const string download = "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
+                        check(tag + " names both Evergreen installers and the Microsoft recovery link",
+                            missingRuntime?.ToString() == string.Format(recovery, download) &&
+                            recovery.Contains("Evergreen Bootstrapper") && recovery.Contains("Evergreen Standalone Installer"));
+                    }
                     var selected = (C.ContentPresenter)picker.Template.FindName("Selected", picker);
                     var name = UiLanguage.Choices.Single(choice => choice.Tag == tag).Name;
                     check(tag + " displays only the native language name in the closed selector",

@@ -32,7 +32,14 @@ function Read-Bundle($version) {
     $worker = Join-Path $folder '$PLUGINSDIR/Hoodwin.Package.exe'
     $entries = @(Get-ChildItem -LiteralPath $folder -Recurse -File)
     $protected = Join-Path $folder '$PLUGINSDIR/Hoodwin.Files.exe'
-    Check ($entries.Count -eq 5 -and ($entries.Name -contains 'nsDialogs.dll') -and (Test-Path -LiteralPath $worker) -and (Test-Path -LiteralPath $protected) -and
+    $expectedEntries = 5
+    if ($record.minimumVcRuntimeX64) {
+        $expectedEntries += 3
+        foreach ($name in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json') {
+            Check (Test-Path -LiteralPath (Join-Path $folder ('$PLUGINSDIR/desktop/' + $name))) "$version framework check includes $name"
+        }
+    }
+    Check ($entries.Count -eq $expectedEntries -and ($entries.Name -contains 'nsDialogs.dll') -and (Test-Path -LiteralPath $worker) -and (Test-Path -LiteralPath $protected) -and
         ($entries.Name -contains 'nsExec.dll') -and ($entries.Name -contains 'System.dll')) "$version outer NSIS inventory"
     $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($worker))
     $fileType = $assembly.GetType('Hoodwin.Setup.ProgramFiles',$true)

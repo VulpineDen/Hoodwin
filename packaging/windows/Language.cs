@@ -37,6 +37,11 @@ namespace Hoodwin.Setup
             return Suggest(Path.Combine(Player.Profile, "settings.json"), WindowsPreferences());
         }
 
+        internal static string[] ForTag(string tag)
+        {
+            return catalog.First(row => row[0] == tag);
+        }
+
         [DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(uint processId);
 

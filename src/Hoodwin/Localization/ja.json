@@ -1,4 +1,5 @@
 {
+  "WebViewRuntimeRecovery": "Microsoft Edge WebView2 Runtime をインストールして、もう一度お試しください。 オンラインでは Evergreen Bootstrapper、オフラインでは Evergreen Standalone Installer (x64) を選んでください。 {0}",
   "CheckUpdates": "更新を確認",
   "UpdateChecking": "更新を確認しています…",
   "UpdateAvailable": "Hoodwin {0} が利用できます。リリースを見る",

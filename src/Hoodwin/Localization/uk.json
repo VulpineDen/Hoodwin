@@ -1,4 +1,5 @@
 {
+  "WebViewRuntimeRecovery": "Установіть Microsoft Edge WebView2 Runtime і повторіть спробу. За наявності інтернету виберіть Evergreen Bootstrapper. Для автономного встановлення виберіть Evergreen Standalone Installer (x64). {0}",
   "CheckUpdates": "Перевірити оновлення",
   "UpdateChecking": "Перевіряємо оновлення…",
   "UpdateAvailable": "Доступна версія Hoodwin {0}. Переглянути випуск",

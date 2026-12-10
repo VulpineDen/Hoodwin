@@ -11,8 +11,12 @@ internal readonly struct UiMessage
         (this.key, this.literal, this.arguments) = (key, literal, arguments);
 
     internal static UiMessage Resource(string key, params object?[] arguments) => new(key, null, arguments);
-    internal static UiMessage From(Exception error) =>
-        error.Data[typeof(UiMessage)] is UiMessage message ? message : error.Message;
+    internal static UiMessage From(Exception error) => error switch
+    {
+        Microsoft.Web.WebView2.Core.WebView2RuntimeNotFoundException => Resource("WebViewRuntimeRecovery",
+            "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"),
+        _ => error.Data[typeof(UiMessage)] is UiMessage message ? message : error.Message
+    };
     internal static UiMessage WithDetail(string key, Exception error) =>
         Resource("MessageDetail", Resource(key), From(error));
 

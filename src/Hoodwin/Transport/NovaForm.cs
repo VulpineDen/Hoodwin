@@ -169,7 +169,7 @@ internal sealed class NovaForm : HoodwinForm
             web.CoreWebView2.Navigate("https://chatgpt.com/");
         } catch (Exception ex) { Fail(ex); }
     }
-    void Fail(Exception ex) { status.Text = ex.GetType().Name + ": " + ex.Message; Log("error", new { type = ex.GetType().Name }); }
+    void Fail(Exception ex) { status.Text = ex.GetType().Name + ": " + UiMessage.From(ex); Log("error", new { type = ex.GetType().Name }); }
     bool AtTarget() => web.Source?.Scheme == "https" && web.Source.Host == "chatgpt.com" && web.Source.AbsolutePath.TrimEnd('/') == "/c/" + target;
     async Task<string> Probe()
     {

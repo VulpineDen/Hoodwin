@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using Microsoft.Win32;
 
 namespace Hoodwin.Setup
@@ -65,28 +64,48 @@ namespace Hoodwin.Setup
 
         internal static void CheckPrerequisites()
         {
-            var desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"dotnet\shared\Microsoft.WindowsDesktop.App");
-            if (!Directory.Exists(desktop) || !Directory.GetDirectories(desktop).Any(path =>
+            string directory = Path.GetDirectoryName(typeof(Player).Assembly.Location);
+            var desktop = new ProcessStartInfo(Path.Combine(directory, @"desktop\Hoodwin.exe"))
+                { UseShellExecute = false, CreateNoWindow = true };
+            desktop.EnvironmentVariables["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+            using (var child = Process.Start(desktop))
             {
-                Version version;
-                return Version.TryParse(Path.GetFileName(path), out version) && version.Major == 10;
-            })) throw new SetupFailure(Package.DotNetError, ".NET 10 Desktop Runtime (x64)");
+                child.WaitForExit();
+                if (child.ExitCode != 0) throw new SetupFailure(Package.DotNetError, Recovery.Component(Package.DotNetError));
+            }
             const string webView = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
             using (var machine32 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
-            using (var global = machine32.OpenSubKey(webView))
-            using (var local = Registry.CurrentUser.OpenSubKey(webView))
             {
-                if (!HasVersion(global) && !HasVersion(local)) throw new SetupFailure(Package.WebViewError, "Microsoft Edge WebView2 Runtime");
+                if (!HasEvergreen(ReadVersion(machine32, webView), () => ReadVersion(Registry.CurrentUser, webView)))
+                    throw new SetupFailure(Package.WebViewError, Recovery.Component(Package.WebViewError));
             }
             using (var vc = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"))
-                if (vc == null || !Object.Equals(vc.GetValue("Installed"), 1))
-                    throw new SetupFailure(Package.VcError, "Microsoft Visual C++ v14 Redistributable (x64)");
+                if (!MeetsVcMinimum(vc == null ? null : vc.GetValue("Installed"),
+                    vc == null ? null : vc.GetValue("Version") as string, Recovery.MinimumVcVersion()))
+                    throw new SetupFailure(Package.VcError, Recovery.Component(Package.VcError));
         }
 
-        static bool HasVersion(RegistryKey key)
+        internal static bool MeetsVcMinimum(object installedFlag, string value, Version minimum)
+        {
+            Version installed;
+            return value != null && Object.Equals(installedFlag, 1) &&
+                Version.TryParse(value.TrimStart('v','V'), out installed) && installed >= minimum;
+        }
+
+        static string ReadVersion(RegistryKey hive, string path)
+        {
+            using (var key = hive.OpenSubKey(path)) return key == null ? null : key.GetValue("pv") as string;
+        }
+
+        internal static bool HasEvergreen(string machineVersion, Func<string> playerVersion)
+        {
+            return HasVersion(machineVersion) || HasVersion(playerVersion());
+        }
+
+        static bool HasVersion(string registration)
         {
             Version value;
-            return key != null && Version.TryParse(key.GetValue("pv") as string, out value) && value.Major > 0;
+            return Version.TryParse(registration, out value) && value > new Version(0, 0, 0, 0);
         }
     }
 }
