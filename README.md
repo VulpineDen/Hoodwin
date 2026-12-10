@@ -79,10 +79,12 @@ Your selected provider receives your messages and images, the game's process nam
 
 ## License
 
-Hoodwin was created by Vladyslav Merdov. The software is licensed under the [GNU General Public License, version 3 only](LICENSE).
+Hoodwin is licensed under the [GNU General Public License, version 3 only](LICENSE).
 
-You can use and modify Hoodwin, and you can share or sell copies. If you distribute a modified version, you must license it under the same terms. If you distribute a compiled version, you must make the corresponding source code available to recipients.
+You can use and modify Hoodwin. If you distribute a modified version, you must license it under the same terms. If you distribute a compiled version, you must make the corresponding source code available to recipients.
 
 Hoodwin comes without warranty to the extent permitted by law. For credits and license terms for third-party components and media, see the [third-party notices](THIRD-PARTY-NOTICES.md).
 
 The gameplay examples are unofficial. They are unaffiliated with and have not been endorsed by CD PROJEKT RED, Keen Games or Strange Loop Games. Enshrouded and its content belong to Keen Games GmbH.
+
+Hoodwin was created by Vladyslav Merdov.
