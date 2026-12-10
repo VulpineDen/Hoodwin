@@ -188,12 +188,14 @@ internal static partial class LauncherChecks
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
 #if HOODWIN_RELEASE_UPDATES
-        string[] actions = ["Preferences", "Sign Out", "About", "Check for updates", "Exit"];
+        object[] actions = ["Preferences", "About", "Check for updates", typeof(Separator), "Sign Out", typeof(Separator), "Exit"];
+        var aboveSignOut = view.UpdateItem;
 #else
-        string[] actions = ["Preferences", "Sign Out", "About", "Exit"];
+        object[] actions = ["Preferences", "About", typeof(Separator), "Sign Out", typeof(Separator), "Exit"];
+        var aboveSignOut = view.AboutItem;
 #endif
-        check("Gear shows the ordered actions and disables signed-out Sign Out", !view.SignOutItem.IsEnabled &&
-            view.GearMenu.Items.Cast<MenuItem>().Select(item => item.Header).SequenceEqual(actions));
+        check("Gear shows the ordered actions and isolates disabled Sign Out with two separators", !view.SignOutItem.IsEnabled &&
+            view.GearMenu.Items.Cast<object>().Select(item => item is MenuItem command ? command.Header : item.GetType()).SequenceEqual(actions));
         var oldPointer = System.Windows.Forms.Cursor.Position;
         try
         {
@@ -250,6 +252,17 @@ internal static partial class LauncherChecks
         Toggle(view.NewChat);
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
+        aboveSignOut.Focus();
+        MenuKey("{DOWN}");
+        await Until(() => view.SignOutItem.IsKeyboardFocused);
+        Capture(view.GearMenu, root, "menu-sign-out");
+        MenuKey("{DOWN}");
+        await Until(() => view.ExitItem.IsKeyboardFocused);
+        MenuKey("{UP}");
+        await Until(() => view.SignOutItem.IsKeyboardFocused);
+        MenuKey("{UP}");
+        await Until(() => aboveSignOut.IsKeyboardFocused);
+        check("Keyboard navigation skips both separators in both directions", view.GearMenu.IsOpen && web.SignOutCalls == 0);
         MenuKey("{ESC}");
         await Until(() => !view.GearMenu.IsOpen);
         await ClickPreferenceAsync(run.Window, view.Gear);

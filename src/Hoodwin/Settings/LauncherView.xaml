@@ -42,6 +42,17 @@
             <Button.ContextMenu>
               <ContextMenu x:Name="GearMenu" Placement="Bottom" Background="{StaticResource Surface}"
                            Foreground="#F3F4F6" BorderBrush="{StaticResource Edge}" MinWidth="158" FontSize="15">
+                <ContextMenu.Resources>
+                  <Style x:Key="GearMenuSeparator" TargetType="Separator">
+                    <Setter Property="Template">
+                      <Setter.Value>
+                        <ControlTemplate TargetType="Separator">
+                          <Border Height="1" Background="{StaticResource Edge}" Margin="8,4"/>
+                        </ControlTemplate>
+                      </Setter.Value>
+                    </Setter>
+                  </Style>
+                </ContextMenu.Resources>
                 <ContextMenu.Template>
                   <ControlTemplate TargetType="ContextMenu">
                     <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
@@ -73,9 +84,11 @@
                   </Style>
                 </ContextMenu.ItemContainerStyle>
                 <MenuItem x:Name="PreferencesItem" Header="{loc:Loc Preferences}"/>
-                <MenuItem x:Name="SignOutItem" Header="{loc:Loc SignOut}"/>
                 <MenuItem x:Name="AboutItem" Header="{loc:Loc About}"/>
                 <MenuItem x:Name="UpdateItem" Header="{loc:Loc CheckUpdates}"/>
+                <Separator Style="{StaticResource GearMenuSeparator}"/>
+                <MenuItem x:Name="SignOutItem" Header="{loc:Loc SignOut}"/>
+                <Separator Style="{StaticResource GearMenuSeparator}"/>
                 <MenuItem x:Name="ExitItem" Header="{loc:Loc Exit}"/>
               </ContextMenu>
             </Button.ContextMenu>
