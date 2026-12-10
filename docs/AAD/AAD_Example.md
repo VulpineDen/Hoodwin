@@ -1,6 +1,6 @@
 # How Hoodwin used AAD for version 0.8.0
 
-Hoodwin 0.8.0 introduced a redesigned launcher and in-game overlay, along with fixes for chat selection and sign-out. As part of that release, task 12 added short explanations beneath settings in Preferences and made connection status visible on every provider card. The project was still called GameFox when the task began.
+Task 12 in Hoodwin 0.8.0 called for a short explanation under each setting in Preferences and a consistent connection status line on all four provider cards.
 
 ## 1. Open the version
 
@@ -12,7 +12,7 @@ The coordinator kept two kinds of local records outside Git. Under `docs/version
 
 After the engineer accepted the preceding task, the coordinator prepared the next assignment. The engineer opened a **Task Thread** with a message like this.
 
-> This is the Task Thread for GameFox 0.8.0/12. Give Preferences hints a consistent appearance and give the Codex, Hermes and OpenClaw cards the same status line as ChatGPT.
+> This is the Task Thread for 0.8.0/12. Give Preferences hints a consistent appearance and give the Codex, Hermes and OpenClaw cards the same status line as ChatGPT.
 >
 > Start from `4eea024` on `codex/v0.8.0`. The requirements, screenshots and acceptance criteria are in `docs/versions/0.8.0/tasks/12-preferences-help-provider-cards.md`.
 >
