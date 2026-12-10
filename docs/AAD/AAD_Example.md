@@ -1,6 +1,6 @@
 # How Hoodwin used AAD for version 0.8.0
 
-The 0.8.0 redesign made it easier for players to choose a chat and configure the overlay. One task had two visible outcomes. Players could read what each setting did and see the connection status on whichever provider card they selected. The project was still called GameFox when this task began.
+Hoodwin 0.8.0 introduced a redesigned launcher and in-game overlay, along with fixes for chat selection and sign-out. As part of that release, task 12 added short explanations beneath settings in Preferences and made connection status visible on every provider card. The project was still called GameFox when the task began.
 
 ## 1. Open the version
 
