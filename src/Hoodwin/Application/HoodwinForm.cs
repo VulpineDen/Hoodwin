@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Windows.Documents;
+using System.Windows.Input;
 
 internal class HoodwinForm : Form
 {
@@ -35,6 +37,12 @@ internal class HoodwinForm : Form
         const int ImmersiveDarkMode = 20;
         int enabled = 1;
         DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref enabled, sizeof(int));
+    }
+
+    protected static void ClearLinkFocusAfterMouseClick(Hyperlink link, System.Windows.UIElement surface)
+    {
+        if (link.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is MouseDevice)
+            surface.Focus();
     }
 
     [DllImport("dwmapi.dll")]

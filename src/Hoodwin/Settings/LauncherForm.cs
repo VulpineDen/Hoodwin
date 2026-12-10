@@ -1,5 +1,4 @@
 using System.Windows.Forms.Integration;
-using System.Windows.Input;
 using System.Runtime.InteropServices;
 using Hoodwin.Desktop;
 
@@ -18,7 +17,7 @@ internal sealed partial class LauncherForm : HoodwinForm
 
     internal LauncherForm(SetupController controller, Action exit,
         Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null,
-        Action<Uri>? openSupportPage = null)
+        Action<Uri>? openProjectPage = null)
     {
         this.controller = controller;
         Text = "Hoodwin";
@@ -35,14 +34,13 @@ internal sealed partial class LauncherForm : HoodwinForm
             preferences.Activate();
         }, () =>
         {
-            if (about == null || about.IsDisposed) about = new AboutForm(this, openSupportPage);
+            if (about == null || about.IsDisposed) about = new AboutForm(this, openProjectPage);
             about.Open();
         }, exit, ChooseCodexFolder, BrowseCodexAsync);
         view.KoFiLink.Click += (_, _) =>
         {
-            if (view.KoFiLink.IsKeyboardFocused && InputManager.Current.MostRecentInputDevice is MouseDevice)
-                view.Page.Focus();
-            KoFiSupport.Open(this, openSupportPage);
+            ClearLinkFocusAfterMouseClick(view.KoFiLink, view.Page);
+            ProjectLinks.OpenKoFi(this, openProjectPage);
         };
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();

@@ -193,12 +193,14 @@ internal static partial class LauncherChecks
                         tagline.ActualWidth <= aboutView.ActualWidth && aboutView.CloseButton.IsVisible);
                     var close = aboutView.CloseButton;
                     var closeBottom = close.TranslatePoint(new W.Point(0, close.ActualHeight), aboutView).Y;
-                    check(tag + " updates the open About copy and accessible badge name within the client area",
+                    check(tag + " updates the open About copy, accessible link names and license within the client area",
                         tagline.Text == entries["AboutTagline"] &&
                         aboutView.VersionText.Text == UiLanguage.Format("AboutVersion", aboutVersion) &&
                         aboutView.AuthorText.Text == UiLanguage.Format("AboutCreatedBy", "Vladyslav Merdov") &&
-                        aboutView.LicenseText.Text == entries["AboutLicense"] && Equals(close.Content, entries["Close"]) &&
+                        aboutView.LicenseText.Text == "GNU GPL v3" && Equals(close.Content, entries["Close"]) &&
                         AutomationProperties.GetName(aboutView.KoFiButton) == entries["KoFiSupportAction"] &&
+                        aboutView.GitHubCaption.Text == entries["AboutGitHub"] &&
+                        AutomationProperties.GetName(aboutView.GitHubLink) == entries["AboutGitHub"] &&
                         closeBottom <= aboutView.ActualHeight);
                     var launcher = run.View;
                     launcher.UpdateLayout();

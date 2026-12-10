@@ -22,13 +22,13 @@ internal static partial class LauncherChecks
         public readonly OverlayController? Overlay;
 
         public StartupRun(ProviderCatalog providers, SettingsStore store, string directory, bool withOverlay = false,
-            Action<Uri>? openSupportPage = null)
+            Action<Uri>? openProjectPage = null)
         {
             Controller = new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
                 new GameSessions(Processes, Path.Combine(directory, "games.json")),
                 new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
             if (withOverlay) Overlay = new(Controller, Processes, Errors.Add);
-            Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts, openSupportPage: openSupportPage);
+            Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts, openProjectPage: openProjectPage);
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
             Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
             Controller.ReadyForAttachment += () =>

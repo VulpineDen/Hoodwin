@@ -4,7 +4,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     FontFamily="Segoe UI" Foreground="#F3F4F7" UseLayoutRounding="True">
   <UserControl.Resources><ResourceDictionary Source="PreferencesStyles.xaml"/></UserControl.Resources>
-  <Grid>
+  <Grid x:Name="Surface" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}">
     <Grid.Background>
       <RadialGradientBrush Center=".5,.16" GradientOrigin=".5,.16" RadiusX=".8" RadiusY="1">
         <GradientStop Color="#3E302D" Offset="0"/><GradientStop Color="#202329" Offset=".7"/>
@@ -34,6 +34,19 @@
         </Button.Template>
         <Image x:Name="KoFiBadge" Width="180" Height="44" RenderOptions.BitmapScalingMode="HighQuality"/>
       </Button>
+      <TextBlock x:Name="GitHubText" HorizontalAlignment="Center" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,12">
+        <Hyperlink x:Name="GitHubLink" AutomationProperties.Name="{loc:Loc AboutGitHub}">
+          <Hyperlink.Style>
+            <Style TargetType="Hyperlink">
+              <Setter Property="Foreground" Value="#DDB38F"/>
+              <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
+              </Style.Triggers>
+            </Style>
+          </Hyperlink.Style>
+          <Run x:Name="GitHubCaption" Text="{loc:Loc AboutGitHub}"/>
+        </Hyperlink>
+      </TextBlock>
       <TextBlock x:Name="AuthorText" Style="{StaticResource Help}"/>
       <TextBlock x:Name="LicenseText" Text="{loc:Loc AboutLicense}" Style="{StaticResource Help}" Margin="0,2,0,12"/>
       <Button x:Name="CloseButton" Content="{loc:Loc Close}" HorizontalAlignment="Center" MinWidth="88"/>

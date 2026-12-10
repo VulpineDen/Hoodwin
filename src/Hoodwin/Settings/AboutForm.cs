@@ -6,7 +6,7 @@ using TextBlock = System.Windows.Controls.TextBlock;
 
 internal sealed class AboutForm : HoodwinForm
 {
-    static readonly Size ClientSizeDip = new(360, 338);
+    static readonly Size ClientSizeDip = new(360, 366);
     const string Author = "Vladyslav Merdov";
     readonly LauncherForm launcher;
 
@@ -30,7 +30,12 @@ internal sealed class AboutForm : HoodwinForm
             ?? assembly.GetName().Version!.ToString();
         view.VersionText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutVersion", productVersion));
         view.AuthorText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutCreatedBy", Author));
-        view.KoFiButton.Click += (_, _) => KoFiSupport.Open(this, openPage);
+        view.KoFiButton.Click += (_, _) => ProjectLinks.OpenKoFi(this, openPage);
+        view.GitHubLink.Click += (_, _) =>
+        {
+            ClearLinkFocusAfterMouseClick(view.GitHubLink, view.Surface);
+            ProjectLinks.OpenGitHub(this, openPage);
+        };
         view.CloseButton.Click += (_, _) => Close();
         view.PreviewKeyDown += (_, e) =>
         {

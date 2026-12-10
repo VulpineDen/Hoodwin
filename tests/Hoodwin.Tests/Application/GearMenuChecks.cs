@@ -59,11 +59,12 @@ internal static partial class LauncherChecks
         int pickerCount = 0;
         ISetupBrowser OpenWebPicker() { pickerCount++; return web; }
         var opened = new List<Uri>();
-        Action? whenSupportOpens = null;
+        Action? whenProjectPageOpens = null;
         var supportPage = new Uri("https://ko-fi.com/hoodwin");
+        var gitHubPage = new Uri("https://github.com/VulpineDen/Hoodwin");
         const string draft = "Keep this unsent draft";
         using var run = new StartupRun(new(new ChatGptProvider(connection, gameplay, OpenWebPicker), new OpenClawProvider(new(root))),
-            store, root, openSupportPage: page => { opened.Add(page); whenSupportOpens?.Invoke(); });
+            store, root, openProjectPage: page => { opened.Add(page); whenProjectPageOpens?.Invoke(); });
         var view = run.View;
         var controller = run.Controller;
         bool KoFiCaptionUnderlined() => view.KoFiLink.TextDecorations is null or { Count: 0 } &&
@@ -81,6 +82,32 @@ internal static partial class LauncherChecks
                 throw new InvalidOperationException("The gear fixture must own keyboard input.");
             SendKeys.SendWait(keys);
         }
+        async Task<bool> ClickProjectLinkAndReturnAsync(Form owner, FrameworkElement link, Func<bool> focusMoved)
+        {
+            var previous = opened.Count;
+            bool focusMovedBeforeBrowser = false;
+            using (var browserWindow = new Form { ShowInTaskbar = false, Text = "Project link browser fixture" })
+            {
+                whenProjectPageOpens = () =>
+                {
+                    focusMovedBeforeBrowser = focusMoved();
+                    browserWindow.Show(owner);
+                    browserWindow.Activate();
+                };
+                try
+                {
+                    await ClickPreferenceAsync(owner, link);
+                    if (opened.Count != previous + 1 || !browserWindow.Visible)
+                        throw new InvalidOperationException("The mouse click did not open the project link fixture window.");
+                    await Until(() => Native.GetForegroundWindow() == browserWindow.Handle);
+                }
+                finally { whenProjectPageOpens = null; }
+                browserWindow.Close();
+            }
+            owner.Activate();
+            await Until(() => Native.GetForegroundWindow() == owner.Handle);
+            return focusMovedBeforeBrowser;
+        }
         async Task CloseAboutAsync(bool connected)
         {
             var before = view.Conversation.SelectedItem;
@@ -91,7 +118,7 @@ internal static partial class LauncherChecks
             var version = FileVersionInfo.GetVersionInfo(typeof(AboutForm).Assembly.Location).ProductVersion;
             check("About contains the fox, accepted copy and product version from the running build", about.Fox.Source != null &&
                 about.Tagline.Text == "Your in-game companion" && about.VersionText.Text == "Version " + version &&
-                about.AuthorText.Text == "Created by Vladyslav Merdov" && about.LicenseText.Text == "GNU GPL v3 only" &&
+                about.AuthorText.Text == "Created by Vladyslav Merdov" && about.LicenseText.Text == "GNU GPL v3" &&
                 Equals(about.CloseButton.Content, "Close"));
             about.UpdateLayout();
             var badge = about.KoFiButton.TranslatePoint(new System.Windows.Point(), about);
@@ -101,6 +128,10 @@ internal static partial class LauncherChecks
                 AutomationProperties.GetName(about.KoFiButton) == "Buy Hoodwin a coffee on Ko-fi" &&
                 Math.Abs(2 * badge.X + about.KoFiButton.ActualWidth - about.ActualWidth) <= 1 &&
                 versionBottom <= badge.Y && badge.Y + about.KoFiButton.ActualHeight <= authorTop);
+            var gitHubTop = about.GitHubText.TranslatePoint(new System.Windows.Point(), about).Y;
+            check("The official GitHub link is under Ko-fi and above the author", about.GitHubCaption.Text == "official GitHub page" &&
+                AutomationProperties.GetName(about.GitHubLink) == "official GitHub page" &&
+                gitHubTop >= badge.Y + about.KoFiButton.ActualHeight && gitHubTop + about.GitHubText.ActualHeight <= authorTop);
             if (!connected)
             {
                 Capture(about, root, "about");
@@ -117,17 +148,27 @@ internal static partial class LauncherChecks
                 await Until(() => Native.GetForegroundWindow() == form.Handle && about.CloseButton.IsKeyboardFocused);
                 check("Opening About keeps focus on Close and preserves the attached game", Retained());
                 SendKeys.SendWait("+{TAB}");
+                await Until(() => about.GitHubLink.IsKeyboardFocused);
+                SendKeys.SendWait("{ENTER}");
+                await Until(() => opened.Count == previous + 1);
+                check("Enter opens the public GitHub repository and retains keyboard focus and the attached game", opened[^1] == gitHubPage &&
+                    about.GitHubLink.IsKeyboardFocused && Retained());
+                SendKeys.SendWait("+{TAB}");
                 await Until(() => about.KoFiButton.IsKeyboardFocused);
                 Capture(about, root, "about-kofi-focus");
                 SendKeys.SendWait("{ENTER}");
-                await Until(() => opened.Count == previous + 1);
+                await Until(() => opened.Count == previous + 2);
                 check("Enter requests the Hoodwin Ko-fi page and preserves the attached game and draft", opened[^1] == supportPage && Retained());
                 SendKeys.SendWait(" ");
-                await Until(() => opened.Count == previous + 2);
+                await Until(() => opened.Count == previous + 3);
                 check("Space requests the same Ko-fi page and preserves the attached game and draft", opened[^1] == supportPage && Retained());
                 await ClickPreferenceAsync(form, about.KoFiButton);
                 check("Click requests the same Ko-fi page and preserves the attached game and draft",
-                    opened.Count == previous + 3 && opened[^1] == supportPage && Retained());
+                    opened.Count == previous + 4 && opened[^1] == supportPage && Retained());
+                var cleared = await ClickProjectLinkAndReturnAsync(form, about.GitHubText, () => about.Surface.IsKeyboardFocused);
+                check("Mouse activation opens the public GitHub repository and clears link focus and highlight before returning",
+                    opened[^1] == gitHubPage && cleared && !about.GitHubLink.IsKeyboardFocused &&
+                    about.GitHubLink.Foreground.ToString() == "#FFDDB38F" && Retained());
                 SendKeys.SendWait("{ESC}");
             }
             await Until(() => form.IsDisposed);
@@ -174,24 +215,7 @@ internal static partial class LauncherChecks
         await Until(() => run.Window.OwnedForms.OfType<AboutForm>().Any());
         await CloseAboutAsync(false);
         var startupValue = view.Startup.IsChecked;
-        bool focusMovedBeforeBrowser = false;
-        using (var browserWindow = new Form { ShowInTaskbar = false, Text = "Ko-fi browser fixture" })
-        {
-            whenSupportOpens = () =>
-            {
-                focusMovedBeforeBrowser = view.Page.IsKeyboardFocused;
-                browserWindow.Show(run.Window);
-                browserWindow.Activate();
-            };
-            await ClickPreferenceAsync(run.Window, view.KoFiFooter);
-            if (opened.Count != 1 || !browserWindow.Visible)
-                throw new InvalidOperationException("The mouse click did not open the Ko-fi fixture window.");
-            await Until(() => Native.GetForegroundWindow() == browserWindow.Handle);
-            whenSupportOpens = null;
-            browserWindow.Close();
-        }
-        run.Window.Activate();
-        await Until(() => Native.GetForegroundWindow() == run.Window.Handle);
+        var focusMovedBeforeBrowser = await ClickProjectLinkAndReturnAsync(run.Window, view.KoFiFooter, () => view.Page.IsKeyboardFocused);
         check("Mouse activation clears the link focus before opening Ko-fi and keeps its normal color on return",
             focusMovedBeforeBrowser && !view.KoFiLink.IsKeyboardFocused && view.KoFiLink.Foreground.ToString() == "#FFDDB38F");
         check("The launcher Ko-fi link opens the same destination before sign-in",
