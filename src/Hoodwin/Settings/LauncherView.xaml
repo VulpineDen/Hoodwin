@@ -233,18 +233,27 @@
                 <Setter Property="Foreground" Value="#DDB38F"/>
                 <Setter Property="TextDecorations" Value="None"/>
                 <Style.Triggers>
-                  <Trigger Property="IsMouseOver" Value="True"><Setter Property="TextDecorations" Value="Underline"/></Trigger>
-                  <Trigger Property="IsKeyboardFocused" Value="True">
-                    <Setter Property="Foreground" Value="White"/>
-                    <Setter Property="TextDecorations" Value="Underline"/>
-                  </Trigger>
+                  <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
                 </Style.Triggers>
               </Style>
             </Hyperlink.Style>
             <InlineUIContainer BaselineAlignment="Center">
               <Path Data="M 2,8 H 14 V 10 A 6,6 0 0 1 2,10 Z M 14,9 H 16 A 2,2 0 0 1 16,13 H 13 M 1,17 H 15 M 5,6 C 3.5,4.5 6.5,3 5,1.5 M 9,6 C 7.5,4.5 10.5,3 9,1.5 M 13,6 C 11.5,4.5 14.5,3 13,1.5"
                     Width="18" Height="18" Margin="0,0,7,0" Stroke="#FF9D43" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-            </InlineUIContainer><Run x:Name="KoFiCaption" Text="{loc:Loc BuyMeACoffee}"/>
+            </InlineUIContainer><Run x:Name="KoFiCaption" Text="{loc:Loc BuyMeACoffee}">
+              <Run.Style>
+                <Style TargetType="Run">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsMouseOver, ElementName=KoFiLink}" Value="True">
+                      <Setter Property="TextDecorations" Value="Underline"/>
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsKeyboardFocused, ElementName=KoFiLink}" Value="True">
+                      <Setter Property="TextDecorations" Value="Underline"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </Run.Style>
+            </Run>
           </Hyperlink>
         </TextBlock>
       </Grid>

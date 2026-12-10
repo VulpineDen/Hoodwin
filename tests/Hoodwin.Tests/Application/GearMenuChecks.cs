@@ -65,6 +65,9 @@ internal static partial class LauncherChecks
             store, root, openSupportPage: opened.Add);
         var view = run.View;
         var controller = run.Controller;
+        bool KoFiCaptionUnderlined() => view.KoFiLink.TextDecorations is null or { Count: 0 } &&
+            view.KoFiCaption.TextDecorations is { Count: 1 } &&
+            view.KoFiCaption.TextDecorations[0].Location == TextDecorationLocation.Underline;
         await run.Window.StartAsync();
         var feed = controller.Conversation!;
         feed.Buffer.Add(new("fixture-history", Saved, "synthetic history") { Complete = true, Response = "fixture answer" });
@@ -189,6 +192,17 @@ internal static partial class LauncherChecks
         await LoginAsync();
         view.Conversation.SelectedItem = controller.PickerChats.Single();
         Capture(view, root, "launcher-ko-fi");
+        var pointerBeforeHover = Cursor.Position;
+        try
+        {
+            var linkText = view.KoFiFooter.PointToScreen(new System.Windows.Point(view.KoFiFooter.ActualWidth - 8,
+                view.KoFiFooter.ActualHeight / 2));
+            Cursor.Position = new((int)linkText.X, (int)linkText.Y);
+            await Until(() => view.KoFiLink.IsMouseOver);
+            check("Hover underlines only the Ko-fi caption", KoFiCaptionUnderlined());
+            Capture(view, root, "launcher-ko-fi-hover");
+        }
+        finally { Cursor.Position = pointerBeforeHover; }
         Toggle(view.NewChat);
         await ClickPreferenceAsync(run.Window, view.Gear);
         await Until(() => view.GearMenu.IsOpen);
@@ -250,6 +264,7 @@ internal static partial class LauncherChecks
         await Until(() => view.Startup.IsKeyboardFocused);
         MenuKey("{TAB}");
         await Until(() => view.KoFiLink.IsKeyboardFocused);
+        check("Keyboard focus underlines only the Ko-fi caption", KoFiCaptionUnderlined());
         Capture(view, root, "launcher-ko-fi-focus");
         MenuKey("{ENTER}");
         await Until(() => opened.Count == previousOpens + 1);
