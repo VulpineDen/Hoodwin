@@ -368,6 +368,7 @@
   "ReadyOpenChat": "Vor dem Öffnen des Chats Spiel verbinden.",
   "AttachBeforeCapture": "Vor der Aufnahme Spiel verbinden.",
   "AttachedGame": "Hoodwin verbunden · {0}",
+  "AlreadyAttached": "Bereits verbunden",
   "FocusAttach": "Verbinden fehlgeschlagen. Spiel fokussieren und erneut versuchen.",
   "FocusHotkey": "Spiel fokussieren und zuerst mit {0} verbinden.",
   "AttachBeforePaste": "Vor dem Einfügen eines Bildes Spiel verbinden.",

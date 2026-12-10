@@ -368,6 +368,7 @@
   "ReadyOpenChat": "Vincúlate al juego antes de abrir el chat.",
   "AttachBeforeCapture": "Vincúlate al juego antes de capturar.",
   "AttachedGame": "Hoodwin vinculado · {0}",
+  "AlreadyAttached": "Ya vinculado",
   "FocusAttach": "No se pudo vincular. Activa el juego y reintenta.",
   "FocusHotkey": "Activa el juego y usa {0} para vincularte.",
   "AttachBeforePaste": "Vincula un juego antes de pegar la imagen.",

@@ -4,6 +4,7 @@ internal sealed class OverlayController : IDisposable
 {
     const int MonitorIntervalMs = 250;
     const int StatusNoticeSeconds = 7;
+    const int AttachmentNoticeSeconds = 2;
 
     readonly SetupController controller;
     readonly IGameProcesses processes;
@@ -94,8 +95,7 @@ internal sealed class OverlayController : IDisposable
     async void OnHotkey(int key, IntPtr foreground)
     {
         if (!controller.Settings.OverlayEnabled || disposed) return;
-        if (activeCapture is { } capture &&
-            (key != OverlayHotkeys.AttachId || foreground == target?.Handle || foreground == capture.Selector?.Handle)) return;
+        if (activeCapture != null && key != OverlayHotkeys.AttachId) return;
         try
         {
             switch (key)
@@ -120,6 +120,13 @@ internal sealed class OverlayController : IDisposable
 
     async Task AttachAsync(IntPtr foreground)
     {
+        if (target is { } current && (GameOrPanelForeground(foreground) ||
+            foreground != IntPtr.Zero && foreground == activeCapture?.Selector?.Handle) &&
+            controller.Games?.Current?.ProcessKey == current.Process.Key && current.Valid(processes))
+        {
+            Notify(UiMessage.Resource("AlreadyAttached"), AttachmentNoticeSeconds);
+            return;
+        }
         if (attaching) return;
         bool replacingWindow = target != null && target.Handle != foreground;
         if (!controller.CanAttach && !(replacingWindow && controller.CanSwitchWhileReceiving))
@@ -128,22 +135,16 @@ internal sealed class OverlayController : IDisposable
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);
-        if (target?.Handle == selected.Handle && target.Process.Key == selected.Process.Key)
-        {
-            CloseChat();
-            ReleaseScreenshot();
-        }
         attaching = true;
         try
         {
             void ConfirmAttachment()
             {
-                const int attachedNoticeSeconds = 2;
                 if (disposed) return;
                 target = selected;
                 lastStatus = null;
                 if (controller.Settings.OverlayEnabled)
-                    Notify(UiMessage.Resource("AttachedGame", selected.Process.Executable), attachedNoticeSeconds);
+                    Notify(UiMessage.Resource("AttachedGame", selected.Process.Executable), AttachmentNoticeSeconds);
             }
             if (!await controller.AttachAsync(selected.Process, ConfirmAttachment,
                 () => !disposed && selected.Valid(processes), replacingWindow))

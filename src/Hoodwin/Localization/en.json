@@ -368,6 +368,7 @@
   "ReadyOpenChat": "Attach to the game before opening chat.",
   "AttachBeforeCapture": "Attach to the game before capturing.",
   "AttachedGame": "Hoodwin attached · {0}",
+  "AlreadyAttached": "Already attached",
   "FocusAttach": "Could not attach. Focus the game and try again.",
   "FocusHotkey": "Focus the game and use {0} to attach first.",
   "AttachBeforePaste": "Attach a game before pasting an image.",

@@ -368,6 +368,7 @@
   "ReadyOpenChat": "Attachez le jeu avant d’ouvrir la discussion.",
   "AttachBeforeCapture": "Attachez le jeu avant la capture.",
   "AttachedGame": "Hoodwin attaché · {0}",
+  "AlreadyAttached": "Déjà attaché",
   "FocusAttach": "Échec de l’attachement. Activez le jeu puis réessayez.",
   "FocusHotkey": "Activez le jeu puis attachez-le avec {0}.",
   "AttachBeforePaste": "Attachez un jeu avant de coller une image.",

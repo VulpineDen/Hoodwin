@@ -52,6 +52,7 @@ internal static class GameSwitchChecks
         var response = Field<ResponseToast>("response");
         ScreenshotPreview Preview() => Field<ScreenshotPreview>("preview");
         string ToastText() => string.Join(" ", MemorySelfTest.Visuals(toast).OfType<C.TextBlock>().Select(block => block.Text));
+        bool AlreadyAttached() => toast.IsVisible && ToastText() == "Already attached";
         bool Attached(GameWindow window) => games.Current?.ProcessKey == window.Identity.Key &&
             Field<AttachedWindow?>("target")?.Handle == window.Handle && !Field<bool>("attaching") && controller.GameReady;
         bool PanelsClosed() => !chat.IsVisible && !Preview().IsVisible && !shield.IsVisible && !response.IsVisible && Field<object?>("suspended") == null;
@@ -103,6 +104,12 @@ internal static class GameSwitchChecks
         await FocusAsync(a.Handle);
         await UntilAsync(() => shield.IsVisible, "A's shield returns on focus");
         Check("returning by focus keeps A's open chat and text", ReferenceEquals(Field<AttachedWindow>("target"), targetA) && chat.IsVisible && feed.Draft == "Unsent shared text");
+        int releasesBeforeRepeat = gameplay.Releases;
+        Hotkey(a.Handle, Keys.H);
+        await UntilAsync(AlreadyAttached, "already attached notice from the idle game");
+        Check("repeating the default Attach keeps the idle game session and its draft and chat", ReferenceEquals(games.Current, sessionA) &&
+            ReferenceEquals(Field<AttachedWindow>("target"), targetA) && chat.IsVisible && feed.Draft == "Unsent shared text" &&
+            typeof(ChatOverlay).GetField("attachment", Fields)!.GetValue(chat) != null && gameplay.Releases == releasesBeforeRepeat);
 
         var reassigned = HotkeySpec.Parse("Alt+F21");
         controller.SetHotkeys(reassigned, controller.Settings.ChatHotkey, controller.Settings.SendEscapeToGame);
@@ -168,6 +175,11 @@ internal static class GameSwitchChecks
             var pending = feed.Pending!;
             Check("A has an acknowledged reply still streaming into its popup", !receiving.IsCompleted &&
                 feed.History.Last().Origin?.Game == a.Identity.Executable);
+            var popupSession = games.Current;
+            Hotkey(a.Handle, Keys.F21);
+            await UntilAsync(AlreadyAttached, "already attached notice during the popup stream");
+            Check("repeating the mapped Attach during a popup stream keeps the popup and receipt", ReferenceEquals(games.Current, popupSession) &&
+                response.IsVisible && !receiving.IsCompleted && feed.Pending?.Id == pending.Id && gameplay.Releases == releasesBeforeReply);
 
             await AttachAsync(b, Keys.F21);
             Check("one Attach switches during streaming and closes A's popup without releasing the receipt", PanelsClosed() &&
@@ -180,6 +192,12 @@ internal static class GameSwitchChecks
             await OpenChatAsync(a);
             gameplay.User.LastProgress!("First increment while the chat is open in A");
             await UntilAsync(() => chat.IsVisible && feed.History.Last().Response.EndsWith("the chat is open in A"), "reply streaming with A's chat open");
+            var chatSession = games.Current;
+            Hotkey(chat.Handle, Keys.F21);
+            await UntilAsync(AlreadyAttached, "already attached notice from the streaming chat");
+            Check("repeating Attach from the focused streaming chat keeps it open and preserves ownership", ReferenceEquals(games.Current, chatSession) &&
+                chat.IsVisible && Native.GetForegroundWindow() == chat.Handle && !receiving.IsCompleted && feed.Pending?.Id == pending.Id &&
+                gameplay.Releases == releasesBeforeReply);
             await AttachAsync(b, Keys.F21);
             Check("one Attach switches during streaming with A's chat open and keeps focus in B", PanelsClosed() &&
                 Native.GetForegroundWindow() == b.Handle && !receiving.IsCompleted && feed.Pending?.Id == pending.Id &&
@@ -210,9 +228,8 @@ internal static class GameSwitchChecks
         await controller.MonitorAsync();
         Check("closing A leaves B attached and usable", Attached(b) && !a.Alive && controller.CanSend);
         await OpenChatAsync(b);
-        Hotkey(chat.Handle, Keys.F21);
-        await Task.Delay(180);
-        Check("an ineligible foreground overlay leaves B attached", Attached(b) && chat.IsVisible && gameplay.User.UserCalls == 2);
+        Call("OnHotkey", OverlayHotkeys.AttachId, Native.GetDesktopWindow());
+        Check("an ineligible foreground window leaves B attached", Attached(b) && chat.IsVisible && gameplay.User.UserCalls == 2);
 
         using var candidate = await GameWindow.OpenAsync("Closing fixture", new(area.Left + 36, area.Top + 48, 490, 390));
         processes.Add(candidate);

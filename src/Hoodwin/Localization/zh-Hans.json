@@ -368,6 +368,7 @@
   "ReadyOpenChat": "请先附加游戏再打开聊天。",
   "AttachBeforeCapture": "请先附加游戏再截图。",
   "AttachedGame": "Hoodwin 已附加 · {0}",
+  "AlreadyAttached": "已附加",
   "FocusAttach": "无法附加。请切换到游戏并重试。",
   "FocusHotkey": "请切换到游戏并先按 {0} 附加。",
   "AttachBeforePaste": "请先附加游戏，再粘贴图像。",

@@ -368,6 +368,7 @@
   "ReadyOpenChat": "채팅을 열기 전에 게임에 연결하세요.",
   "AttachBeforeCapture": "캡처 전에 게임에 연결하세요.",
   "AttachedGame": "Hoodwin 연결됨 · {0}",
+  "AlreadyAttached": "이미 연결되어 있습니다",
   "FocusAttach": "연결 실패. 게임 창을 활성화하고 재시도하세요.",
   "FocusHotkey": "게임을 활성화하고 {0}으로 먼저 연결하세요.",
   "AttachBeforePaste": "이미지를 붙여넣기 전에 게임에 연결하세요.",

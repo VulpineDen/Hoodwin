@@ -368,6 +368,7 @@
   "ReadyOpenChat": "チャットを開く前にゲームに接続してください。",
   "AttachBeforeCapture": "撮影前にゲームに接続してください。",
   "AttachedGame": "Hoodwin 接続済み · {0}",
+  "AlreadyAttached": "すでに接続済みです",
   "FocusAttach": "接続できません。ゲームをアクティブにして再試行してください。",
   "FocusHotkey": "ゲームをアクティブにし、まず {0} で接続してください。",
   "AttachBeforePaste": "画像を貼り付ける前にゲームに接続してください。",
