@@ -10,4 +10,4 @@
 
 ## Pull requests
 
-For a substantial change, open or join an issue first to discuss the approach. Fork the repository, make your change on a branch and open a pull request against the public repository's default branch. Explain what the change does, describe the checks you ran and link the relevant issue if one exists. The [development guide](docs/current/DEVELOPMENT.md) covers local builds and focused verification.
+For a substantial change, open or join an issue first to discuss the approach. Fork the repository, make your change on a branch and open a pull request against the public repository's default branch. Explain what the change does, describe the checks you ran and link the relevant issue if one exists.
