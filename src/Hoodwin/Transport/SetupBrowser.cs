@@ -389,11 +389,11 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public async Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
     {
         const int DiscardPollIntervalMs = 200;
-        if (request.BaselineIds == null) return; // Preparation cannot start before the baseline checkpoint.
+        if (!request.BaselineCaptured) return; // Preparation cannot start before the baseline checkpoint.
         while (true) {
             token.ThrowIfCancellationRequested();
             var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.SubmittedText,
-                conversationId = request.ConversationId, imageName = request.ImageName, baselineIds = request.BaselineIds });
+                conversationId = request.ConversationId, imageName = request.ImageName });
             var json = await ExecuteAsync(BrowserScripts.Service + "(" + payload + ")", token);
             var result = JsonSerializer.Deserialize<JsonElement>(json);
             if (result.GetProperty("state").GetString() == "discarded") return;

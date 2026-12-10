@@ -93,7 +93,7 @@ internal static class Stage3SelfTest
 
         var startupBrowser = new FakeBrowser { PageReady = new() };
         var startupJournal = Path.Combine(directory, "startup-recovery.json");
-        File.WriteAllText(startupJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message", [])));
+        File.WriteAllText(startupJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message")));
         using var startup = ControllerFixture.Create(startupBrowser, store,
             services: new ServiceCoordinator(startupBrowser, Path.Combine(directory, "startup-service.json")),
             conversation: new UserConversation(startupBrowser, startupJournal), manageLifecycle: true);
@@ -166,8 +166,8 @@ internal static class Stage3SelfTest
             if (UploadReady != null) await UploadReady.Task.WaitAsync(token);
             if (FailPreparation) throw new IOException("Simulated upload failure before Send");
             if (!request.MayHaveSent) Sends++;
-            if (Uncertain) { checkpoint(request with { MayHaveSent = true, BaselineIds = [] }); throw new IOException("Simulated uncertain submission"); }
-            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "user" + Sends, BaselineIds = [] });
+            if (Uncertain) { checkpoint(request with { MayHaveSent = true }); throw new IOException("Simulated uncertain submission"); }
+            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "user" + Sends });
             LastProgress = progress;
             if (FirstReplyReady != null)
             {

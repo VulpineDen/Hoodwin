@@ -327,7 +327,7 @@ internal static class ScrollSelfTest
         public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token)
         {
             Sends++; Finish = new(); Progress = progress;
-            checkpoint(request with { MayHaveSent = true, MessageId = "scroll-" + Sends, BaselineIds = [] });
+            checkpoint(request with { MayHaveSent = true, MessageId = "scroll-" + Sends });
             progress("First streamed line"); await Finish.Task.WaitAsync(token);
             return new(request.ConversationId!, "scroll-" + Sends);
         }

@@ -40,8 +40,12 @@ internal sealed class OpenClawAccess(string directory)
         File.WriteAllBytes(path + ".tmp", ProtectedData.Protect(plain, Encoding.UTF8.GetBytes(endpoint.AbsoluteUri), DataProtectionScope.CurrentUser));
         WindowsFileReplacement.Commit(path);
     }
-    internal void SaveCredential(Uri endpoint, string kind, string value) =>
-        Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [kind] = value }));
+    readonly object authorizationGate = new();
+    internal void SaveCredential(Uri endpoint, string kind, string value)
+    {
+        lock (authorizationGate)
+            Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [kind] = value }));
+    }
 
     internal bool RequiresSignIn(Uri endpoint) => File.Exists(PathFor(endpoint, "signed-out"));
     internal void CompleteSignIn(Uri endpoint)
@@ -54,19 +58,34 @@ internal sealed class OpenClawAccess(string directory)
         // Keep this Gateway's device identity. A trusted device can receive a new
         // grant without a password, so automatic checks must await explicit sign-in.
         var path = PathFor(endpoint, "authorization");
-        File.Delete(path);
-        File.Delete(path + ".tmp");
-        File.WriteAllText(PathFor(endpoint, "signed-out"), "");
+        lock (authorizationGate)
+        {
+            File.Delete(path);
+            File.Delete(path + ".tmp");
+            File.WriteAllText(PathFor(endpoint, "signed-out"), "");
+        }
     }
 
     static string Base64Url(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     Dictionary<string, string>? Credentials(Uri endpoint)
     {
-        if (Read(endpoint, "authorization") is not { } stored) return null;
-        var auth = JsonSerializer.Deserialize<Dictionary<string, string>>(stored);
-        auth?.Remove("bootstrapToken"); // Earlier builds could save a one-time pairing credential.
-        return auth is { Count: > 0 } ? auth : null;
+        lock (authorizationGate)
+        {
+            if (Read(endpoint, "authorization") is not { } stored) return null;
+            var auth = JsonSerializer.Deserialize<Dictionary<string, string>>(stored);
+            if (auth != null && auth.Remove("bootstrapToken"))
+            {
+                if (auth.Count > 0) Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(auth));
+                else
+                {
+                    var path = PathFor(endpoint, "authorization");
+                    File.Delete(path + ".tmp");
+                    File.Delete(path);
+                }
+            }
+            return auth is { Count: > 0 } ? auth : null;
+        }
     }
 
     internal string? MediaCredential(Uri endpoint)

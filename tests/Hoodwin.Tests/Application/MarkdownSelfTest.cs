@@ -141,14 +141,12 @@ internal static class MarkdownSelfTest
             await core.ExecuteScriptAsync("delete window.__hoodwinActiveExchange;document.querySelector('main').innerHTML=" + JsonSerializer.Serialize(initial) +
                 ";document.querySelector('#prompt-textarea').replaceChildren();window.markdownSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.markdownSends++;document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(submitted) + ")}");
             var operationId = Guid.NewGuid().ToString("N");
-            string[]? baselineIds = null;
             async Task<JsonElement> Call(string action, bool mayHaveSent = false, string? messageId = null) {
-                var payload = JsonSerializer.Serialize(new { action, operationId, mayHaveSent, id = "fixture", text = "Question", conversationId = Chat, messageId, kind, baselineIds });
+                var payload = JsonSerializer.Serialize(new { action, operationId, mayHaveSent, id = "fixture", text = "Question", conversationId = Chat, messageId, kind });
                 return JsonSerializer.Deserialize<JsonElement>(await core.ExecuteScriptAsync(adapter + "(" + payload + ")"));
             }
             var baseline = await Call("inspect");
             if (baseline.GetProperty("state").GetString() != "baseline") throw new IOException("Markdown fixture did not establish an active baseline.");
-            baselineIds = baseline.GetProperty("ids").EnumerateArray().Select(value => value.GetString()!).ToArray();
             if ((await Call("prepare")).GetProperty("state").GetString() != "prepared") throw new IOException("Markdown fixture did not prepare its current send.");
             if ((await Call("send")).GetProperty("state").GetString() != "clicked") throw new IOException("Markdown fixture did not click its current Send.");
             var anchored = await Call("inspect", mayHaveSent: true);

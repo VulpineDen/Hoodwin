@@ -263,7 +263,7 @@ internal static class ReconnectSelfTest
     static (ServiceRequest Service, ServiceRequest User) SeedPending(string folder)
     {
         var service = new ServiceRequest(Guid.NewGuid().ToString("N"), "game", "old-fixture-session:0", "Synthetic old handshake", Chat, true);
-        var user = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic persisted question", Chat, true, "old-user-message", []);
+        var user = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic persisted question", Chat, true, "old-user-message");
         File.WriteAllText(Path.Combine(folder, "service.json"), JsonSerializer.Serialize(new ServiceJournal {
             Pending = service, GameChat = Chat, GameContext = service.ContextKey,
             Endings = [new(service.ContextKey, "old-fixture-session", "old-fixture-game", Chat)]
@@ -344,7 +344,7 @@ internal static class ReconnectSelfTest
         {
             UserCalls++;
             if (!request.MayHaveSent) UserSends++;
-            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture", BaselineIds = [] });
+            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture" });
             progress(new("Partial fixture response", []));
             try { if (UserGate != null) await UserGate.Task.WaitAsync(token); }
             catch (OperationCanceledException) { UserCancellations++; throw; }

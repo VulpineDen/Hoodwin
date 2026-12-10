@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 
 internal static class OpenClawChecks
 {
@@ -41,6 +43,9 @@ internal static class OpenClawChecks
             Require("An unpaired device receives actionable authorization status", controller.PickerSignInRequired && controller.PickerMessage.Contains("Approve"));
             Require("A legacy bootstrap credential is omitted when the picker connects", gateway.Calls.Last(c => c.Method == "connect")
                 .Args.Member("auth").ValueKind == JsonValueKind.Undefined);
+#if HOODWIN_DATA_MINIMIZATION
+            CheckCredentialMigration(directory, gateway.Url, Require);
+#endif
             gateway.Mode = "no-custody"; await Browse(target);
             Require("Missing input custody blocks selection", !controller.PickerReady && controller.PickerMessage.Contains("custody"));
             gateway.Mode = "one-agent"; await Browse(target with { AgentId = null });
@@ -291,6 +296,39 @@ internal static class OpenClawChecks
         }
         finally { await controller.PrepareExitAsync(); controller.Dispose(); }
     }
+#if HOODWIN_DATA_MINIMIZATION
+    static void CheckCredentialMigration(string directory, Uri endpoint, Action<string, bool> check)
+    {
+        var entropy = Encoding.UTF8.GetBytes(endpoint.AbsoluteUri);
+        var endpointFolder = Path.Combine(directory, "openclaw", Convert.ToHexString(SHA256.HashData(entropy)));
+        var grant = Path.Combine(endpointFolder, "authorization");
+        var key = Path.Combine(endpointFolder, "signing-key");
+        check("Consuming the bootstrap-only fixture removes its old grant and retains the device key", !File.Exists(grant) && File.Exists(key));
+        var originalKey = File.ReadAllBytes(key);
+        var other = new Uri("wss://other.invalid/");
+        var access = new OpenClawAccess(directory);
+        access.SaveCredential(other, "token", "other-fixture-token");
+        var mixed = JsonSerializer.SerializeToUtf8Bytes(new { bootstrapToken = "old-fixture", token = "valid-fixture" });
+        var original = ProtectedData.Protect(mixed, entropy, DataProtectionScope.CurrentUser);
+        File.WriteAllBytes(grant, original);
+        var challenge = JsonSerializer.SerializeToElement(new { nonce = "fixture-nonce", ts = 1 });
+        bool writeFailed = false;
+        using (var locked = File.Open(grant + ".tmp", FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            try { access.Connect(endpoint, challenge); } catch (IOException) { writeFailed = true; }
+        }
+        check("A failed migration leaves the original protected grant available for retry", writeFailed && File.ReadAllBytes(grant).SequenceEqual(original));
+        var frame = JsonSerializer.SerializeToElement(access.Connect(endpoint, challenge));
+        var clean = ProtectedData.Unprotect(File.ReadAllBytes(grant), entropy, DataProtectionScope.CurrentUser);
+        using var disk = JsonDocument.Parse(clean);
+        check("A retry removes only the obsolete field from disk and the connect frame", disk.RootElement.EnumerateObject().Count() == 1 &&
+            disk.RootElement.Field("token") == "valid-fixture" && frame.Member("auth").GetRawText() == disk.RootElement.GetRawText());
+        var reopened = new OpenClawAccess(directory);
+        check("Restart preserves the usable grant, signing key and other endpoint", reopened.MediaCredential(endpoint) == "valid-fixture" &&
+            File.ReadAllBytes(key).SequenceEqual(originalKey) && reopened.MediaCredential(other) == "other-fixture-token");
+        File.Delete(grant); // Restore the synthetic pairing scenario.
+    }
+#endif
     internal static async Task Until(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));

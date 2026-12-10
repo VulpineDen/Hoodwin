@@ -78,7 +78,7 @@ internal sealed partial class SetupBrowser
             while (true)
             {
                 var result = await EvaluateAsync("inspect");
-                if (ReadBaseline(result))
+                if (CheckpointBaseline())
                 {
                     continue;
                 }
@@ -169,7 +169,7 @@ internal sealed partial class SetupBrowser
                 replaceDraftKey = action == "prepare" ? _current.ReplaceDraftKey : null,
                 introductionMessageId = _current.IntroductionMessageId,
                 conversationId = _current.ConversationId, messageId = _current.MessageId,
-                kind = _current.Kind, baselineIds = _current.BaselineIds, receivedImages = _media.Received,
+                kind = _current.Kind, receivedImages = _media.Received,
                 imageName = _current.ImageName, imageMime = _current.ImageMime ?? "image/png",
                 imageData = action == "prepare" && _current.ImageBytes != null ? Convert.ToBase64String(_current.ImageBytes) : null
             });
@@ -214,7 +214,7 @@ internal sealed partial class SetupBrowser
             return result;
         }
 
-        private bool ReadBaseline(JsonElement result)
+        private bool CheckpointBaseline()
         {
             if (_adapterState != "baseline")
             {
@@ -224,8 +224,7 @@ internal sealed partial class SetupBrowser
             {
                 throw Failure("missing_baseline", UiMessage.Resource("MissingBaseline"));
             }
-            var ids = result.GetProperty("ids").EnumerateArray().Select(id => id.GetString()!).ToArray();
-            _current = _current with { BaselineIds = ids };
+            _current = _current with { BaselineCaptured = true };
             SaveCheckpoint(_current);
             return true;
         }

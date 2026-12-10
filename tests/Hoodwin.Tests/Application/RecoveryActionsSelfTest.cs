@@ -9,12 +9,30 @@ internal static class RecoveryActionsSelfTest
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("recovery actions: " + name, pass);
+#if HOODWIN_DATA_MINIMIZATION
+        CheckManualEventLog(NewFolder(directory), check);
+#endif
 
         var restartFolder = NewFolder(directory);
         var missingService = SeedService(restartFolder, "game");
+#if HOODWIN_DATA_MINIMIZATION
+        var oldJournalPath = Path.Combine(restartFolder, "service.json");
+        var oldJournal = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(oldJournalPath))!;
+        oldJournal["Pending"]!["BaselineIds"] = new System.Text.Json.Nodes.JsonArray("old-private-message-id");
+        File.WriteAllText(oldJournalPath, oldJournal.ToJsonString());
+        var oldUser = JsonSerializer.SerializeToNode(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Fixture text", Chat, true))!;
+        oldUser["BaselineIds"] = new System.Text.Json.Nodes.JsonArray();
+        File.WriteAllText(Path.Combine(restartFolder, "user.json"), oldUser.ToJsonString());
+#endif
         using (var f = new Fixture(restartFolder)) {
             await f.Controller.StartAsync();
             using var record = ReadRecord(f.Controller);
+#if HOODWIN_DATA_MINIMIZATION
+            Check("restart migrates populated and empty legacy arrays to readiness flags without copying old IDs",
+                record.RootElement.GetProperty("ServiceJournal").GetProperty("Pending").GetProperty("BaselineCaptured").GetBoolean() &&
+                record.RootElement.GetProperty("UserRequest").GetProperty("BaselineCaptured").GetBoolean() &&
+                !record.RootElement.GetRawText().Contains("BaselineIds") && !record.RootElement.GetRawText().Contains("old-private-message-id"));
+#endif
             Check("startup preserves the interrupted service locally without looking up its old response",
                 record.RootElement.GetProperty("ServiceJournal").GetProperty("Pending").GetProperty("Id").GetString() == missingService.Id &&
                 f.Services.Pending == null && f.Controller.State == ConnectionState.Idle && f.Controller.CanOpenChatPicker &&
@@ -147,7 +165,7 @@ internal static class RecoveryActionsSelfTest
 
         var partialFolder = NewFolder(directory);
         var partialService = SeedService(partialFolder, "game_end", withEnding: true);
-        var partialUser = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic dual-journal pending question", Chat, true, "pending-user", []);
+        var partialUser = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic dual-journal pending question", Chat, true, "pending-user");
         File.WriteAllText(Path.Combine(partialFolder, "user.json"), JsonSerializer.Serialize(partialUser));
         using (var f = new Fixture(partialFolder)) {
             using (var heldJournal = new FileStream(Path.Combine(partialFolder, "user.json"), FileMode.Open, FileAccess.Read, FileShare.Read)) {
@@ -182,6 +200,36 @@ internal static class RecoveryActionsSelfTest
         }
     }
 
+#if HOODWIN_DATA_MINIMIZATION
+    static void CheckManualEventLog(string root, Action<string, bool> check)
+    {
+        const int fileLimit = 256 * 1024;
+        var evidence = Directory.CreateDirectory(Path.Combine(root, "manual-transport", "transport-evidence")).FullName;
+        var path = Path.Combine(evidence, "events.jsonl");
+        var latestResult = Path.Combine(evidence, "last-result.json");
+        var latestReply = Path.Combine(root, "manual-transport", "last-reply.txt");
+        File.WriteAllText(latestResult, "{}");
+        File.WriteAllText(latestReply, "fixture reply");
+        var padding = new string('x', 4000);
+        using (var legacy = File.CreateText(path))
+        {
+            for (int i = 0; i < 130; i++) legacy.WriteLine(JsonSerializer.Serialize(new { i, padding }));
+            legacy.Write("{\"partial\":");
+        }
+        int[] ReadIds(string file) => File.ReadLines(file).Select(line => JsonSerializer.Deserialize<JsonElement>(line).GetProperty("i").GetInt32()).ToArray();
+        ManualTransportLog.Append(evidence, new { i = 130, padding });
+        var files = new[] { path + ".previous", path };
+        var migrated = files.Where(File.Exists).SelectMany(ReadIds).ToArray();
+        check("Manual events migrate an oversized legacy log to complete recent records", migrated.First() > 0 && migrated.Last() == 130 &&
+            migrated.SequenceEqual(Enumerable.Range(migrated.First(), migrated.Length)) && files.Where(File.Exists).All(f => new FileInfo(f).Length <= fileLimit));
+        for (int i = 131; i < 310; i++) ManualTransportLog.Append(evidence, new { i, padding });
+        var rotated = files.SelectMany(ReadIds).ToArray();
+        check("Repeated rotation bounds both event logs and preserves the latest complete events", files.All(f => new FileInfo(f).Length <= fileLimit) &&
+            rotated.First() > 130 && rotated.Last() == 309 && rotated.SequenceEqual(Enumerable.Range(rotated.First(), rotated.Length)));
+        check("Rotating the event log preserves the latest manual result and reply", File.ReadAllText(latestResult) == "{}" &&
+            File.ReadAllText(latestReply) == "fixture reply" && Directory.GetFiles(evidence).Length == 3);
+    }
+#endif
     static string NewFolder(string directory)
     {
         var folder = Path.Combine(directory, "recovery-actions-" + Guid.NewGuid().ToString("N"));
@@ -247,7 +295,7 @@ internal static class RecoveryActionsSelfTest
         public Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token)
         {
             if (!request.MayHaveSent) UserSends++; else UserRecoveries++;
-            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture", BaselineIds = [], ImageBytes = null });
+            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture", ImageBytes = null });
             progress(new("Partial fixture response", [new("received-fixture", "ready", Pixels)]));
             throw new IOException("Synthetic interrupted ordinary response.");
         }

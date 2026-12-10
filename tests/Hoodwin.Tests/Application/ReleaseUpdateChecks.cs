@@ -11,11 +11,12 @@ internal static partial class LauncherChecks
     internal static readonly HttpClient EmptyReleaseFeed = new(new ReleaseFeed());
     sealed class ReleaseFeed : HttpMessageHandler
     {
-        public readonly List<Uri?> Requests = [];
+        public readonly List<(HttpMethod Method, Uri? Uri, string[] Headers, bool HasContent)> Requests = [];
         public Func<Task<HttpResponseMessage>> Respond = () => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Requests.Add(request.RequestUri);
+            var headers = request.Headers.SelectMany(header => header.Value.Select(value => header.Key + ": " + value)).Order().ToArray();
+            Requests.Add((request.Method, request.RequestUri, headers, request.Content != null));
             return Respond().WaitAsync(token);
         }
     }
@@ -170,7 +171,13 @@ internal static partial class LauncherChecks
         int requests = feed.Requests.Count;
         await new ReleaseUpdates(root, http).CheckAsync(CancellationToken.None);
         check("A restart respects rate limiting and every request targets the single Latest endpoint", feed.Requests.Count == requests &&
-            feed.Requests.All(uri => uri?.AbsoluteUri == "https://api.github.com/repos/VulpineDen/Hoodwin/releases/latest"));
+            feed.Requests.All(request => request.Uri?.AbsoluteUri == "https://api.github.com/repos/VulpineDen/Hoodwin/releases/latest"));
+#if HOODWIN_DATA_MINIMIZATION
+        check("Scheduled and manual GETs have no body, credentials or installed version in any header or URL",
+            feed.Requests.Count >= 2 && feed.Requests.All(request => request.Method == HttpMethod.Get && !request.HasContent &&
+                request.Uri?.AbsoluteUri == "https://api.github.com/repos/VulpineDen/Hoodwin/releases/latest" &&
+                request.Headers.SequenceEqual(["Accept: application/vnd.github+json", "User-Agent: Hoodwin"])));
+#endif
         popup.Close();
         run.Window.Activate();
     }

@@ -58,7 +58,7 @@
         conversationId:p.conversationId, baseline:new Set(baseline), boundaryId:baseline.at(-1) ?? null,
         sent:false, messageId:null
       };
-      return {state:'baseline', ids:[...operation.baseline]};
+      return {state:'baseline'};
     }
     if (operation.leftNewChat) return {state:'error', reason:'wrong_chat'};
     if (operation.requestId !== p.id || operation.kind !== p.kind || operation.text !== p.text ||

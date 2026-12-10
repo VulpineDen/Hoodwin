@@ -389,6 +389,9 @@ internal sealed class WebViewHarness : Form
 
         var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png")
             { ImageBytes = png, GeneratedPrefix = "[Hoodwin | game=Cyberpunk2077]" };
+        // A cancelled token would throw immediately if discard entered the browser loop.
+        await host.DiscardUserDraftAsync(cancelRequest, new CancellationToken(canceled: true));
+        Check("discard before the preparation checkpoint never enters the browser", await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
         ServiceRequest? cancelled = null;
         using (var cancel = new CancellationTokenSource(150)) {
             try { await host.SendUserAsync(cancelRequest, value => cancelled = value, _ => { }, cancel.Token); }
@@ -417,14 +420,20 @@ internal sealed class WebViewHarness : Form
         using var bitmap = new Bitmap(2, 2); using var output = new MemoryStream(); bitmap.Save(output, System.Drawing.Imaging.ImageFormat.Png);
         var data = Convert.ToBase64String(output.ToArray());
         var operationId = Guid.NewGuid().ToString("N");
-        var payload = new { id = "image-fixture", kind = "user", conversationId = chat, messageId = (string?)null, text = "", imageName = "hoodwin-image-fixture.png", imageData = data, baselineIds = new[] { "old-image" } };
+        var payload = new { id = "image-fixture", kind = "user", conversationId = chat, messageId = (string?)null, text = "", imageName = "hoodwin-image-fixture.png", imageData = data };
         async Task<JsonElement> Call(string action, object? value = null) {
             var fields = JsonSerializer.SerializeToElement(value ?? payload).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value); fields["action"] = action; fields["operationId"] = operationId;
             return JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(fields) + ")"));
         }
         void Check(string name, bool pass) { results.Add(new { name = "stage 5 DOM: " + name, pass }); if (!pass) throw new Exception(name); }
         await Eval("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='old-image'><img src='x'></div></main><form><div id='prompt-textarea' contenteditable='true'></div><input type='file' accept='image/png'><button type='button' data-testid='send-button'>Send</button></form>") + ";history.replaceState({},'', '/c/" + chat + "');delete window.__hoodwinUpload;window.clicks=0;document.querySelector('button').onclick=()=>window.clicks++;");
-        Check("image baseline reads only existing IDs before preparation", (await Call("inspect")).GetProperty("ids")[0].GetString() == "old-image");
+        var baseline = await Call("inspect");
+        Check("image baseline is ready before preparation", baseline.GetProperty("state").GetString() == "baseline");
+#if HOODWIN_DATA_MINIMIZATION
+        Check("image baseline exposes no prior message IDs to the host", baseline.EnumerateObject().Count() == 1);
+#else
+        Check("image baseline identifies the mounted user message", baseline.GetProperty("ids")[0].GetString() == "old-image");
+#endif
         Check("old image-only turn cannot confirm a new send", (await Call("inspect")).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('#prompt-textarea').innerText='Keep draft'");
         Check("image preparation preserves unrelated text", (await Call("prepare")).GetProperty("reason").GetString() == "existing_draft");
@@ -449,7 +458,7 @@ internal sealed class WebViewHarness : Form
         Check("image completion requires own final controls and stopped generation", (await Call("inspect")).GetProperty("state").GetString() == "complete");
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend','<div data-message-author-role=user data-message-id=later-image><img src=x></div>')");
         Check("established image ownership does not switch to a later image", (await Call("inspect")).GetProperty("messageId").GetString() == "new-image");
-        var anchored = new { payload.id, payload.kind, payload.conversationId, messageId = "new-image", payload.text, payload.imageName, payload.baselineIds };
+        var anchored = new { payload.id, payload.kind, payload.conversationId, messageId = "new-image", payload.text, payload.imageName };
         Check("exact active image ID ignores later images", (await Call("inspect", anchored)).GetProperty("text").GetString() == "Partial image answer");
         await Eval("let media=document.createElement('img');media.src='data:image/png;base64," + data + "';Object.defineProperty(media,'complete',{get:()=>false});document.querySelector('.markdown').append(media)");
         var loading = await Call("inspect", anchored);
@@ -539,9 +548,15 @@ internal sealed class WebViewHarness : Form
         Check("later answer cannot complete the first turn", (await Call("inspect")).GetProperty("state").GetString() == "error");
         Check("inspection of old receipt does not click send", await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "2");
         void UserCheck(string name, bool pass) { results.Add(new { name = "stage 3: " + name, pass }); if (!pass) throw new Exception(name); }
-        var ordinary = new { id = "ordinary", kind = "user", conversationId = id, messageId = (string?)null, text = "Same text\r\nline", baselineIds = new[] { "old-user" } };
+        var ordinary = new { id = "ordinary", kind = "user", conversationId = id, messageId = (string?)null, text = "Same text\r\nline" };
         await Eval("document.querySelector('main').innerHTML=" + JsonSerializer.Serialize("<div data-turn-key='old'><div data-message-author-role='user' data-message-id='old-user'>Same text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Old answer</div></div><button data-testid='copy-turn-action-button'>Copy</button></div>"));
-        UserCheck("ordinary baseline is captured before preparation", (await Call("inspect", new { id = "ordinary", kind = "user", conversationId = id, text = ordinary.text })).GetProperty("ids")[0].GetString() == "old-user");
+        var baseline = await Call("inspect", ordinary);
+        UserCheck("ordinary baseline is ready before preparation", baseline.GetProperty("state").GetString() == "baseline");
+#if HOODWIN_DATA_MINIMIZATION
+        UserCheck("ordinary baseline exposes no prior message IDs to the host", baseline.EnumerateObject().Count() == 1);
+#else
+        UserCheck("ordinary baseline identifies the mounted user message", baseline.GetProperty("ids")[0].GetString() == "old-user");
+#endif
         UserCheck("identical prior message cannot satisfy a new ordinary send", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('[role=textbox]').replaceChildren()");
         await Call("prepare", ordinary); await Call("send", ordinary);
@@ -554,7 +569,7 @@ internal sealed class WebViewHarness : Form
         UserCheck("ordinary completion does not require a service acknowledgement", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "complete");
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize("<div data-turn-key='later'><div data-message-author-role='user' data-message-id='later-user'>Same text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Later answer</div></div><button data-testid='copy-turn-action-button'>Copy</button></div>") + ")");
         UserCheck("active ownership remains on its original ID after later repeated text", (await Call("inspect", ordinary)).GetProperty("messageId").GetString() == "new-user");
-        var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text, baselineIds = ordinary.baselineIds };
+        var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text };
         UserCheck("active message ID cannot use a later answer", (await Call("inspect", anchored)).GetProperty("text").GetString() == "Partial\nresponse");
         await Eval("document.querySelector('[data-turn-key=later]').insertAdjacentHTML('beforeend','<div data-testid=image-gen-loading-game-board>Game</div>')");
         var media = new ResponseMedia();
@@ -588,7 +603,7 @@ internal sealed class WebViewHarness : Form
             await Call("inspect", null); await Call("prepare", null); await Call("send", null); await Call("inspect", null);
             if (suffix.Length != 0) await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(suffix) + ")");
         }
-        async Task<JsonElement> Call(string action = "inspect", string? anchor = "own", string conversation = chat) => JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(new { action, operationId, kind = "user", id = "comparison", conversationId = conversation, messageId = anchor, text = "Image comment", baselineIds = Array.Empty<string>() }) + ")"));
+        async Task<JsonElement> Call(string action = "inspect", string? anchor = "own", string conversation = chat) => JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(new { action, operationId, kind = "user", id = "comparison", conversationId = conversation, messageId = anchor, text = "Image comment" }) + ")"));
         void Check(string name, bool pass) { results.Add(new { name = "comparison: " + name, pass }); if (!pass) throw new Exception(name); }
         await ResetComparison();
         var found = await Call();

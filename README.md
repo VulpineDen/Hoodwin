@@ -48,6 +48,25 @@
 
 Hoodwin was built following [AAD Revision 1](docs/AAD/README.md).
 
+## Privacy & Your Data
+
+What Hoodwin does:
+
+- Sends the messages and screenshots you submit to your selected provider.
+- Receives and displays responses directly in your game.
+- Stores conversation history on your computer by default. In Preferences, you can turn off future saving or clear the saved history.
+
+What Hoodwin doesn't do:
+
+- Read through other chats to build your Hoodwin history.
+- Search your personal folders or import history from your regular browser.
+- Back up your saved conversations or settings to an external service.
+- Collect or send usage analytics or telemetry about how you use Hoodwin.
+
+Your selected provider receives your messages and images, the game's process name with each submission, and service messages when you connect. Its privacy policy applies. Hoodwin also checks GitHub for updates and can fetch images from sites linked in replies.
+
+[Read the full Privacy Policy](PRIVACY.md)
+
 ## Feature roadmap
 
 - [ ] Text-to-speech and speech-to-text

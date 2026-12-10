@@ -254,7 +254,7 @@ internal static class RecoveryChecks
         public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token) {
             interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (InterruptUser && BeforeSend) { await interrupted.Task; throw new BrowserFailureException("Injected pre-send failure"); }
-            if (!request.MayHaveSent) { UserSends++; checkpoint(request with { MayHaveSent = true, BaselineIds = [] }); }
+            if (!request.MayHaveSent) { UserSends++; checkpoint(request with { MayHaveSent = true }); }
             if (InterruptUser) { await interrupted.Task; throw new BrowserFailureException("Injected uncertain send"); }
             progress(new("Recovered\nanswer", [], true));
             return new(Chat, "ordinary");

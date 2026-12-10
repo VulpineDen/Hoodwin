@@ -50,8 +50,7 @@ internal sealed class NovaForm : HoodwinForm
     static string Json(object? value) => JsonSerializer.Serialize(value);
     void Log(string name, object? data = null)
     {
-        Directory.CreateDirectory(EvidenceDir);
-        File.AppendAllText(Path.Combine(EvidenceDir, "events.jsonl"), Json(new { utc = DateTime.UtcNow, name, testId, data }) + Environment.NewLine);
+        ManualTransportLog.Append(EvidenceDir, new { utc = DateTime.UtcNow, name, testId, data });
     }
     Button Button(string text, EventHandler action)
     {

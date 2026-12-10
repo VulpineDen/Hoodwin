@@ -71,10 +71,35 @@ internal static class Stage2SelfTest
         check("stage 3: explicit reattachment after restart reuses lifetime", restart.Current?.Id == session?.Id);
         source.Items = [cp with { StartedUtc = 2 }]; games.Poll();
         check("stage 3: PID reuse invalidates old attachment", games.Current == null);
+#if HOODWIN_DATA_MINIMIZATION
+        check("PID reuse immediately retires the old identity from disk", !File.ReadAllText(gamePath).Contains(session!.Id));
+#endif
         games.Attach(source.Items[0]);
         check("stage 3: explicit PID reuse gets a new session", games.Current?.Id != session?.Id);
         source.Items = []; games.Poll();
         check("stage 3: target exit detaches", games.Current == null);
+#if HOODWIN_DATA_MINIMIZATION
+        check("observed process exit removes the last disk mapping", JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(gamePath))!.Sessions.Count == 0);
+        source.Items = [cp, dota];
+        games.Attach(cp);
+        var livingSession = games.Current;
+        games.Attach(dota);
+        source.Items = [cp];
+        games.Detach(notifyLegacy: false);
+        check("loss reported by the overlay prunes only the exited process", JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(gamePath))!.Sessions.SequenceEqual([livingSession!]));
+        source.Items = [cp, dota];
+        games.Attach(dota);
+        games.Detach();
+        source.Inaccessible = cp.Pid;
+        source.Items = [];
+        var reopened = new GameSessions(source, gamePath);
+        reopened.Poll();
+        check("startup removes exited games and preserves inaccessible identities", JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(gamePath))!.Sessions.SequenceEqual([livingSession!]));
+        source.Inaccessible = null;
+        source.Items = [cp];
+        reopened.Attach(cp);
+        check("same process reattaches with its original identity after an inaccessible startup", reopened.Current == livingSession);
+#endif
         File.WriteAllText(gamePath, JsonSerializer.Serialize(new { Names = new { Cyberpunk2077 = "Old manual name" }, SelectedProcess = cp.Key, Sessions = new[] { session } }));
         source.Items = [cp]; var migrated = new GameSessions(source, gamePath); migrated.Poll(); migrated.Attach(cp);
         check("stage 3: legacy manual mappings cannot override process label", migrated.Current?.Name == "Cyberpunk2077");
@@ -83,6 +108,10 @@ internal static class Stage2SelfTest
     sealed class FakeProcesses : IGameProcesses
     {
         public GameProcess[] Items = [];
+#if HOODWIN_DATA_MINIMIZATION
+        public int? Inaccessible;
+        public bool? Matches(int pid, string key) => pid == Inaccessible ? null : Find(pid)?.Key == key;
+#endif
         public GameProcess? Find(int pid) => Items.FirstOrDefault(p => p.Pid == pid);
     }
     sealed class FakeService : IServiceBrowser

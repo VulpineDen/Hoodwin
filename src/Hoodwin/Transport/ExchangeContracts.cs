@@ -1,7 +1,16 @@
 internal sealed record ServiceRequest(string Id, string Kind, string ContextKey, string Text,
-    string? ConversationId, bool MayHaveSent = false, string? MessageId = null, IReadOnlyList<string>? BaselineIds = null,
+    string? ConversationId, bool MayHaveSent = false, string? MessageId = null,
     string? ImageName = null, string? ImageMime = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BaselineCaptured { get; init; }
+    // Older receipts stored an array, including an empty array for a new conversation.
+    // Only its presence matters when loading those receipts.
+    [System.Text.Json.Serialization.JsonPropertyName("BaselineIds")]
+    public System.Text.Json.JsonElement LegacyBaseline
+    {
+        init { if (value.ValueKind == System.Text.Json.JsonValueKind.Array) BaselineCaptured = true; }
+    }
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? OpenClawSessionId { get; init; }

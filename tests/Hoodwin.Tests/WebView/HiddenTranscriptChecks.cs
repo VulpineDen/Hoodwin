@@ -64,6 +64,14 @@ internal static class HiddenTranscriptChecks
         check("hidden repeated text binds only the active new ID without reading old text", receipt.MessageId == "new-user" &&
             latest.MessageId == "new-user" && response is { Text: "Current answer\nsecond line", GenerationComplete: true } &&
             await fixture.SendCount() == 1 && await fixture.HistoryReads() == 0);
+#if HOODWIN_DATA_MINIMIZATION
+        foreach (var checkpoint in new[] { latestService, latest })
+        {
+            string json = JsonSerializer.Serialize(checkpoint);
+            check(checkpoint.Kind + " receipt records readiness without previous message IDs",
+                checkpoint.BaselineCaptured && !json.Contains("old-user") && !json.Contains("BaselineIds"));
+        }
+#endif
 
         check("final receipt releases the page token and cached pixels",
             (await fixture.Eval("!window.__hoodwinActiveExchange && !window.__hoodwinResponseMedia")).GetBoolean());
@@ -408,7 +416,7 @@ internal static class HiddenTranscriptChecks
             var operationId = directOperation;
             return await Eval(adapter + "(" + JsonSerializer.Serialize(new {
                 action, operationId, deadlineUnixMs, mayHaveSent = request.MayHaveSent, id = request.Id, kind = request.Kind, text = request.Text, conversationId = request.ConversationId,
-                messageId = request.MessageId, baselineIds = request.BaselineIds
+                messageId = request.MessageId
             }) + ")");
         }
         public Task<JsonElement> Inspect(ServiceRequest request) => Call("inspect", request);

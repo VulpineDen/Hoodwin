@@ -29,4 +29,7 @@
   <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Application/ReleaseUpdates.cs')">
     <DefineConstants>$(DefineConstants);HOODWIN_RELEASE_UPDATES</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Transport/ManualTransportLog.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_DATA_MINIMIZATION</DefineConstants>
+  </PropertyGroup>
 </Project>

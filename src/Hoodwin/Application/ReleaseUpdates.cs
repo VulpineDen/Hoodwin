@@ -68,7 +68,7 @@ internal sealed class ReleaseUpdates
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, Latest);
-            request.Headers.UserAgent.ParseAdd($"Hoodwin/{running}");
+            request.Headers.UserAgent.ParseAdd("Hoodwin");
             request.Headers.Accept.ParseAdd("application/vnd.github+json");
             using var response = await client.SendAsync(request, token);
             if (response.StatusCode == HttpStatusCode.NotFound) result = new("UpdateNotPublished");

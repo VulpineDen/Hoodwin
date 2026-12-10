@@ -144,7 +144,7 @@ internal static partial class LauncherChecks
                 await first.Controller.PrepareExitAsync();
             }
             File.WriteAllText(Path.Combine(root, "settings.json"), System.Text.Json.JsonSerializer.Serialize(new { ConversationId = Saved }));
-            var interrupted = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Interrupted fixture turn", Saved, true, "fixture-message", []);
+            var interrupted = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Interrupted fixture turn", Saved, true, "fixture-message");
             File.WriteAllText(Path.Combine(root, "user.json"), System.Text.Json.JsonSerializer.Serialize(interrupted));
             using (var upgrade = Launch())
             {
