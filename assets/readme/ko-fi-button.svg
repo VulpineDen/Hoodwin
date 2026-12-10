@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="44" viewBox="0 0 170 44">
+  <rect x="0.75" y="0.75" width="168.5" height="42.5" rx="21.25" fill="#111114" stroke="#595960" stroke-width="1.5"/>
+  <g transform="translate(16 14)">
+    <path d="M11 4h3a2 2 0 0 1 0 4h-3" fill="none" stroke="#ecdde9" stroke-width="1.5"/>
+    <path d="M0 13h16c-1 2-4 3-8 3s-7-1-8-3Z" fill="#c6b0d6"/>
+    <path d="M2 4h11v4.5a5.5 5.5 0 0 1-11 0Z" fill="#ecdde9"/>
+    <ellipse cx="7.5" cy="4" rx="5.5" ry="2.5" fill="#ecdde9"/>
+    <ellipse cx="7.5" cy="4" rx="4.25" ry="1.5" fill="#81503b"/>
+  </g>
+  <text x="40" y="28" fill="#fafafa" font-family="system-ui, 'Segoe UI', sans-serif" font-size="16" font-weight="700">Buy me a coffee</text>
+</svg>

@@ -2,6 +2,7 @@
 <h1 align="center">Hoodwin</h1>
 <p align="center"><strong>Your in-game companion.</strong></p>
 <p align="center">Bring your AI chat into your game. Share what you see and read the reply in the overlay.</p>
+<p align="center"><a href="https://ko-fi.com/hoodwin"><img src="assets/readme/ko-fi-button.svg" width="170" height="44" alt="Buy me a coffee on Ko-fi"></a></p>
 <p align="center">Windows 10 and Windows 11 (x64)<br>Setup installer · Ready-to-run ZIP</p>
 
 | <div align="center">Puzzle help</div> | <div align="center">Crafting</div> | <div align="center">Translation</div> |
