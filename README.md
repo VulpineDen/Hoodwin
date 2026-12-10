@@ -50,10 +50,6 @@
 
 Hoodwin was built following [AAD Revision 1](docs/AAD/README.md).
 
-## Help & Contributions
-
-Use [GitHub Issues](https://github.com/VulpineDen/Hoodwin/issues) to ask questions or report bugs. Read the [contribution guide](CONTRIBUTING.md) to propose a change and the [security policy](SECURITY.md) before sharing diagnostic details.
-
 ## Privacy & Your Data
 
 What Hoodwin does:
@@ -82,6 +78,10 @@ Your selected provider receives your messages and images, the game's process nam
 ## Changelog
 
 [View the changelog](CHANGELOG.md)
+
+## Help & Contributions
+
+Use [GitHub Issues](https://github.com/VulpineDen/Hoodwin/issues) to ask questions or report bugs. Read the [contribution guide](CONTRIBUTING.md) to propose a change and the [security policy](SECURITY.md) before sharing diagnostic details.
 
 ## License
 
