@@ -121,13 +121,13 @@ internal sealed class OverlayController : IDisposable
     async Task AttachAsync(IntPtr foreground)
     {
         if (attaching) return;
-        if (!controller.CanAttach)
+        bool replacingWindow = target != null && target.Handle != foreground;
+        if (!controller.CanAttach && !(replacingWindow && controller.CanSwitchWhileReceiving))
         {
             Notify(UiMessage.Resource("OverlayBusy"));
             return;
         }
         var selected = AttachedWindow.Capture(foreground, processes);
-        bool replacingWindow = target != null && target.Handle != selected.Handle;
         if (target?.Handle == selected.Handle && target.Process.Key == selected.Process.Key)
         {
             CloseChat();

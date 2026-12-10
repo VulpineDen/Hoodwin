@@ -96,11 +96,16 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public bool GameReady => manageLifecycle
         ? _connectionActive && games?.Current != null && (_connecting || HandshakeReady) && _gameError == null
         : State == ConnectionState.Ready && games?.Current is { } game && services?.NeedsGame(Settings.ConversationId, game) == false;
-    public bool CanAttach => _connectionCommandsReady && !SigningOut && !_releasingGame && !_resettingHistory && !_preparingExit && !_reconnecting && !PickerOpen &&
-        conversation?.HistoryBusy != true && conversation?.Pending == null && conversation?.Waiting == null &&
+    bool AttachmentCommandsReady => _connectionCommandsReady && !SigningOut && !_releasingGame && !_resettingHistory &&
+        !EndingApplication && !_reconnecting && !PickerOpen && conversation?.HistoryBusy != true;
+    public bool CanAttach => AttachmentCommandsReady && conversation?.Pending == null && conversation?.Waiting == null &&
         (!Busy || (manageLifecycle && _connecting && _gameSetup == null && !_drainingQueued)) &&
         (!manageLifecycle || (_connectionActive && _accessibleChat != null && _accessibleChat == Settings.ConversationId &&
             !AttemptCancelled && !_cleanupRequested && conversation?.ArchiveNotice == null && (_connecting || HandshakeReady)));
+    internal bool CanSwitchWhileReceiving => AttachmentCommandsReady && manageLifecycle && _gamePageReady && GameReady &&
+        State == ConnectionState.Ready && !GameplayNeedsRecovery && _messageOperation == MessageOperation.Send &&
+        _operation is { IsCancellationRequested: false } &&
+        conversation?.Pending is { MessageId: not null };
     public bool PreparingComposerImage { get; private set; }
     bool HasPendingComposerWork => PreparingComposerImage || conversation?.Waiting != null || conversation?.Pending != null;
     public bool CanChangeTextRender => _settingsLoaded && !HasPendingComposerWork && !_reconnecting &&
@@ -606,7 +611,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         Func<bool>? targetAvailable = null, bool replacingWindow = false)
     {
         if (manageLifecycle) await PollGameAsync();
-        if (!CanAttach || games == null || !Settings.OverlayEnabled) return false;
+        bool keepReceiving = replacingWindow && CanSwitchWhileReceiving;
+        if ((!CanAttach && !keepReceiving) || games == null || !Settings.OverlayEnabled) return false;
         if (!_connecting && services?.Pending != null)
         {
             ConnectionFailed(ConnectionState.ServiceError, UiMessage.Resource("NeedRecovery")); return false;
@@ -622,39 +628,53 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
 
             _resettingHistory = true;
             CheckTarget();
-            bool replacing = games.Current is { } current && (current.ProcessKey != process.Key || replacingWindow);
-            if (replacing) ReleaseGameAttachment();
-            try
+            if (keepReceiving)
             {
-                if (replacing && conversation != null) await conversation.EndSessionAsync();
+                // The verified destination and receipt are shared by both games. Closing the
+                // gameplay channel or resetting history here would interrupt the accepted send.
+                games.Attach(process);
+                _attachmentId = attachment;
+                SessionResourcesReleased?.Invoke();
             }
-            finally
+            else
             {
-                if (manageLifecycle && _gameTouched) await ReleaseGameplayAsync();
+                bool replacing = games.Current is { } current && (current.ProcessKey != process.Key || replacingWindow);
+                if (replacing) ReleaseGameAttachment();
+                try
+                {
+                    if (replacing && conversation != null) await conversation.EndSessionAsync();
+                }
+                finally
+                {
+                    if (manageLifecycle && _gameTouched) await ReleaseGameplayAsync();
+                }
+                if (_reconnecting || EndingApplication) return false;
+                CheckTarget();
+                games.Attach(process);
+                _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
+                _attachmentId = attachment;
+                _gamePageReady = false;
+                _gameError = null;
+                _cancelledQueuedNotice = null;
+                if (!manageLifecycle) services?.RefreshGameIdentity();
+                if (conversation != null) await conversation.BeginSessionAsync();
+                CheckTarget();
+                if (manageLifecycle && HandshakeReady) Set(ConnectionState.Connected);
+                else Changed?.Invoke();
             }
-            if (_reconnecting || EndingApplication) return false;
-            CheckTarget();
-            games.Attach(process);
-            _sessionChatScope = Settings.ConversationId ?? Guid.NewGuid().ToString("D");
-            _attachmentId = attachment;
-            _gamePageReady = false;
-            _gameError = null;
-            _cancelledQueuedNotice = null;
-            if (!manageLifecycle) services?.RefreshGameIdentity();
-            if (conversation != null) await conversation.BeginSessionAsync();
-            CheckTarget();
-            if (manageLifecycle && HandshakeReady) Set(ConnectionState.Connected);
-            else Changed?.Invoke();
         }
         catch (Exception ex)
         {
+            if (keepReceiving && _attachmentId != attachment)
+                throw UiMessage.Resource("AttachError", UiMessage.From(ex)).AsException(text => new InvalidOperationException(text, ex));
             if (_attachmentId == attachment) ReleaseGameAttachment();
             Set(ConnectionState.ServiceError, UiMessage.Resource("AttachError", UiMessage.From(ex))); return false;
         }
         finally { _resettingHistory = false; }
         if (_attachmentId != attachment || _reconnecting || EndingApplication) return false;
         onAttached?.Invoke();
-        if (manageLifecycle)
+        if (keepReceiving) Changed?.Invoke();
+        else if (manageLifecycle)
         {
             await PrepareGameplayAsync(attachment);
             await ContinueLifecycleAsync();

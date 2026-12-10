@@ -159,13 +159,51 @@ internal static class GameSwitchChecks
             await UntilAsync(() => Field<CaptureOperation?>("activeCapture") == null, "B's region selector closes");
         } finally { releaseCapture.TrySetResult(); }
 
+        await AttachAsync(a, Keys.F21);
+        gameplay.User.Pause = true;
+        int releasesBeforeReply = gameplay.Releases;
+        var receiving = controller.SendTextAsync("A's streaming turn");
+        try {
+            await UntilAsync(() => response.IsVisible && feed.Pending?.MessageId != null, "A's streaming popup");
+            var pending = feed.Pending!;
+            Check("A has an acknowledged reply still streaming into its popup", !receiving.IsCompleted &&
+                feed.History.Last().Origin?.Game == a.Identity.Executable);
+
+            await AttachAsync(b, Keys.F21);
+            Check("one Attach switches during streaming and closes A's popup without releasing the receipt", PanelsClosed() &&
+                toast.IsVisible && ToastText() == freshNotice && !receiving.IsCompleted && feed.Pending?.Id == pending.Id &&
+                gameplay.Releases == releasesBeforeReply && !controller.CanSend);
+            await FocusAsync(a.Handle);
+            Check("returning focus to A does not restore its popup", Attached(b) && !response.IsVisible);
+
+            gameplay.User.LastProgress!("First increment with a late update from A");
+            await UntilAsync(() => feed.History.Last().Response.EndsWith("late update from A"), "late reply text in the shared history");
+            var captureWhileReceiving = await CaptureAsync(b);
+            Check("B can capture while late reply text stays in the feed without opening a popup", !receiving.IsCompleted &&
+                captureWhileReceiving.Target.Handle == b.Handle && !response.IsVisible);
+            Call("CancelScreenshot");
+
+            gameplay.User.Release.TrySetResult(true);
+            await receiving.WaitAsync(TimeSpan.FromSeconds(5));
+            Check("the original reply completes once with A's origin and no popup in B", feed.Pending == null &&
+                feed.History.Last() is { Complete: true, Failure: null } completed && completed.Id == pending.Id &&
+                completed.Origin?.Game == a.Identity.Executable && !response.IsVisible && controller.CanSend && gameplay.User.UserCalls == 1);
+        } finally {
+            gameplay.User.Pause = false;
+            gameplay.User.Release.TrySetResult(true);
+        }
+
+        await controller.SendTextAsync("B's own turn");
+        Check("the next explicit send uses B's origin and shows its normal popup", response.IsVisible && gameplay.User.UserCalls == 2 &&
+            feed.History.Last().Origin?.Game == b.Identity.Executable && gameplay.User.LastRequest?.SubmittedText.StartsWith($"[Hoodwin | game={b.Identity.Executable}]") == true);
+
         a.Close();
         await controller.MonitorAsync();
         Check("closing A leaves B attached and usable", Attached(b) && !a.Alive && controller.CanSend);
         await OpenChatAsync(b);
         Hotkey(chat.Handle, Keys.F21);
         await Task.Delay(180);
-        Check("an ineligible foreground overlay leaves B attached", Attached(b) && chat.IsVisible && gameplay.User.UserCalls == 0);
+        Check("an ineligible foreground overlay leaves B attached", Attached(b) && chat.IsVisible && gameplay.User.UserCalls == 2);
 
         using var candidate = await GameWindow.OpenAsync("Closing fixture", new(area.Left + 36, area.Top + 48, 490, 390));
         processes.Add(candidate);
@@ -194,11 +232,7 @@ internal static class GameSwitchChecks
         }
     }
 
-    static async Task FocusAsync(nint window)
-    {
-        Native.SetForegroundWindow(window);
-        await UntilAsync(() => Native.GetForegroundWindow() == window, "fixture foreground");
-    }
+    static Task FocusAsync(nint window) => FixtureForeground.ActivateExternalAsync(window);
 
     static void Hotkey(nint fixture, Keys key)
     {
