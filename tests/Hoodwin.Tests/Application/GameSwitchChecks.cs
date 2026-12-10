@@ -176,6 +176,15 @@ internal static class GameSwitchChecks
             await FocusAsync(a.Handle);
             Check("returning focus to A does not restore its popup", Attached(b) && !response.IsVisible);
 
+            await AttachAsync(a, Keys.F21);
+            await OpenChatAsync(a);
+            gameplay.User.LastProgress!("First increment while the chat is open in A");
+            await UntilAsync(() => chat.IsVisible && feed.History.Last().Response.EndsWith("the chat is open in A"), "reply streaming with A's chat open");
+            await AttachAsync(b, Keys.F21);
+            Check("one Attach switches during streaming with A's chat open and keeps focus in B", PanelsClosed() &&
+                Native.GetForegroundWindow() == b.Handle && !receiving.IsCompleted && feed.Pending?.Id == pending.Id &&
+                gameplay.Releases == releasesBeforeReply);
+
             gameplay.User.LastProgress!("First increment with a late update from A");
             await UntilAsync(() => feed.History.Last().Response.EndsWith("late update from A"), "late reply text in the shared history");
             var captureWhileReceiving = await CaptureAsync(b);
