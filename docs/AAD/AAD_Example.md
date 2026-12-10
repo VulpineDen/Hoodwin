@@ -45,7 +45,7 @@ The provider checks used local fixtures. The engineer accepted the Preferences a
 
 > Accepted the Preferences hints and provider status changes at `cedf65b`. The focused Preferences and launcher checks passed with local fixtures, and full regression is still due on the version candidate.
 
-The engineer brought that result back to the Version Thread. The coordinator checked the recorded revision and working tree, updated `ROADMAP.md` and prepared the next assignment.[^handoff]
+The engineer brought that result back to the Version Thread. The coordinator checked the recorded revision and working tree, updated `ROADMAP.md` and prepared the next assignment.
 
 ## 5. From completed tasks to version 0.8.0
 
@@ -59,6 +59,6 @@ The engineer then authorized the merge into `main` and the release tag. The tag 
 
 The agent traced the status to its source, proposed a shared implementation and tested what players would see during a chat switch. The engineer decided what Hoodwin should say about an untested address and accepted the change against a specific commit. Full regression gave the engineer separate evidence for accepting the version and authorizing the merge.
 
-[Back to the AAD introduction](README.md) · [Read AAD Revision 1](AAD_Revision_1.md)
+> **Author's note.** This case shows one way to apply AAD to a real task. At the engineer's direction, tools can automate passing the assignment to the Task Thread and sending the accepted outcome back to the Version Thread. The engineer still selects the task, starts or reuses the Task Thread, authorizes implementation and decides whether to accept the result.
 
-[^handoff]: This case shows one way to apply AAD to a real task. At the engineer's direction, tools can automate passing the assignment to the Task Thread and sending the accepted outcome back to the Version Thread. The engineer still selects the task, starts or reuses the Task Thread, authorizes implementation and decides whether to accept the result.
+[Back to the AAD introduction](README.md) · [Read AAD Revision 1](AAD_Revision_1.md)
