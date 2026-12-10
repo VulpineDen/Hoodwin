@@ -10,7 +10,7 @@ The coordinator kept two kinds of local records outside Git. Under `docs/version
 
 ## 2. Hand one task to a new chat
 
-When the preceding task was accepted, the coordinator prepared the assignment below. The engineer opened a **Task Thread** and pasted it as the first message. This is a shortened English translation.
+After the engineer accepted the preceding task, the coordinator prepared the next assignment. The engineer opened a **Task Thread** with a message like this.
 
 > This is the Task Thread for GameFox 0.8.0/12. Give Preferences hints a consistent appearance and give the Codex, Hermes and OpenClaw cards the same status line as ChatGPT.
 >
@@ -22,7 +22,7 @@ When the preceding task was accepted, the coordinator prepared the assignment be
 
 The task agent compared all four Preferences tabs. It proposed giving all 25 settings a short hint like the one under **Auto-scroll**, with room for the text to wrap at narrow widths. In the launcher, the agent found that the application already knew the selected provider's status. The orange text that displayed it lived inside the ChatGPT card. Moving that line into the shared layout would make it visible for every provider.
 
-One case needed a decision. If a player edited a gateway address, the status from the old address could mislead them. In the same reply, the engineer settled what the card should say and authorized implementation. This is the English translation.
+One case needed a decision. If a player edited a gateway address, the status from the old address could mislead them. The engineer chose the status text and authorized implementation in the same reply.
 
 > Yes, I confirm the approach. For an edited address, show **Access not checked** until the player presses **Test**. Go ahead with the implementation and run the checks you proposed.
 
