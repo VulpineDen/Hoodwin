@@ -189,6 +189,7 @@
   "TrayStarting": "Hoodwin — startet",
   "AlreadyRunning": "Hoodwin läuft bereits. Öffne es über das Symbol im Infobereich.",
   "ProfileBusy": "Dein Profil wird verwendet. Schließe vor dem Start die andere Kopie.",
+  "ProfileRemovalPending": "Öffne das Hoodwin-Setup erneut, um die Wiederherstellung deines lokalen Profils abzuschließen.",
   "LocalDataError": "Hoodwin konnte den lokalen Datenordner nicht öffnen.",
   "ArchiveSize": "Verlauf: {0:N2} MiB ({1:N0} Bytes)",
   "Retry": "Erneut versuchen",

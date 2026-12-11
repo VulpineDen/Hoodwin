@@ -189,6 +189,7 @@
   "TrayStarting": "Hoodwin — 启动中",
   "AlreadyRunning": "Hoodwin 已在运行。请通过托盘图标打开。",
   "ProfileBusy": "Hoodwin 配置正在使用。请先关闭另一个副本。",
+  "ProfileRemovalPending": "请重新打开 Hoodwin 安装程序，以完成本地个人资料的恢复。",
   "LocalDataError": "Hoodwin 无法打开本地数据文件夹。",
   "ArchiveSize": "已保存记录：{0:N2} MiB（{1:N0} 字节）",
   "Retry": "重试",

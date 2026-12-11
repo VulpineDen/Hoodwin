@@ -150,7 +150,14 @@ try {
     $new = Read-Bundle $NewVersion
     $language = $new.assembly.GetType('Hoodwin.Setup.Language').GetMethod('Suggest',$bindings)
     $player = $new.assembly.GetType('Hoodwin.Setup.Player')
-    $delete = $player.GetMethod('RemoveProfile',$bindings)
+    $removalType = $new.assembly.GetType('Hoodwin.Setup.ProfileRemoval')
+    if ($removalType) {
+        $removal = $removalType.GetConstructor($bindings,$null,[type[]]@([string]),$null).Invoke(@([string]$profile))
+    }
+    function Stage-ProfileRemoval {
+        if ($removalType) { $removalType.GetMethod('Stage',$bindings).Invoke($removal,@([string]$destination)) }
+        else { $player.GetMethod('RemoveProfile',$bindings).Invoke($null,@([string]$profile)) }
+    }
     # Capture the actual command line from the packaged worker without opening the real player's profile.
     $recorder = [IO.Directory]::CreateDirectory((Join-Path $evidence 'language-command')).FullName
     Add-Type -OutputAssembly (Join-Path $recorder 'Hoodwin.exe') -OutputType WindowsApplication -TypeDefinition @'
@@ -247,16 +254,24 @@ public class LanguageCommandRecorder {
         Initialize-FromPackage 'fr' 1 -Confirmed
         Check ((Get-FileHash $settings).Hash -eq $before) 'Failed language change leaves settings intact'
         $busy = $false
-        try { $delete.Invoke($null,[object[]]@([string]$profile)) } catch { $busy = $true }
+        try { Stage-ProfileRemoval } catch { $busy = $true }
         Check ($busy -and (Test-Path $attachment)) 'Busy owner prevents profile deletion'
     } finally { $lease.Dispose() }
     $external = [IO.Directory]::CreateDirectory((Join-Path $evidence 'external-workspace')).FullName
     $externalFile = Join-Path $external 'sentinel.txt'
     [IO.File]::WriteAllText($externalFile,'keep')
     New-Item -ItemType Junction -Path (Join-Path $profile 'workspace-link') -Target $external | Out-Null
+    Stage-ProfileRemoval
+    if ($removalType) {
+        Initialize-FromPackage 'de' 1 -Confirmed
+        Check (!(Test-Path $profile)) 'The packaged initializer leaves a pending profile available for rollback without creating a new root'
+    }
     Action $new PrepareRemoval
-    $delete.Invoke($null,[object[]]@([string]$profile))
     Action $new Commit
+    if ($removalType) {
+        $removalType.GetMethod('Complete',$bindings).Invoke($removal,@())
+        $removalType.GetMethod('Acknowledge',$bindings).Invoke($removal,@([string]$destination))
+    }
     Check (!(Test-Path $profile) -and !(Test-Path (Join-Path $app 'Hoodwin.exe'))) 'Delete removal clears only the synthetic profile and runtime'
     Check ((Get-Content $externalFile) -eq 'keep' -and (Get-Content $unrelated) -eq 'keep') 'External workspace and unrelated install-directory file survive'
     $ipcRoot = Join-Path $evidence 'worker-process'

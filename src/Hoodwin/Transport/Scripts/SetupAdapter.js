@@ -52,7 +52,7 @@
   snapshot.waitingForThread = state === 'signedIn' && location.pathname.startsWith('/c/') &&
     !document.querySelector(threadMarker);
   if (metadataOnly) return snapshot;
-  const text = editor?.innerText || editor?.value || '';
+  const text = editor instanceof HTMLTextAreaElement ? editor.value : editor?.innerText || '';
   const attachment = [...document.querySelectorAll('input[type="file"]')].some(e => e.files?.length > 0) ||
     !!editor?.closest('form')?.querySelector('img');
   const draft = !!text.trim() || attachment;
@@ -61,8 +61,8 @@
   const possibleIntroduction = !attachment && location.pathname === '/' && text.trimStart().startsWith('This chat is dedicated to Hoodwin.');
   if (id || possibleIntroduction) {
     let snapshot = window.__hoodwinHomeDraft;
-    if (!snapshot || snapshot.editor !== editor || snapshot.text !== text) {
-      snapshot = window.__hoodwinHomeDraft = { key:crypto.randomUUID(), editor, text };
+    if (!snapshot || snapshot.editor !== editor || snapshot.text !== text || snapshot.markup !== editor.innerHTML) {
+      snapshot = window.__hoodwinHomeDraft = { key:crypto.randomUUID(), editor, text, markup:editor.innerHTML };
     }
     serviceDraft = { id:id || null, key:snapshot.key, text };
   } else delete window.__hoodwinHomeDraft;

@@ -189,6 +189,7 @@
   "TrayStarting": "Hoodwin — taghtaH",
   "AlreadyRunning": "QaptaH Hoodwin. pat DeghDajvo' yIpoSmoH.",
   "ProfileBusy": "lo'wI' De'lIj lo'lu'taH. Hoodwin Dataghpa' latlh pat yISoQmoH.",
+  "ProfileRemovalPending": "lo'wI' De'lIj DatungHa'chu'meH, Hoodwin jomwI' yIpoSmoHqa'.",
   "LocalDataError": "naDev De' pol Daq poSmoHlaHbe' Hoodwin.",
   "ArchiveSize": "polpu'bogh qun: {0:N2} MiB ({1:N0} byte)",
   "Retry": "nIDqa'",

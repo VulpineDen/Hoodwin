@@ -22,6 +22,8 @@ internal sealed class UserConversation : IDisposable
     public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
     readonly IUserBrowser _browser;
     readonly System.Net.Http.HttpClient? _imageClient;
+    readonly TimeProvider _clock;
+    static readonly TimeSpan GenerationTimeout = TimeSpan.FromMinutes(8);
     readonly string _path;
     readonly string _historyRoot;
     long _sessionRevision;
@@ -45,17 +47,18 @@ internal sealed class UserConversation : IDisposable
     public ChatTurn? RestoredHistoryTail { get; private set; }
     readonly SemaphoreSlim _archiveGate = new(1);
     public UserConversation(IUserBrowser browser, HoodwinProfile profile)
-        : this(browser, Path.Combine(profile.Recovery, "user-journal.json"), profile.HistorySpill, profile.Root, null, null, null) { }
+        : this(browser, Path.Combine(profile.Recovery, "user-journal.json"), profile.HistorySpill, profile.Root, null, null, null, TimeProvider.System) { }
 
     public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null,
-        System.Net.Http.HttpClient? imageClient = null)
-        : this(browser, path, path + ".history", Path.GetDirectoryName(Path.GetFullPath(path))!, limits, readImage, imageClient) { }
+        System.Net.Http.HttpClient? imageClient = null, TimeProvider? clock = null)
+        : this(browser, path, path + ".history", Path.GetDirectoryName(Path.GetFullPath(path))!, limits, readImage, imageClient, clock ?? TimeProvider.System) { }
 
     UserConversation(IUserBrowser browser, string path, string historyRoot, string profileRoot, HistoryLimits? limits,
-        Func<string, Task<byte[]>>? readImage, System.Net.Http.HttpClient? imageClient)
+        Func<string, Task<byte[]>>? readImage, System.Net.Http.HttpClient? imageClient, TimeProvider clock)
     {
         _browser = browser;
         _imageClient = imageClient;
+        _clock = clock;
         _path = path;
         _historyRoot = historyRoot;
         Buffer = new(_historyRoot, limits, readImage); Buffer.StatusChanged += Notify;
@@ -176,9 +179,8 @@ internal sealed class UserConversation : IDisposable
         if (preparedTurn != null && preparedTurn.Chat != chat)
             throw UiMessage.Resource("QueuedOtherChat").AsException(text => new InvalidOperationException(text));
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
-        const int OrdinaryExchangeTimeoutMinutes = 8;
-        using var observation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        observation.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes));
+        using var generationDeadline = new CancellationTokenSource(GenerationTimeout, _clock);
+        using var observation = CancellationTokenSource.CreateLinkedTokenSource(token, generationDeadline.Token);
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
         var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, origin, agentName, accepted);
@@ -198,6 +200,9 @@ internal sealed class UserConversation : IDisposable
         void Publish(ResponseContent response)
         {
             if (!observing || observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+            // Both gateways validate the terminal event before publishing the first media placeholder.
+            if (response.GenerationComplete && request.Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id)
+                generationDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
             latest = response;
             var images = response.Images.Select(image => Buffer.Images.Receive(turn,
                 image.PublicSource == null ? image : new ReceivedImage(image.Id, "loading"))).ToArray();
@@ -213,7 +218,7 @@ internal sealed class UserConversation : IDisposable
             }, Publish, observation.Token, async mediaToken => {
                 if (latest == null || Pending?.Id != request.Id) return;
                 // Generation has finished. Each queued image now has its own deadline.
-                observation.CancelAfter(Timeout.InfiniteTimeSpan);
+                generationDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
                 await PublicReplyImages.ResolveAsync(latest, request.Scope, Publish, mediaToken, _imageClient);
             });
             observation.Token.ThrowIfCancellationRequested();

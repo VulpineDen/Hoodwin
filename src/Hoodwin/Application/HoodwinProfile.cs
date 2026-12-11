@@ -33,6 +33,9 @@ internal sealed class HoodwinProfile
     // A user can open the same profile from different Windows sessions.
     public FileStream Acquire()
     {
+        using var transition = new ProfileTransition();
+        if (File.Exists(ProfileTransition.PendingRecord(Root)))
+            throw UiMessage.Resource("ProfileRemovalPending").AsException(text => new IOException(text));
         Directory.CreateDirectory(Root);
         return new FileStream(Path.Combine(Root, "profile.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);

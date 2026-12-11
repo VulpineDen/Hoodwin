@@ -189,6 +189,7 @@
   "TrayStarting": "Hoodwin — 起動中",
   "AlreadyRunning": "Hoodwin は起動済みです。トレイのアイコンから開いてください。",
   "ProfileBusy": "プロファイルは使用中です。別の Hoodwin を閉じてから起動してください。",
+  "ProfileRemovalPending": "ローカルプロファイルの復旧を完了するには、Hoodwin セットアップをもう一度開いてください。",
   "LocalDataError": "ローカルデータフォルダーを開けませんでした。",
   "ArchiveSize": "保存済み履歴: {0:N2} MiB（{1:N0} バイト）",
   "Retry": "再試行",

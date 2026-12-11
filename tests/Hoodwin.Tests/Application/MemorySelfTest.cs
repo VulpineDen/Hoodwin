@@ -94,6 +94,32 @@ internal static class MemorySelfTest
         await VerifyDeferredImages(directory, Check);
         await VerifyImageEviction(directory, Check);
         await VerifyPendingSpillQuota(directory, Check);
+        await VerifyOversizedTurnAsync(directory, Check);
+    }
+
+    static async Task VerifyOversizedTurnAsync(string directory, Action<string, bool> check)
+    {
+        const int textBudget = 4096;
+        using var buffer = new HistoryBuffer(Path.Combine(directory, "oversized-turn"), new(TextHigh: textBudget));
+        var older = new ChatTurn("earlier", Chat, "x") { Complete = true };
+        // Two turns and two descriptors cost 2048 bytes. The two strings fill the remainder exactly.
+        var latest = new ChatTurn("large", Chat, new string('x', 1023)) {
+            Complete = true, SentImage = new("sent", "ready", Png()), ResponseImages = [new("received", "ready", Png())]
+        };
+        buffer.Add(older); buffer.Add(latest);
+        using (buffer.Pin(older)) {
+            check("an illustrated turn at the text boundary permits another send", buffer.TextBytes == textBudget && buffer.CanAppend);
+            latest.Response = "x";
+            await buffer.TrimAsync();
+            check("an extra pinned text page still blocks admission over budget", buffer.TextBytes == textBudget + 2 && !buffer.CanAppend);
+        }
+        latest.Response = new string('y', textBudget);
+        await buffer.TrimAsync();
+        check("one oversized illustrated turn admits a successor after earlier text spills", !older.TextResident && buffer.CanAppend);
+        buffer.Add(new("next", Chat, "next question"));
+        await buffer.TrimAsync();
+        check("the formerly protected turn spills intact once a next question is added",
+            !latest.TextResident && (await buffer.ExportTextAsync(latest)).Answer.Length == textBudget);
     }
     static ChatTurn Turn(int i, int length = 100) => new("turn-" + i, Chat, new string((char)('a' + i % 20), length)) { Response = "answer " + i, Complete = true };
     internal static byte[] Png(int width = 32, int height = 32)

@@ -92,11 +92,10 @@ internal sealed class HistoryBuffer : IDisposable
             return await Task.Run(() => SessionHistoryStore.ReadText(file));
         } finally { io.Release(); }
     }
-    // One oversized latest turn is retained rather than truncated. Starting the next turn
-    // makes it eligible for spill. Extra visible pages must still fit the normal budget.
+    // Turn and image descriptors stay in the index after text spills. Above the budget,
+    // the latest turn may still admit its successor once all earlier text is offloaded.
     public bool CanAppend => !disposed && Notice == null && Turns.Count < limits.Turns &&
-        TextBytes <= Math.Max(limits.TextHigh, HistoryLimits.TurnOverheadBytes * Turns.Count +
-            HistoryLimits.TextCodeUnitBytes * ((Turns.LastOrDefault()?.Text.Length ?? 0) + (Turns.LastOrDefault()?.Response.Length ?? 0)));
+        (TextBytes <= limits.TextHigh || !Turns.SkipLast(1).Any(t => t.TextResident && (t.Text.Length != 0 || t.Response.Length != 0)));
     public string? BlockingNotice => Notice ?? (!CanAppend ? UiLanguage.Get("HistoryBufferFull") : null);
     bool Protected(ChatTurn turn) => !turn.Complete || pins.ContainsKey(turn) || ReferenceEquals(turn, Turns.LastOrDefault());
     public IDisposable Pin(ChatTurn turn)

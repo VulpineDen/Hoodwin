@@ -25,6 +25,9 @@ namespace Hoodwin.Setup
         const string FileInUseResponse = "file-in-use";
         const string InteractiveInstall = "install-interactive", FileConflict = "file-conflict", ConflictCancelled = "conflict-cancelled";
         const int ConflictCancelledExit = 31;
+        internal const int ProfileCleanupPending = 32;
+        const int RemovalFinished = 33;
+        const string RecoverRemoval = "recover-removal";
 
         const int PackageError = 26, AccountError = 27, Cancelled = 28;
         const int ConsentTimeoutMilliseconds = 120000;
@@ -35,6 +38,26 @@ namespace Hoodwin.Setup
             try
             {
                 int component;
+                if ((args.Length == 1 && args[0] == "resume-profile") || (args.Length == 2 && args[0] == "finish-profile"))
+                {
+                    if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
+                    var removal = new ProfileRemoval(Player.Profile);
+                    if (!removal.Load()) return 0;
+                    using (var current = WindowsIdentity.GetCurrent())
+                    using (removal.AcquireMaintenance())
+                    {
+                        if (!removal.Load()) return 0;
+                        if (args[0] == "finish-profile")
+                        {
+                            removal.Acknowledge(Path.GetFullPath(args[1]));
+                            return 0;
+                        }
+                        string previousInstallation = removal.Installation;
+                        int result = ResolveRemoval(removal, current);
+                        if (result == RemovalFinished) Console.Write(previousInstallation);
+                        return result;
+                    }
+                }
                 if (args.Length == 3 && args[0] == "recover" && int.TryParse(args[2], out component))
                     return Recovery.Show(args[1], component);
                 if (args.Length == 1 && args[0] == "language") return Language.SuggestForPlayer();
@@ -105,13 +128,50 @@ namespace Hoodwin.Setup
                     // Hoodwin starts an interactive instance only when it creates this named mutex.
                     // Keep the handle alive until the maintenance transaction has finished.
                     using (var appInstance = RunningApplication.Reserve(root, Player.Profile, current.User.Value))
-                        return ApplyFiles(operation, root, choice, confirmedChoice, current, wizardHandle);
+                    {
+                        var removal = new ProfileRemoval(profile);
+                        using (removal.AcquireMaintenance())
+                        {
+                            if (removal.Load())
+                            {
+                                bool sameRemoval = !install && String.Equals(root, removal.Installation, StringComparison.OrdinalIgnoreCase);
+                                if (ResolveRemoval(removal, current) == RemovalFinished)
+                                {
+                                    if (sameRemoval) return 0;
+                                    Console.Write(removal.Installation);
+                                    return RemovalFinished;
+                                }
+                            }
+                            try { return ApplyFiles(operation, root, choice, confirmedChoice, current, wizardHandle, removal); }
+                            catch (Exception ex) when (!(ex is SetupFailure && ((SetupFailure)ex).Code == ProfileCleanupPending))
+                            {
+                                // The file worker may have committed even if its acknowledgement was lost.
+                                if (removal.Load() && ResolveRemoval(removal, current) == RemovalFinished && !install) return 0;
+                                throw;
+                            }
+                        }
+                    }
                 }
                 finally { instance.ReleaseMutex(); }
             }
         }
 
-        static int ApplyFiles(string operation, string root, string choice, bool confirmedChoice, WindowsIdentity current, IntPtr wizardHandle)
+        static int ResolveRemoval(ProfileRemoval removal, WindowsIdentity current)
+        {
+            if (!removal.Committed)
+            {
+                int outcome = ApplyFiles(RecoverRemoval, removal.Installation, null, false, current, IntPtr.Zero, null);
+                if (outcome != RemovalFinished)
+                {
+                    removal.Restore();
+                    return 0;
+                }
+            }
+            removal.Complete();
+            return RemovalFinished;
+        }
+
+        static int ApplyFiles(string operation, string root, string choice, bool confirmedChoice, WindowsIdentity current, IntPtr wizardHandle, ProfileRemoval removal)
         {
             bool install = operation == "install";
             string pipeName = "Hoodwin.Setup." + Guid.NewGuid().ToString("N");
@@ -143,6 +203,13 @@ namespace Hoodwin.Setup
                         output.Write(wizardHandle == IntPtr.Zero ? operation : InteractiveInstall);
                         output.Flush();
                         string result = ReadWorkerResponse(input);
+                        if (operation == RecoverRemoval)
+                        {
+                            if (result != "installed" && result != "removed") throw new IOException(result);
+                            child.WaitForExit();
+                            if (child.ExitCode != 0) throw new IOException("Program maintenance recovery did not finish.");
+                            return result == "removed" ? RemovalFinished : 0;
+                        }
                         while (result == FileConflict && wizardHandle != IntPtr.Zero)
                         {
                             var decision = FileConflictDialog.Show(choice, input.ReadString(), wizardHandle);
@@ -160,7 +227,7 @@ namespace Hoodwin.Setup
                         try
                         {
                             if (install) Player.Initialize(root, choice, confirmedChoice);
-                            if (!install && choice == "delete") Player.RemoveProfile(Player.Profile);
+                            if (!install && choice == "delete") removal.Stage(root);
                         }
                         catch
                         {
@@ -173,6 +240,7 @@ namespace Hoodwin.Setup
                         output.Flush();
                         result = ReadWorkerResponse(input);
                         if (result != "done") throw new IOException(result);
+                        if (removal.Installation != null) removal.Complete();
                     }
                     child.WaitForExit();
                     return child.ExitCode;
@@ -216,12 +284,25 @@ namespace Hoodwin.Setup
                         string operation = input.ReadString();
                         var files = new ProgramFiles(root, sid);
                         ProgramFiles.OrdinaryPath(root);
+                        if (operation == RecoverRemoval && !ProfileRemoval.DirectoryPresent(root))
+                        {
+                            output.Write("removed");
+                            output.Flush();
+                            return 0;
+                        }
                         Directory.CreateDirectory(root);
                         var lockFile = Path.Combine(root, ".hoodwin-maintenance.lock");
                         ProgramFiles.OrdinaryPath(lockFile);
                         using (new FileStream(lockFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
                         {
                             files.Recover();
+                            if (operation == RecoverRemoval)
+                            {
+                                // Recover finishes a committed cleanup or restores the previous ownership marker.
+                                output.Write(files.HasOwnerMarker() ? "installed" : "removed");
+                                output.Flush();
+                                return 0;
+                            }
                             if (operation == "install" || operation == InteractiveInstall)
                             {
                                 using (var payload = typeof(Package).Assembly.GetManifestResourceStream("payload"))

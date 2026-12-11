@@ -51,6 +51,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     bool _settingsLoaded;
     internal bool SettingsLoaded => _settingsLoaded;
     bool _connectionCommandsReady;
+    bool _waitingForGameJournal;
     public HoodwinSettings Settings { get; private set; } = new();
     public ConnectionState State { get; private set; } = ConnectionState.Starting;
     UiMessage statusMessage = UiMessage.Resource("Starting");
@@ -203,7 +204,6 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             // A receipt can outlive a crash between journal and settings writes.
             if (Settings.NewChatPending && services?.Pending is { ConversationId: { } recovered } receipt && receipt.Scope == Settings.Scope)
                 AssignConversation(recovered);
-            await PollGameAsync();
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
@@ -211,6 +211,21 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             Set(ConnectionState.Error, UiMessage.WithDetail("SettingsLoadError", ex));
             return;
         }
+        await FinishStartupAsync(connect: true);
+    }
+
+    async Task FinishStartupAsync(bool connect)
+    {
+        if (games != null && !games.TryLoad(out var journalError))
+        {
+            bool report = !_waitingForGameJournal || journalError.ToString() != Message;
+            _waitingForGameJournal = true;
+            if (report)
+                Set(ConnectionState.Error, journalError);
+            return;
+        }
+        _waitingForGameJournal = false;
+        await PollGameAsync();
         // A process restart never resumes a previous turn or searches remote history.
         // Retire only local ownership before inspecting sign-in and the selected page.
         if (HasUnresolvedWork)
@@ -219,13 +234,14 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             if (HasUnresolvedWork) { _connectionCommandsReady = true; Changed?.Invoke(); return; }
         }
         _connectionCommandsReady = true;
-        if (browseOnly)
+        if (_launcherOwnsSelection)
         {
             Set(ConnectionState.Disconnected, UiMessage.Resource("DisconnectedState"));
             var start = LauncherStartProvider;
             var choice = Settings.LauncherChoice(start.DefaultScope.ProviderId);
             await BrowseAsync(choice?.Scope ?? Settings.PickerStartScope(start.DefaultScope), start is ChatGptProvider ? choice?.ChatId : null);
         }
+        else if (!connect) Set(ConnectionState.Disconnected, UiMessage.Resource("DisconnectedState"));
         else if (manageLifecycle) await StartConnectionAsync();
         else await CheckAsync(Settings.SelectedChat);
         if (conversation?.RestartMessage is { } notice) Set(State, Message.Length == 0 ? notice : UiMessage.Resource("MessageDetail", CurrentMessage, notice));
@@ -869,6 +885,11 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     public async Task MonitorAsync()
     {
         if (SigningOut) return;
+        if (_waitingForGameJournal)
+        {
+            if (!EndingApplication) await FinishStartupAsync(connect: false);
+            return;
+        }
         await Task.WhenAll(MonitorPickerAsync(), MonitorConnectionAsync());
         if (_launcherOwnsSelection && !PickerOpen && CanOpenChatPicker && ConnectionNeedsAttention)
             await OpenChatPickerAsync();

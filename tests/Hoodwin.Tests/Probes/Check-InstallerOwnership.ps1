@@ -38,6 +38,7 @@ function Build-Worker([string]$version, [string[]]$extraFiles) {
         $arguments += "/reference:$(Join-Path $framework "$name.dll")"
     }
     $arguments += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
+    $arguments += Join-Path $repo 'src/Hoodwin/Application/ProfileTransition.cs'
     & dotnet @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Could not compile worker $version." }
     return $worker

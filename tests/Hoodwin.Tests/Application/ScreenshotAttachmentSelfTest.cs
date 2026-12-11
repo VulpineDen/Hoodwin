@@ -50,6 +50,15 @@ internal static class ScreenshotAttachmentSelfTest
             preview = Field<ScreenshotPreview>(owner, "preview")!;
             attach = Field<C.Button>(preview, "attach")!; cancel = Field<C.Button>(preview, "cancel")!;
         }
+        static async Task SystemCloseAsync(W.Window window)
+        {
+            const uint systemCommand = 0x0112;
+            const int closeCommand = 0xf060;
+            var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            await FixtureForeground.ActivateExternalAsync(handle);
+            SendMessage(handle, systemCommand, closeCommand, IntPtr.Zero);
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
         await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process); Set(owner, "target", target);
         bool PreviewUsesClientFrame(Form targetWindow) => Native.ClientBounds(targetWindow.Handle) is { } client &&
@@ -248,10 +257,28 @@ internal static class ScreenshotAttachmentSelfTest
         draft = await Capture(true); var next = draft.Image; attach.RaiseEvent(new W.RoutedEventArgs(C.Primitives.ButtonBase.ClickEvent)); composer.Text = "Next draft";
         bool sendBlocked = controller.Busy && !Field<C.Button>(chat, "send")!.IsEnabled;
         await chat.SendComposerAsync();
+        var receiving = conversation.Pending;
+        var chatHandle = chat.Handle;
+        await SystemCloseAsync(chat);
+        Check("system close hides the chat, returns focus to the game and preserves the next draft and active receipt",
+            !chat.IsVisible && Native.IsWindow(chatHandle) && Native.GetForegroundWindow() == game.Handle &&
+            receiving?.MessageId != null && conversation.Pending == receiving && !send.IsCompleted &&
+            Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
+        Call("OnHotkey", OverlayHotkeys.ChatId, game.Handle);
+        Check("the same chat reopens with its staged image and text",
+            chat.IsVisible && chat.Handle == chatHandle && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
+        var cancelled = await Capture(false);
+        var captureHandle = preview.Handle;
+        await SystemCloseAsync(preview);
+        Check("system close cancels the capture, returns game focus and leaves the independent send and chat draft intact",
+            Released(cancelled) && !preview.IsVisible && Native.IsWindow(captureHandle) && Native.GetForegroundWindow() == game.Handle &&
+            conversation.Pending == receiving && !send.IsCompleted && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
         browser.Release.TrySetResult(true); await send;
         Check("region capture attaches during streaming while shared Send stays blocked and preserves both payloads", sendBlocked && browser.Sends == sends + 1 && browser.LastRequest?.ImageBytes == regionImage.Bytes &&
             browser.LastRequest.SubmittedText == "[Hoodwin | game=preview-fixture] Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
-        draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot", false);
+        draft = Open();
+        Check("the capture preview reopens after system close", preview.IsVisible && preview.Handle == captureHandle);
+        Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot", false);
         Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && Field<ScreenshotDraft>(owner, "screenshot") == draft && browser.Sends == sends + 1);
         Set(owner, "target", target); Call("CancelScreenshot");
 
@@ -372,6 +399,15 @@ internal static class ScreenshotAttachmentSelfTest
         conversation.History.Last().Response += "\nAnother synthetic increment"; history.Refresh(); chat.UpdateLayout(); await Task.Delay(30);
         Check("streaming while viewing keeps the reading anchor and receipt independent", preview.ViewingHistory && activeTurn != null && conversation.Pending == activeTurn &&
             anchorY != null && Math.Abs(imageSlot!.TranslatePoint(new(), history).Y - anchorY.Value) < 1 && controller.Settings.ChatAutoScrollEnabled);
+        var viewerHandle = preview.Handle;
+        await SystemCloseAsync(preview);
+        Check("system close retires the focused viewer, returns to chat and preserves the active receipt and draft",
+            !Native.IsWindow(viewerHandle) && chat.IsVisible && Native.GetForegroundWindow() == chat.Handle &&
+            conversation.Pending == activeTurn && !active.IsCompleted && composer.Text == "Next draft" &&
+            Field<ImageSelection>(chat, "attachment") == expectedDraft);
+        await OpenImage(turn.SentImage!);
+        Check("the viewer reopens the same history image after system close",
+            preview.ViewingHistory && preview.IsVisible && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
         preview.HandleKey(I.Key.Escape, I.ModifierKeys.None);
         browser.Release.TrySetResult(true); await active;
         Check("viewer Escape does not cancel the in-flight exchange or next draft", conversation.Pending == null && conversation.History.Last().Complete &&
@@ -408,6 +444,11 @@ internal static class ScreenshotAttachmentSelfTest
                 using var file = File.Create(Path.Combine(directory, "viewer-" + size.Width + ".png")); encoder.Save(file);
             }
         } finally { viewer.Close(); await isolatedCache.ResetAsync(dispose: true); }
+        CurrentPreview();
+        var finalPreview = new System.Windows.Interop.WindowInteropHelper(preview).EnsureHandle();
+        owner.Dispose();
+        Check("normal overlay shutdown destroys the reusable chat and preview windows",
+            !Native.IsWindow(chatHandle) && !Native.IsWindow(finalPreview));
     }
     static async Task RunNativeAsync(string directory, Action<string, bool> check)
     {

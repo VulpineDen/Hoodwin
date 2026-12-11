@@ -21,11 +21,12 @@ internal static class HermesChecks
             var selected = scope with { AgentId = "beta" };
             var processes = new Stage3SelfTest.FakeProcesses();
             var web = new LifecycleSelfTest.FakeBrowser();
+            var clock = new GenerationDeadlineClock();
             SetupController Make(out HermesAccess access, out UserConversation feed)
             {
                 access = new(root, gateway.Handler());
                 var providers = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()), new HermesProvider(access));
-                feed = new(providers, Path.Combine(root, "user.json"));
+                feed = clock.Open(providers, Path.Combine(root, "user.json"));
                 return new(providers, settings, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
                     new GameSessions(processes, Path.Combine(root, "game.json")), feed, manageLifecycle: true);
             }
@@ -111,8 +112,9 @@ internal static class HermesChecks
                 const string examples = "Example: `MEDIA:/example.png`\n```text\nMEDIA:/code.png\n```\n" +
                     "MEDIA:https://other.invalid/p.png\nMEDIA://other/share/p.png\nMEDIA:file:///tmp/file.png\nMEDIA:/cache/../outside.png";
                 gateway.MediaAnswer = examples + "\nMEDIA:/missing.png\nMEDIA:/bad.png\nMEDIA:/redirect.png\nMEDIA:" + HermesFixture.MediaPath;
-                await controller.SendTextAsync("Show all pictures");
+                var crossed = await clock.SendAcrossDeadlineAsync(feed, () => controller.SendTextAsync("Show all pictures"));
                 var partial = feed.History.Last();
+                if (clock.Supported) Expect("images settle after the generation deadline", crossed && partial.Complete && partial.Failure == null);
                 Expect("examples and external addresses stay inert while bad images settle independently of the successful one",
                     partial.Response == examples && partial.Failure == null && partial.ResponseImages.Select(i => i.State)
                         .SequenceEqual(["unavailable", "unavailable", "unavailable", "ready"]) &&
@@ -189,6 +191,14 @@ internal static class HermesChecks
                         feed.History.Last().Activity.Kind == AgentActivity.Waiting &&
                         (mode == "unacknowledged" ? gateway.Count("prompt.cancel") == cancelled :
                         gateway.Count("prompt.cancel") == cancelled + 1 && gateway.Requests.Last(r => r.Method == "prompt.cancel").Args.Field("admission_id") == owned));
+                }
+                if (clock.Supported) {
+                    gateway.Mode = "queued";
+                    var overdue = controller.SendTextAsync("Unfinished generation");
+                    await Until(() => feed.Pending?.MessageId != null);
+                    clock.ExpireGeneration();
+                    await overdue;
+                    Expect("unfinished generation still expires", feed.History.Last().Failure == OrdinaryTurnFailure.ReplyInterrupted);
                 }
                 gateway.Mode = "lost-submit";
                 var submissions = gateway.Count("prompt.submit");

@@ -6,8 +6,8 @@ Builds the unsigned Windows x64 Hoodwin installer and ready-to-run ZIP.
 Writes both downloads and their build record under artifacts/installer/<run>/<version>.
 Requires the application build toolchain, the .NET Framework 4.8 reference assemblies,
 NSIS 3.13 (use -NsisDirectory for a custom location) and the project's populated NuGet cache.
-The application comes from the requested Git revision. With no explicit revision,
-tracked local application edits are included. Packaging uses the current checkout.
+With -Revision the selected commit supplies the application, packaging sources and build scripts.
+Omit -Revision for local fixture builds with tracked application edits and working-tree packaging.
 Use -IncludeNextPatchFixture to also build a simulated update for installer testing.
 .EXAMPLE
 pwsh -File scripts/build-installer.ps1
@@ -22,16 +22,66 @@ if (!$NsisDirectory) { $NsisDirectory = Join-Path $root '.cache/nsis-toolset/nsi
 $makeNsis = Join-Path $NsisDirectory 'makensis.exe'
 $framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8'
 $nuget = Join-Path $root '.cache/nuget'
-$commit = (& git -C $root rev-parse --verify "$Revision^{commit}").Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Unknown product revision.' }
-$run = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
-$scratch = [IO.Directory]::CreateDirectory((Join-Path $root "build/installer/$run")).FullName
-$retained = [IO.Directory]::CreateDirectory((Join-Path $root "artifacts/installer/$run")).FullName
-
 function Invoke-Tool($command, [string[]]$arguments) {
     & $command @arguments
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($command)) failed ($LASTEXITCODE)." }
 }
+
+$commit = & git -C $root rev-parse --verify --end-of-options "$Revision^{commit}"
+if ($LASTEXITCODE -ne 0) { throw 'Unknown product revision.' }
+if ($PSBoundParameters.ContainsKey('Revision')) {
+    # Older revisions have their own builder, compiler inputs and catalog schema. Run that
+    # builder outside the checkout so local SDK and MSBuild overrides cannot affect it.
+    $temporaryRoot = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+    $checkout = Join-Path $temporaryRoot ('hoodwin-release-' + [Guid]::NewGuid().ToString('N'))
+    $links = [Collections.Generic.List[string]]::new()
+    try {
+        Invoke-Tool git @('clone','--quiet','--local','--shared','--no-checkout','--',$root,$checkout)
+        Invoke-Tool git @('-C',$checkout,'checkout','--quiet','--detach',$commit)
+        foreach ($relative in '.cache/nuget','artifacts/installer') {
+            $target = [IO.Directory]::CreateDirectory((Join-Path $root $relative)).FullName
+            $link = Join-Path $checkout $relative
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($link))
+            $null = New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop
+            $links.Add($link)
+        }
+        $options = @{} + $PSBoundParameters
+        $options.Remove('Revision')
+        $options['NsisDirectory'] = (Resolve-Path -LiteralPath $NsisDirectory).Path
+        Push-Location -LiteralPath $checkout
+        try { & (Join-Path $checkout 'scripts/build-installer.ps1') @options }
+        finally { Pop-Location }
+        # Retain this run's compiled workers for the external package checks.
+        $buildOutput = [IO.Directory]::CreateDirectory((Join-Path $root 'build/installer')).FullName
+        $checkoutBuild = Join-Path $checkout 'build/installer'
+        foreach ($runDirectory in Get-ChildItem -LiteralPath $checkoutBuild -Directory) {
+            $from = (Resolve-Path -LiteralPath $runDirectory.FullName).Path
+            $destination = [IO.Path]::GetFullPath((Join-Path $buildOutput $runDirectory.Name))
+            if ([IO.Path]::GetDirectoryName($from) -ne [IO.Path]::GetFullPath($checkoutBuild) -or
+                [IO.Path]::GetDirectoryName($destination) -ne $buildOutput -or (Test-Path -LiteralPath $destination)) {
+                throw "Unexpected packaging output path: $destination"
+            }
+            Move-Item -LiteralPath $from -Destination $destination -ErrorAction Stop
+            $releaseDirectory = Join-Path $root "artifacts/installer/$($runDirectory.Name)"
+            Write-Host "Release artifacts: $releaseDirectory"
+        }
+    } finally {
+        # Unlink the shared directories before removing the temporary checkout.
+        foreach ($link in $links) { [IO.Directory]::Delete($link) }
+        if (Test-Path -LiteralPath $checkout) {
+            $resolved = (Resolve-Path -LiteralPath $checkout).Path
+            if ([IO.Path]::GetDirectoryName($resolved) -ne $temporaryRoot -or $resolved -ne $checkout) {
+                throw "Unexpected packaging checkout: $resolved"
+            }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
+    return
+}
+
+$run = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssZ') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$scratch = [IO.Directory]::CreateDirectory((Join-Path $root "build/installer/$run")).FullName
+$retained = [IO.Directory]::CreateDirectory((Join-Path $root "artifacts/installer/$run")).FullName
 function Compile-Worker($output, $inventory, $languages, $payload) {
     $argsCsc = @($compiler,'/nologo','/nostdlib+','/target:winexe','/platform:x64','/optimize+','/deterministic+',
         "/out:$output","/win32icon:$icon","/resource:$inventory,inventory","/resource:$languages,languages",
@@ -41,6 +91,7 @@ function Compile-Worker($output, $inventory, $languages, $payload) {
     }
     if ($payload) { $argsCsc += "/resource:$payload,payload"; $argsCsc += "/resource:$vcVersionFile,vc-minimum" }
     $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
+    $argsCsc += Join-Path $source 'src/Hoodwin/Application/ProfileTransition.cs'
     Invoke-Tool dotnet $argsCsc
 
 }
@@ -114,17 +165,14 @@ Invoke-Tool git @('-C',$root,'archive','--format=zip',"-o",$snapshot,$commit)
 $source = Join-Path $scratch 'source'
 [IO.Compression.ZipFile]::ExtractToDirectory($snapshot,$source)
 $productPatchSha256 = $null
-if (!$PSBoundParameters.ContainsKey('Revision')) {
-    # Local test builds include tracked product edits. An explicit revision uses the clean export.
-    $patch = Join-Path $retained 'product-changes.patch'
-    Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--',
-        'src/Hoodwin','scripts/build-capture.ps1','LICENSE','THIRD-PARTY-NOTICES.md')
-    if ((Get-Item -LiteralPath $patch).Length) {
-        # Match the archived Git blobs, including the original bytes of license documents.
-        Invoke-Tool git @('-c','core.autocrlf=false','-c','core.eol=lf','-C',$source,"--work-tree=$source",
-            'apply','--whitespace=nowarn',$patch)
-        $productPatchSha256 = (Get-FileHash -LiteralPath $patch).Hash
-    }
+$patch = Join-Path $retained 'product-changes.patch'
+Invoke-Tool git @('-C',$root,'diff','--binary','--no-ext-diff','--no-renames',"--output=$patch",$commit,'--',
+    'src/Hoodwin','scripts/build-capture.ps1','LICENSE','THIRD-PARTY-NOTICES.md')
+if ((Get-Item -LiteralPath $patch).Length) {
+    # Match the archived Git blobs, including the original bytes of license documents.
+    Invoke-Tool git @('-c','core.autocrlf=false','-c','core.eol=lf','-C',$source,"--work-tree=$source",
+        'apply','--whitespace=nowarn',$patch)
+    $productPatchSha256 = (Get-FileHash -LiteralPath $patch).Hash
 }
 $project = Join-Path $source 'src/Hoodwin/Hoodwin.csproj'
 $productVersion = ([xml](Get-Content -Raw -LiteralPath $project)).Project.PropertyGroup.Version
@@ -156,12 +204,12 @@ $nsisLines = [Collections.Generic.List[string]]::new()
 $pickerRows = foreach ($line in Get-Content -Encoding utf8 -LiteralPath (Join-Path $packaging 'languages.txt')) {
     if ($line.StartsWith('#') -or !$line) { continue }
     $fields = $line.Split('|')
-    if ($fields.Count -ne 28) { throw "Invalid language row $($fields[0])" }
+    if ($fields.Count -ne 29) { throw "Invalid language row $($fields[0])" }
     $name = $fields[2]
     if ($name -eq 'Klingon') {
         $nsisLines.Add("!insertmacro MUI_LANGUAGEEX `"$klingon`" Klingon")
     } else { $nsisLines.Add("!insertmacro MUI_LANGUAGE $name") }
-    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20;WindowsRequired=22}
+    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20;WindowsRequired=22;ProfileCleanupPending=28}
     foreach ($key in $keys.Keys) { $nsisLines.Add(('LangString {0} {1} "{2}"' -f $key,$fields[1],$fields[$keys[$key]])) }
     $ok = @{en='OK';es='Aceptar';de='OK';fr='OK';'zh-Hans'='确定';ru='ОК';uk='Гаразд';ko='확인';ja='OK';el='Εντάξει';tlh="lu'"}
     "$line|$($ok[$fields[0]])"

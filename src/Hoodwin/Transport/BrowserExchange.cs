@@ -339,6 +339,8 @@ internal sealed partial class SetupBrowser
                 }
                 _current = _current with { MayHaveSent = false };
                 SaveCheckpoint(_current);
+                if (_adapterReason == "draft_changed")
+                    throw Failure("adapter_error", UiMessage.Resource("DraftPreservedReason", ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
                 if (_adapterState == "not_ready" && _current.IntroductionMessageId != null)
                 {
                     Report(ServicePhase.WaitingForSend);

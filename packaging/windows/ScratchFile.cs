@@ -16,18 +16,21 @@ namespace Hoodwin.Setup
         static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass,
             ref uint disposition, uint size);
 
-        internal static void Delete(string path)
+        internal static void Delete(string path, bool directory = false)
         {
-            const FileAttributes relevant = FileAttributes.ReadOnly | FileAttributes.Directory | FileAttributes.ReparsePoint;
-            try { File.Delete(path); }
-            catch (UnauthorizedAccessException) when ((File.GetAttributes(path) & relevant) == FileAttributes.ReadOnly)
+            try
+            {
+                if (directory) Directory.Delete(path, false);
+                else File.Delete(path);
+            }
+            catch (UnauthorizedAccessException) when ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
             {
                 // Unlink only this name. Clearing ReadOnly would also change every other hard link.
-                const uint deleteAccess = 0x10000, openReparsePoint = 0x200000;
+                const uint deleteAccess = 0x10000, openReparsePoint = 0x200000, backupSemantics = 0x2000000;
                 const int fileDispositionInfoEx = 21;
                 const uint delete = 0x1, posixSemantics = 0x2, ignoreReadOnly = 0x10;
                 using (var file = CreateFileW(path, deleteAccess, FileShare.ReadWrite | FileShare.Delete,
-                    IntPtr.Zero, FileMode.Open, openReparsePoint, IntPtr.Zero))
+                    IntPtr.Zero, FileMode.Open, openReparsePoint | (directory ? backupSemantics : 0), IntPtr.Zero))
                 {
                     if (file.IsInvalid) throw DeleteError(path, Marshal.GetLastWin32Error());
                     uint flags = delete | posixSemantics | ignoreReadOnly;

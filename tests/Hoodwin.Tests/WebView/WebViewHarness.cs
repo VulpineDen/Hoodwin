@@ -278,6 +278,27 @@ internal sealed class WebViewHarness : Form
         if (!pass) throw new Exception("cancel left a sender running");
         await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText='';window.userSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.userSends++;let n=window.userSends;let text=document.querySelector('[role=textbox]').innerText;document.querySelector('[role=textbox]').innerText='';let turn=document.createElement('div');turn.setAttribute('data-turn-key','ordinary'+n);let user=document.createElement('div');user.setAttribute('data-message-author-role','user');user.setAttribute('data-message-id','ordinary-user'+n);user.innerText=text;turn.append(user);let answer=document.createElement('div');answer.setAttribute('data-message-author-role','assistant');answer.innerHTML='<div class=markdown>Increment one</div>';turn.append(answer);document.querySelector('main').append(turn);setTimeout(()=>answer.querySelector('.markdown').innerText='Increment one\\nIncrement two',650);setTimeout(()=>turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>'),1000)}");
         ServiceRequest? ordinarySaved = null;
+        var frozen = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "first\n  second", chatId);
+        Task<string>? edited = null;
+        bool conflict = false;
+        try {
+            await host.SendUserAsync(frozen, update => {
+                ordinarySaved = update;
+                if (update.MayHaveSent && edited == null)
+                    edited = control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').textContent = 'first second'");
+            }, _ => { }, timeout.Token);
+        } catch (IOException ex) {
+#if HOODWIN_LOCALIZATION
+            conflict = ex.Message == Hoodwin.Localization.UiMessage.Resource("DraftPreservedReason", "draft_changed").ToString();
+#else
+            conflict = ex.Message.Contains("draft_changed");
+#endif
+        }
+        if (edited != null) await edited;
+        results.Check("ordinary Send preserves an edit made at the dispatch checkpoint and restores the unsent receipt",
+            conflict && ordinarySaved is { MayHaveSent: false, MessageId: null } &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.userSends === 0 && document.querySelector('[role=textbox]').textContent === 'first second'") == "true");
+        await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').replaceChildren()");
         await control.CoreWebView2.ExecuteScriptAsync(
             "document.querySelector('[data-testid=send-button]').addEventListener('click', () => " +
             "window.submittedText = document.querySelector('[role=textbox]').innerText, true)");
@@ -517,6 +538,32 @@ internal sealed class WebViewHarness : Form
         }
         void Check(string name, bool pass) { results.Add(new { name = "stage 2: " + name, pass }); if (!pass) throw new Exception(name); }
         await Eval("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><button type='button' data-testid='send-button'>Send</button></form>") + ";history.replaceState({},'', '/c/" + id + "');window.clicks=0;document.querySelector('button').onclick=()=>window.clicks++");
+        const string editor = "document.querySelector('[role=textbox]')";
+        foreach (var (difference, requested, existing) in new[] {
+            ("line break", "first\n  second", "first second"), ("spaces", "a b", "a  b"),
+            ("emoji joiner", "👩‍💻", "👩💻"), ("whitespace-only draft", "", "  ")
+        }) {
+            var message = new { id = Guid.NewGuid().ToString("N"), kind = "user", conversationId = id, text = requested };
+            await Eval(editor + ".textContent=" + JsonSerializer.Serialize(existing));
+            await Call("inspect", message);
+            Check("literal composer conflict preserves the draft and never clicks: " + difference,
+                (await Call("prepare", message)).GetProperty("reason").GetString() == "existing_draft" &&
+                JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(editor + ".textContent")) == existing &&
+                await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
+        }
+        var exact = new { id = "frozen-composer", kind = "user", conversationId = id, text = "first\r\n  👩‍💻" };
+        await Eval(editor + ".replaceChildren()");
+        await Call("inspect", exact);
+        Check("a CRLF ordinary payload prepares with its literal spaces and emoji", (await Call("prepare", exact)).GetProperty("state").GetString() == "prepared");
+        await Eval(editor + ".textContent='first  👩‍💻'");
+        Check("a colliding edit after preparation preserves the editor and dispatches nothing",
+            (await Call("send", exact)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync(editor + ".textContent === 'first  👩‍💻' && window.clicks === 0") == "true");
+        await Eval(editor + ".innerHTML='<p>first</p><p>  👩‍💻</p>';" + editor + ".replaceWith(" + editor + ".cloneNode(true))");
+        Check("a replacement composer with identical text cannot inherit the prepared Send",
+            (await Call("send", exact)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
+        await Eval(editor + ".replaceChildren()");
         Check("wrong chat rejected", (await Call("prepare", new { id = "wrong", conversationId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", text = "Check" })).GetProperty("reason").GetString() == "wrong_chat");
         Check("service baseline is captured without reading old messages", (await Call("inspect")).GetProperty("state").GetString() == "baseline");
         await Eval("document.querySelector('[role=textbox]').textContent='Preserve draft'");
@@ -653,6 +700,9 @@ internal sealed class WebViewHarness : Form
         if (group == "webview-exchange") { await ServiceChecks(); await ImageChecks(); return; }
         if (group == "webview-comparison") { await ComparisonChecks(); return; }
         if (group != "webview-dom") throw new ArgumentException("Unknown WebView group: " + group);
+#if HOODWIN_SHARED_PROFILE && HOODWIN_LOCALIZATION
+        await ManualCommandChecks.RunAsync(root, results.Check);
+#endif
         await SetupChecks();
         await AssertReject("wrong chat is rejected","","wrong_chat","different");
         await AssertReject("existing draft is preserved","document.querySelector('#prompt-textarea').innerText='Keep my draft'","existing_draft");

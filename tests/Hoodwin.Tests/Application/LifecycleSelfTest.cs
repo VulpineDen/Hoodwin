@@ -13,6 +13,7 @@ internal static partial class LifecycleSelfTest
         void Check(string name, bool pass) => check("lifecycle: " + name + (!pass && lastIoFailure != null ? " | " + lastIoFailure : ""), pass);
         try {
         await CheckMessagePrefixesAsync(directory, Check);
+        await CheckGameJournalRecoveryAsync(directory, Check);
         using (var f = new Fixture(directory)) {
             f.Browser.HandshakeGate = new(); f.Gameplay.PageGate = new(); f.Gameplay.User.UploadReady = new();
             var connecting = f.Controller.StartAsync();
@@ -608,6 +609,46 @@ internal static partial class LifecycleSelfTest
         f.Conversation.WaitForHandshake(Chat, "fixture-attachment", literal, null, null, new(Game: "Cyberpunk2077"));
         f.Conversation.CancelWaitingAtGameExit();
         check("game exit returns only the literal player input to an empty draft", f.Conversation.Draft == literal);
+    }
+
+    static async Task CheckGameJournalRecoveryAsync(string directory, Action<string, bool> check)
+    {
+        foreach (var problem in new[] { "invalid JSON", "null row", "invalid process key", "locked file" })
+        {
+            using var f = new Fixture(directory);
+            var file = Path.Combine(f.Folder, "game.json");
+            var games = new GameSessions(f.Processes, file);
+            games.Attach(f.Processes.Process);
+            var valid = File.ReadAllText(file);
+            var bad = problem switch {
+                "invalid JSON" => "{",
+                "null row" => """{"Sessions":[null]}""",
+                "invalid process key" => valid.Replace(f.Processes.Process.Key, f.Processes.Process.Pid + ":invalid"),
+                _ => valid
+            };
+            File.WriteAllText(file, bad);
+            var original = File.ReadAllBytes(file);
+            bool locked = problem == "locked file";
+            using (var block = locked ? File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            {
+                await f.Controller.StartAsync(browseOnly: locked);
+                var status = f.Controller.Message;
+                await f.Controller.MonitorAsync();
+                await f.Controller.MonitorAsync();
+                check($"game journal ({problem}) reports the same error through startup and consecutive monitor ticks",
+                    f.Controller.State == ConnectionState.Error && f.Controller.Message == status && status.Contains("Invalid game-session file.") &&
+                    !f.Controller.CanAttach && f.Controller.Games?.Current == null && f.Browser.Requests.Count == 0 && f.Gameplay.UserCalls == 0);
+            }
+            check($"game journal ({problem}) leaves the original bytes intact", File.ReadAllBytes(file).SequenceEqual(original));
+            if (!locked) File.WriteAllText(file, valid);
+            await f.Controller.MonitorAsync();
+            await f.Controller.MonitorAsync();
+            check($"game journal ({problem}) restores a disconnected, usable launcher without a provider exchange",
+                f.Controller.State == ConnectionState.Disconnected && f.Controller.CanConnect && (!locked || f.Controller.PickerReady) &&
+                f.Controller.Games?.Current == null && f.Browser.Requests.Count == 0 && f.Gameplay.UserCalls == 0);
+            f.Controller.Games!.Attach(f.Processes.Process);
+            check($"game journal ({problem}) retains the restored process lifetime", f.Controller.Games.Current?.Id == games.Current!.Id);
+        }
     }
 
     static async Task CheckExitOrderingAsync(string directory, Action<string, bool> check)

@@ -11,12 +11,13 @@ internal static class OpenClawChecks
         store.Save(new() { ConversationId = "12345678-1234-1234-1234-123456789abc", SaveHistoryEnabled = false });
         var target = new ProviderScope(OpenClawProvider.Id, gateway.Url.AbsoluteUri, "beta");
         var processes = new Stage3SelfTest.FakeProcesses();
+        var clock = new GenerationDeadlineClock();
         SetupController Make(out UserConversation feed)
         {
             var web = new LifecycleSelfTest.FakeBrowser();
             var providers = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()),
                 new OpenClawProvider(new(directory)));
-            feed = new(providers, Path.Combine(directory, "user.json"));
+            feed = clock.Open(providers, Path.Combine(directory, "user.json"));
             return new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory,"service.json")),
                 new GameSessions(processes, Path.Combine(directory,"game.json")), feed, manageLifecycle: true);
         }
@@ -147,7 +148,8 @@ internal static class OpenClawChecks
                     .SequenceEqual(Enumerable.Range(0, 12).Select(n => $"gallery-{n}")));
 
             gateway.Mode = "folder-errors-image";
-            await controller.SendTextAsync("Read scoped image failure reasons");
+            var crossed = await clock.SendAcrossDeadlineAsync(feed, () => controller.SendTextAsync("Read scoped image failure reasons"));
+            if (clock.Supported) Require("Confirmed media can finish after the generation deadline", crossed && feed.History.Last().Failure == null);
             var gallery = feed.History.Last();
             string?[] reasons = ["Image unavailable · OpenClaw HTTP 404 · Outside allowed folders",
                 "Image unavailable · OpenClaw HTTP 404 · File not found in this session", "Image unavailable · OpenClaw HTTP 403 · Access denied for this session",

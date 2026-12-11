@@ -11,10 +11,20 @@ from zipfile import ZipFile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
+    parser.add_argument("--release", action="store_true", help="Require every first-party input to match the recorded commit")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[3]
     bundle = args.bundle.resolve()
-    record = json.loads((bundle / "1.0.0" / "build.json").read_text(encoding="utf-8-sig"))
+    releases = []
+    for path in sorted(bundle.glob("*/build.json")):
+        candidate = json.loads(path.read_text(encoding="utf-8-sig"))
+        if candidate["version"] != path.parent.name:
+            raise RuntimeError(f"Build version differs from its directory: {path}")
+        if candidate["upgradeFixture"] is False:
+            releases.append((path.parent, candidate))
+    if len(releases) != 1:
+        raise RuntimeError(f"Expected one product build alongside optional upgrade fixtures, found {len(releases)}")
+    release_dir, record = releases[0]
     commit = record["productCommit"]
     git = ["git", "-C", str(repo)]
     tree = subprocess.check_output(git + ["ls-tree", "-r", "-z", commit])
@@ -35,20 +45,36 @@ def main():
         if personal.search(data) or personal.search(data.replace(b"\0", b"")):
             findings.append(name)
 
+    def matches_git(name, data):
+        blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+        if blob == expected[name]:
+            return True
+        # Reproduce Windows checkout conversion using this commit's .gitattributes.
+        return data == subprocess.check_output(git + [f"--attr-source={commit}", "cat-file",
+                                                       "--filters", f"--path={name}", expected[name]])
+
     with ZipFile(bundle / "product-source.zip") as archive:
         names = [entry.filename for entry in archive.infolist() if not entry.is_dir()]
         if len(names) != len(expected) or set(names) != set(expected):
             raise RuntimeError("Product export inventory differs from the recorded revision")
         for name in names:
             data = archive.read(name)
-            object_id = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
-            if object_id != expected[name]:
-                # git archive applies the project's Windows line-ending attributes.
-                exported = subprocess.check_output(git + ["cat-file", "--filters", f"--path={name}", expected[name]])
-                if data != exported:
-                    raise RuntimeError(f"Git blob differs: {name}")
+            if not matches_git(name, data):
+                raise RuntimeError(f"Git blob differs: {name}")
             inspect(name, data)
     inputs = {item["path"].replace("\\", "/"): item["sha256"].lower() for item in record["packagingInputs"]}
+    if len(inputs) != len(record["packagingInputs"]):
+        raise RuntimeError("The build record lists an installer input more than once")
+    if args.release:
+        packaging = {name for name in expected if PurePosixPath(name).parent == PurePosixPath("packaging/windows")}
+        packaging.add("scripts/build-installer.ps1")
+        # Runtime prerequisite checks also use build-capture to obtain the VC runtime minimum.
+        # Earlier installers used that script only from the verified product-source archive.
+        if "packaging/windows/DesktopRuntimeCheck.cs" in packaging:
+            packaging.add("scripts/build-capture.ps1")
+        patch = bundle / "product-changes.patch"
+        if record.get("productPatchSha256") or (patch.is_file() and patch.stat().st_size) or set(inputs) != packaging:
+            raise RuntimeError("Release inputs differ from the selected Git tree")
     if record.get("productPatchSha256"):
         patch = (bundle / "product-changes.patch").read_bytes()
         if hashlib.sha256(patch).hexdigest() != record["productPatchSha256"].lower():
@@ -61,7 +87,19 @@ def main():
             data = archive.read(name)
             if hashlib.sha256(data).hexdigest() != digest:
                 raise RuntimeError(f"Installer input differs: {name}")
+            if args.release and not matches_git(name, data):
+                raise RuntimeError(f"Installer input differs from revision {commit}: {name}")
             inspect(name, data)
+        if args.release:
+            archive_name = record["runtimeArchive"]["name"]
+            if Path(archive_name).name != archive_name:
+                raise RuntimeError("The runtime archive must be in the product build directory")
+            with ZipFile(release_dir / archive_name) as runtime:
+                instructions = "WINDOWS-SETUP.txt"
+                source = "packaging/windows/" + instructions
+                count = runtime.namelist().count(instructions)
+                if count != int(source in expected) or (count and runtime.read(instructions) != archive.read(source)):
+                    raise RuntimeError("The runtime ZIP contains different setup instructions")
     result = {"productCommit": commit, "verifiedGitBlobs": len(expected), "verifiedInstallerInputs": len(inputs),
               "privatePathKeyOrBuildResidueMatches": sorted(set(findings))}
     (bundle / "source-check.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

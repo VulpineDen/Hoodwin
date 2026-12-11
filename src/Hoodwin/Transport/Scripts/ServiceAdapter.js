@@ -166,13 +166,37 @@
     if (p.action === 'discard' && image && !owned) return {state:'discarded'}; // Preserve any unrelated/browser-restored draft.
     if (attached() && !owned)
       return {state:'error', reason:'existing_attachment'};
-    const draft = editor.innerText || editor.value || '';
+    const newlines = text => text.replace(/\r\n?/g, '\n');
+    // Read text nodes directly: rendered innerText can collapse a player's spaces.
+    // A native empty editable paragraph contains a single placeholder break.
+    function editableText(node) {
+      if (node.nodeType === Node.TEXT_NODE) return node.data;
+      if (node.nodeName === 'BR') return node.classList.contains('ProseMirror-trailingBreak') ? '' : '\n';
+      if (node.childNodes.length === 1 && node.firstChild.nodeName === 'BR') return '';
+      const lines = [];
+      let inline = '';
+      for (const child of node.childNodes) {
+        if (child.nodeName === 'P' || child.nodeName === 'DIV') {
+          if (inline) { lines.push(inline); inline = ''; }
+          lines.push(editableText(child));
+        } else inline += editableText(child);
+      }
+      if (inline) lines.push(inline);
+      return lines.join('\n');
+    }
+    const readDraft = () => newlines(editor instanceof HTMLTextAreaElement ? editor.value : editableText(editor));
+    const draft = readDraft();
+    const expected = newlines(p.text);
     const snapshot = window.__hoodwinHomeDraft;
     const replaceDraft = p.action === 'prepare' && introduction && !path && !p.conversationId &&
-      p.replaceDraftKey && snapshot?.key === p.replaceDraftKey && snapshot.editor === editor && snapshot.text === draft;
+      p.replaceDraftKey && snapshot?.key === p.replaceDraftKey && snapshot.editor === editor &&
+      snapshot.text === (editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText) && snapshot.markup === editor.innerHTML;
     if (replaceDraft && [...document.querySelectorAll('input[type=file]')].some(e => e.files?.length))
       return {state:'error', reason:'existing_attachment'};
-    if (!replaceDraft && draft.trim() && normalize(draft) !== normalize(p.text)) return {state:'error', reason:'existing_draft'};
+    if (p.action === 'send' || (p.action === 'prepare' && operation.editor)) {
+      if (operation.editor !== editor || operation.form !== form || draft !== expected)
+        return {state:'error', reason:'draft_changed'};
+    } else if (!replaceDraft && draft && draft !== expected) return {state:'error', reason:'existing_draft'};
     const setText = text => {
       if (editor instanceof HTMLTextAreaElement) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,text);
@@ -220,10 +244,13 @@
         upload = window.__hoodwinUpload = {id:p.id, form, editor, ready:0};
         input.dispatchEvent(new Event('change',{bubbles:true}));
       }
-      if (!draft.trim() || replaceDraft) {
+      if ((!draft && expected) || replaceDraft) {
         setText(p.text);
         delete window.__hoodwinHomeDraft;
       }
+      if (readDraft() !== expected) return {state:'error', reason:'draft_changed'};
+      operation.editor = editor;
+      operation.form = form;
     } else if (p.action !== 'send') return {state:'error', reason:'invalid_action'};
     const send = [...form.querySelectorAll('[data-testid="send-button"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Отправить сообщение"], button[aria-label="Отправить"]')].find(visible);
     const sendReady = send && !send.disabled && send.getAttribute('aria-disabled') !== 'true';
@@ -240,7 +267,6 @@
     }
     if (!sendReady) return {state:'not_ready'};
     if (p.action === 'prepare') return {state:'prepared'};
-    if (normalize(editor.innerText || editor.value || '') !== normalize(p.text)) return {state:'error', reason:'draft_changed'};
     // Exclude IDs that appeared during preparation before our own click. This is
     // metadata only; their text and answers are never inspected by this operation.
     const beforeSend = roles('user').map(key).filter(Boolean);

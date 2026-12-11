@@ -123,6 +123,52 @@ Page custom ShowFinish ApplyFinish
   BringToFront
 !macroend
 
+!macro AcknowledgeProfileRemoval site
+  finishProfile${site}:
+  nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" finish-profile "$INSTDIR"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(Failure) ($0)$\r$\n$1" /SD IDCANCEL IDRETRY finishProfile${site}
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+!macroend
+
+!macro FinishRecoveredRemoval site
+  ; $1 is the installation path recorded by the player before the profile was staged.
+  StrCpy $INSTDIR $1
+  ReadRegStr $2 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $2 == $INSTDIR
+  ${AndIf} $INSTDIR != ""
+    !insertmacro RemoveInstalledLinks "$SMPROGRAMS" "$DESKTOP"
+    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ${EndIf}
+  !insertmacro AcknowledgeProfileRemoval ${site}
+  SetErrorLevel 0
+  Quit
+!macroend
+
+; A committed removal may have deleted Uninstall.exe before a profile cleanup was interrupted.
+; Opening either wizard finishes that work before offering a new installation or maintenance action.
+!macro ResumeProfileRemoval
+  resumeProfile:
+  nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" resume-profile'
+  Pop $0
+  Pop $1
+  ${If} $0 == 33
+    !insertmacro FinishRecoveredRemoval OnInit
+  ${ElseIf} $0 != 0
+    StrCpy $2 "$(Failure) ($0)$\r$\n$1"
+    ${If} $0 == 32
+      StrCpy $2 "$(ProfileCleanupPending)"
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$2" /SD IDCANCEL IDRETRY resumeProfile
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+!macroend
+
 !macro RunMaintenance mode
   retry:
   StrCpy $0 ""
@@ -135,6 +181,9 @@ Page custom ShowFinish ApplyFinish
   Pop $0
   Pop $1
   ${If} $0 != 0
+    ${If} $0 == 33
+      !insertmacro FinishRecoveredRemoval Maintenance
+    ${EndIf}
     !if "${mode}" == "install"
       ; The player chose Cancel in the file replacement dialog.
       !define FILE_CONFLICT_CANCELLED 31
@@ -166,6 +215,8 @@ Page custom ShowFinish ApplyFinish
         StrCpy $2 "$(FileBusy)$\r$\n$1"
       ${Case} 30
         StrCpy $2 "$(ManualExit)"
+      ${Case} 32
+        StrCpy $2 "$(ProfileCleanupPending)"
     ${EndSelect}
     DetailPrint "$2"
     IfSilent failed
@@ -185,6 +236,8 @@ Function un.onInit
   SetRegView 64
   SetShellVarContext current
   !insertmacro EnterPlayerSession
+  !insertmacro PickLanguage
+  !insertmacro ResumeProfileRemoval
   ; A directly launched uninstaller also works when its maintenance entry is missing.
   IfFileExists "$INSTDIR\.hoodwin-owner" +2
   Abort
@@ -196,7 +249,6 @@ Function un.onInit
   ${EndIf}
   StrCpy $INSTDIR $0
   StrCpy $Choice "keep"
-  !insertmacro PickLanguage
 FunctionEnd
 
 Function un.DataChoice
@@ -227,6 +279,7 @@ Section "Uninstall"
   !insertmacro RunMaintenance uninstall
   !insertmacro RemoveInstalledLinks "$SMPROGRAMS" "$DESKTOP"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  !insertmacro AcknowledgeProfileRemoval Uninstall
 SectionEnd
 
 !else
@@ -255,6 +308,7 @@ Function .onInit
   ReadRegStr $InstalledRoot HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ReadRegStr $CurrentVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"
   !insertmacro PickLanguage
+  !insertmacro ResumeProfileRemoval
   ${If} $InstalledRoot != ""
     StrCpy $INSTDIR $InstalledRoot
     ${VersionCompare} $CurrentVersion "${VERSION}" $0

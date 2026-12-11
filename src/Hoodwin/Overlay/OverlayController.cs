@@ -44,6 +44,7 @@ internal sealed class OverlayController : IDisposable
         this.capture = capture ?? ((window, source) => ScreenshotCapture.CaptureSource(window, source, null));
         this.diagnosticsPath = diagnosticsPath ?? Path.Combine(controller.DiagnosticsDirectory, CaptureDiagnostics.FileName);
         chat = new(controller) { ShowActivated = false }; chat.CloseRequested += CloseChat;
+        chat.Closing += PanelClosing;
         gameWindowEvents = new(chat.Dispatcher, RefreshOverlayPlacement);
         chat.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();
         inputShield.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();
@@ -76,10 +77,11 @@ internal sealed class OverlayController : IDisposable
     ScreenshotPreview CreatePreview()
     {
         var window = new ScreenshotPreview { ShowActivated = false, BeforeNativeReveal = SyncWindowOrder };
+        window.Closing += PanelClosing;
         window.MayFocusAfterPresentation = () => CanFocusPanel(window.Handle);
         window.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();
         window.AttachRequested += AttachScreenshot;
-        window.CancelRequested += () => { if (viewing != null) ReturnFromViewer(); else CancelScreenshot(); };
+        window.CancelRequested += DismissPreview;
         window.CorrectionRequested += enabled => {
             try { controller.SetHdrCorrection(enabled); }
             catch (Exception ex) { Notify(UiMessage.From(ex)); TrackVisibility(); }
@@ -89,8 +91,25 @@ internal sealed class OverlayController : IDisposable
     void RenewPreview()
     {
         if (suspended?.Window == preview) suspended = null;
+        preview.Closing -= PanelClosing;
         preview.Close();
         preview = CreatePreview();
+    }
+    void PanelClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (disposed || sender is not System.Windows.Window panel) return;
+        e.Cancel = true;
+        // WPF disallows Hide or a second Close while a Closing event is being raised.
+        panel.Dispatcher.BeginInvoke(new Action(() => {
+            if (disposed || !panel.IsVisible) return;
+            if (panel == chat) CloseChat();
+            else if (panel == preview) DismissPreview();
+        }));
+    }
+    void DismissPreview()
+    {
+        if (viewing != null) ReturnFromViewer();
+        else CancelScreenshot();
     }
     async void OnHotkey(int key, IntPtr foreground)
     {
@@ -622,6 +641,7 @@ internal sealed class OverlayController : IDisposable
     void PositionChat() => chatPlacement.Place();
     public void Dispose()
     {
+        if (disposed) return;
         disposed = true; controller.Changed -= Render; controller.SessionResourcesReleased -= ReleaseSessionResources; timer.Stop(); timer.Dispose(); hotkeys.Dispose();
         gameWindowEvents.Dispose();
         if (controller.Conversation != null) controller.Conversation.Changed -= TrackVisibility;

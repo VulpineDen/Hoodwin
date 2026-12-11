@@ -17,39 +17,6 @@ namespace Hoodwin.Setup
             if (File.Exists(path)) using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
         }
 
-        static void FreeFiles(string directory, bool remove, string leasePath)
-        {
-            foreach (string entry in Directory.GetFileSystemEntries(directory))
-            {
-                if (String.Equals(entry, leasePath, StringComparison.OrdinalIgnoreCase)) continue;
-                var attributes = File.GetAttributes(entry);
-                bool folder = (attributes & FileAttributes.Directory) != 0;
-                bool link = (attributes & FileAttributes.ReparsePoint) != 0;
-                if (folder && !link) FreeFiles(entry, remove, leasePath);
-                if (remove)
-                {
-                    if (folder) Directory.Delete(entry);
-                    else File.Delete(entry);
-                }
-                else if (!folder && !link) using (File.Open(entry, FileMode.Open, FileAccess.Read, FileShare.None)) { }
-            }
-        }
-
-        internal static void RemoveProfile(string root)
-        {
-            ProgramFiles.OrdinaryPath(root);
-            if (!Directory.Exists(root)) return;
-            string leasePath = Path.Combine(root, "profile.lock");
-            ProgramFiles.OrdinaryPath(leasePath);
-            using (new FileStream(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
-            {
-                FreeFiles(root, false, leasePath);
-                FreeFiles(root, true, leasePath);
-            }
-            // A concurrent new launch may now create a fresh lock. Never recursively remove its files.
-            Directory.Delete(root, false);
-        }
-
         internal static void Initialize(string appDirectory, string tag, bool confirmedChoice)
         {
             if (!Language.Offered.ContainsKey(tag)) throw new ArgumentException("Invalid package language.");

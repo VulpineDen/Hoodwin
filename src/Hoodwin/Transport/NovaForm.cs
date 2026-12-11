@@ -129,7 +129,7 @@ internal sealed class NovaForm : HoodwinForm
         });
         delayed.Tick += async (_, _) => { if (--ticks <= 0) { delayed.Stop(); if(target != delayedTarget) {status.Text=UiLanguage.Get("TargetChanged");return;} var image=delayedImage; delayedImage=null; await SendSafe(image, delayedText); } };
         focusTimer.Tick += (_, _) => { if (busy) focusSeen |= OwnForeground(); };
-        timeoutTimer.Tick += (_, _) => { if (busy && (DateTime.UtcNow - started).TotalSeconds > HostTimeoutSeconds) Finish("timeout", UiLanguage.Get("TimedOutNoResend")); };
+        timeoutTimer.Tick += (_, _) => { if (busy && (DateTime.UtcNow - started).TotalSeconds > HostTimeoutSeconds) Finish(testId, "timeout", UiLanguage.Get("TimedOutNoResend")); };
         commands.Tick += async (_, _) => await ReadCommand();
     }
     internal void StartTransport()
@@ -147,7 +147,7 @@ internal sealed class NovaForm : HoodwinForm
             web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
             web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
             web.CoreWebView2.NavigationStarting += (_, e) => {
-                if (busy) { e.Cancel = true; Finish("navigation_blocked", UiLanguage.Get("NavigationStopped")); }
+                if (busy) { e.Cancel = true; Finish(testId, "navigation_blocked", UiLanguage.Get("NavigationStopped")); }
                 if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) || uri.Scheme != "https") e.Cancel = true;
             };
             web.CoreWebView2.SourceChanged += (_, _) => {
@@ -193,35 +193,45 @@ internal sealed class NovaForm : HoodwinForm
     }
     async Task SendSafe(ImageSelection? image, string text)
     {
-        try { await Send(image, text); } catch (Exception ex) { Fail(ex); if (busy) Finish("error", status.Text); }
+        try { await Send(image, text); } catch (Exception ex) { if (!busy) Fail(ex); }
     }
-    async Task Recover(string messageId)
-    {
-        if (busy || !AtTarget()) throw new InvalidOperationException(UiLanguage.Get("WaitTarget"));
-        await web.CoreWebView2.ExecuteScriptAsync(BrowserScripts.Chat);
-        operation = "recover"; anchorMessageId = messageId; testId = Guid.NewGuid().ToString("N"); updateCount = 0;
-        started = DateTime.UtcNow; busy = true; focusSeen = OwnForeground(); focusTimer.Start(); timeoutTimer.Start();
-        Log("recovery_started", new { target, messageId });
-        string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.recover(" + Json(new { id=testId, target, messageId }) + ")");
-        using var parsed = JsonDocument.Parse(result);
-        if (!parsed.RootElement.GetProperty("accepted").GetBoolean()) { Finish("recovery_unavailable", UiLanguage.Get("NoReplyPage")); throw new InvalidOperationException(result); }
-    }
-    async Task Send(ImageSelection? image, string text)
+    bool Owns(string id) => busy && testId == id;
+    async Task<string> StartOperation(string kind, string messageId, string source, Func<string, Task> dispatch)
     {
         if (busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
+        string id = Guid.NewGuid().ToString("N");
+        operation = kind; anchorMessageId = messageId; testId = id; attachmentSource = source; updateCount = 0;
+        started = DateTime.UtcNow; busy = true; focusSeen = OwnForeground(); focusTimer.Start(); timeoutTimer.Start();
+        try {
+            await web.CoreWebView2.ExecuteScriptAsync(BrowserScripts.Chat);
+            if (!Owns(id)) throw new InvalidOperationException(UiLanguage.Get("WaitTarget"));
+            await dispatch(id);
+            return id;
+        } catch (Exception ex) { Finish(id, "error", ex.Message); throw; }
+    }
+    Task<string> Recover(string messageId)
+    {
+        if (!AtTarget()) throw new InvalidOperationException(UiLanguage.Get("WaitTarget"));
+        return StartOperation("recover", messageId, "none", async id => {
+            Log("recovery_started", new { target, messageId });
+            string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.recover(" + Json(new { id, target, messageId }) + ")");
+            using var parsed = JsonDocument.Parse(result);
+            if (!parsed.RootElement.GetProperty("accepted").GetBoolean()) { Finish(id, "recovery_unavailable", UiLanguage.Get("NoReplyPage")); throw new InvalidOperationException(result); }
+        });
+    }
+    Task<string> Send(ImageSelection? image, string text)
+    {
         if (!AtTarget()) throw new InvalidOperationException(UiLanguage.Get("TargetMustOpen"));
         if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException(UiLanguage.Get("EnterMessage"));
-        string adapter = BrowserScripts.Chat;
-        await web.CoreWebView2.ExecuteScriptAsync(adapter);
-        operation = "send"; anchorMessageId = ""; testId = Guid.NewGuid().ToString("N"); updateCount = 0; reply.Clear();
-        attachmentSource = image?.Source ?? "none";
-        started = DateTime.UtcNow; busy = true; focusSeen = OwnForeground(); focusTimer.Start(); timeoutTimer.Start();
-        Log("test_started", new { target, bytes = image?.Bytes.Length ?? 0, mime = image?.Mime, source = attachmentSource, temporaryImageFileCreated = false, ownForeground = focusSeen, minimized = WindowState == FormWindowState.Minimized });
-        var payload = new { id = testId, target, text, name = image?.Name, mime = image?.Mime, data = image == null ? null : Convert.ToBase64String(image.Bytes) };
-        string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.start(" + Json(payload) + ")");
-        using var parsed = JsonDocument.Parse(result);
-        if (!parsed.RootElement.TryGetProperty("accepted", out var accept) || !accept.GetBoolean()) throw new InvalidOperationException(UiLanguage.Format("PageRejected", result));
-        status.Text = image == null ? UiLanguage.Get("Sending") : UiLanguage.Get("WaitUpload");
+        return StartOperation("send", "", image?.Source ?? "none", async id => {
+            reply.Clear();
+            Log("test_started", new { target, bytes = image?.Bytes.Length ?? 0, mime = image?.Mime, source = attachmentSource, temporaryImageFileCreated = false, ownForeground = focusSeen, minimized = WindowState == FormWindowState.Minimized });
+            var payload = new { id, target, text, name = image?.Name, mime = image?.Mime, data = image == null ? null : Convert.ToBase64String(image.Bytes) };
+            string result = await web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc.start(" + Json(payload) + ")");
+            using var parsed = JsonDocument.Parse(result);
+            if (!parsed.RootElement.TryGetProperty("accepted", out var accept) || !accept.GetBoolean()) throw new InvalidOperationException(UiLanguage.Format("PageRejected", result));
+            if (Owns(id)) status.Text = image == null ? UiLanguage.Get("Sending") : UiLanguage.Get("WaitUpload");
+        });
     }
     void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -229,7 +239,7 @@ internal sealed class NovaForm : HoodwinForm
         try {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var m = doc.RootElement;
-            if (!m.TryGetProperty("nova", out var n) || n.GetString() != testId) return;
+            if (!m.TryGetProperty("nova", out var n) || n.GetString() is not { } id || !Owns(id)) return;
             string kind = m.GetProperty("kind").GetString() ?? "";
             if (kind == "anchor") {
                 anchorMessageId = m.GetProperty("messageId").GetString() ?? "";
@@ -239,14 +249,14 @@ internal sealed class NovaForm : HoodwinForm
                 updateCount++;
                 if (updateCount == 1) Log("first_reply", new { elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds });
                 status.Text = UiLanguage.Format("ReplyUpdates", updateCount);
-            } else if (kind == "complete") Finish("complete", UiLanguage.Get("ReplyReceived"));
-            else if (kind == "error") Finish("page_error", m.GetProperty("reason").GetString() ?? UiLanguage.Get("PageError"));
+            } else if (kind == "complete") Finish(id, "complete", UiLanguage.Get("ReplyReceived"));
+            else if (kind == "error") Finish(id, "page_error", m.GetProperty("reason").GetString() ?? UiLanguage.Get("PageError"));
             else if (kind == "phase") { string phase = m.GetProperty("phase").GetString() ?? ""; if (phase is "PhaseRecovered" or "PhaseSend" or "PhaseInChat" or "PhaseImage" or "PhaseText") status.Text = UiLanguage.Get(phase); Log("phase", new { phase, elapsedMs = (DateTime.UtcNow - started).TotalMilliseconds }); }
         } catch (JsonException) { }
     }
-    void Finish(string result, string message)
+    void Finish(string id, string result, string message)
     {
-        if (!busy) return;
+        if (!Owns(id)) return;
         busy = false; focusTimer.Stop(); timeoutTimer.Stop();
         _ = web.CoreWebView2.ExecuteScriptAsync("window.__novaWebViewPoc?.cancel?.(" + Json(testId) + ")");
         status.Text = message + " " + UiLanguage.Get(focusSeen ? "FocusSeen" : "NoFocus");
@@ -268,18 +278,18 @@ internal sealed class NovaForm : HoodwinForm
             string op = q.GetProperty("op").GetString() ?? "";
             object result;
             if (op == "probe") result = new { ok = true, probe = await Probe(), busy, target, ownForeground = OwnForeground(), minimized = WindowState == FormWindowState.Minimized };
-            else if (op == "recover") { await Recover(q.GetProperty("messageId").GetString()!); result = new { ok = true, testId }; }
+            else if (op == "recover") { var id = await Recover(q.GetProperty("messageId").GetString()!); result = new { ok = true, testId = id }; }
             else if (op == "panel") result = new { ok = true, busy, operation, anchorMessageId, replyChars = reply.Text.Length, updates = updateCount, panelVisible = reply.Visible, minimized = WindowState == FormWindowState.Minimized, clientSize = new { ClientSize.Width, ClientSize.Height }, replyBounds = new { reply.Left, reply.Top, reply.Width, reply.Height } };
             else if (op == "send") {
                 // No arbitrary script endpoint: only this PoC's explicit image-and-comment action.
                 string? file = q.TryGetProperty("file", out var f) ? f.GetString() : null;
-                await Send(string.IsNullOrWhiteSpace(file) ? null : ManualTransportImage.FromFile(file), q.GetProperty("comment").GetString()!);
-                result = new { ok = true, testId };
+                var id = await Send(string.IsNullOrWhiteSpace(file) ? null : ManualTransportImage.FromFile(file), q.GetProperty("comment").GetString()!);
+                result = new { ok = true, testId = id };
             } else if (op == "send_clipboard") {
                 if(busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
                 SelectClipboard();
-                await Send(CurrentImage(), q.GetProperty("comment").GetString()!);
-                result = new { ok = true, testId, source = "clipboard", temporaryImageFileCreated = false };
+                var id = await Send(CurrentImage(), q.GetProperty("comment").GetString()!);
+                result = new { ok = true, testId = id, source = "clipboard", temporaryImageFileCreated = false };
             } else if (op == "clear_image") {
                 if(busy) throw new InvalidOperationException(UiLanguage.Get("OperationRunning"));
                 ClearImage(); result = new { ok = true, imageSelected = false };
@@ -287,7 +297,6 @@ internal sealed class NovaForm : HoodwinForm
             File.WriteAllText(Path.Combine(CommandDir, "response.json"), Json(result));
         } catch (Exception ex) {
             File.WriteAllText(Path.Combine(CommandDir, "response.json"), Json(new { ok = false, error = ex.GetType().Name, message = ex.Message }));
-            if (busy) Finish("command_error", ex.Message);
         } finally { commandBusy = false; }
     }
 }

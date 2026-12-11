@@ -4,6 +4,15 @@ using System.Text.Json;
 internal sealed record GameProcess(int Pid, long StartedUtc, string Executable, bool Foreground = false, bool HasWindow = true)
 {
     internal static string Identity(int pid, long startedUtc) => pid + ":" + startedUtc;
+    internal static bool TryParseIdentity(string? key, out int pid)
+    {
+        pid = 0;
+        if (key == null) return false;
+        int separator = key.IndexOf(':');
+        if (separator <= 0) return false;
+        return int.TryParse(key.AsSpan(0, separator), out pid) && pid > 0 &&
+            long.TryParse(key.AsSpan(separator + 1), out var started) && started > 0 && key == Identity(pid, started);
+    }
     public string Key => Identity(Pid, StartedUtc);
 }
 internal sealed record GameSession(string Id, string ProcessKey, string? Name, int Revision = 0)
@@ -66,20 +75,37 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
         File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(path + ".tmp", path, true); data = next;
     }
-    void Load()
+    internal bool TryLoad(out UiMessage error)
     {
-        if (loaded) return;
-        if (File.Exists(path))
+        error = default;
+        if (loaded) return true;
+        try
         {
-            data = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path)) ?? throw UiMessage.Resource("GameFileEmpty").AsException(text => new InvalidDataException(text));
-            if (data.Sessions == null) throw UiMessage.Resource("BadGameFile").AsException(text => new InvalidDataException(text));
+            var next = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path));
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var processesSeen = new HashSet<string>(StringComparer.Ordinal);
+            if (next == null) { error = UiMessage.Resource("GameFileEmpty"); return false; }
+            if (next.Sessions == null || next.Sessions.Any(s => s == null || !Guid.TryParseExact(s.Id, "N", out _) ||
+                !GameProcess.TryParseIdentity(s.ProcessKey, out _) || s.Revision < 0 || !ids.Add(s.Id) || !processesSeen.Add(s.ProcessKey)))
+            {
+                error = UiMessage.Resource("BadGameFile");
+                return false;
+            }
+            data = next;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            error = UiMessage.WithDetail("BadGameFile", ex);
+            return false;
         }
         PruneEndedSessions();
         loaded = true;
+        return true;
     }
 
     bool CanReattach(GameSession session) =>
-        int.TryParse(session.ProcessKey.Split(':')[0], out int pid) && processes.Matches(pid, session.ProcessKey) != false;
+        GameProcess.TryParseIdentity(session.ProcessKey, out int pid) && processes.Matches(pid, session.ProcessKey) != false;
 
     void PruneEndedSessions(string? endedKey = null)
     {
@@ -93,15 +119,14 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     }
     public GameSession? Poll()
     {
-        Load();
-        if (attached == null) return null;
+        if (!TryLoad(out _) || attached == null) return null;
         var matches = processes.Matches(attached.Pid, attached.Key);
         return matches == true ? null : FinishDetach(notifyLegacy: true, ended: matches == false);
     }
 
     public void Attach(GameProcess process)
     {
-        Load();
+        if (!TryLoad(out var error)) throw error.AsException(text => new InvalidDataException(text));
         var actual = processes.Find(process.Pid);
         if (actual?.Key != process.Key) throw UiMessage.Resource("ProcessExited").AsException(text => new InvalidOperationException(text));
         var name = actual.Executable;

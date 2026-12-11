@@ -189,6 +189,7 @@
   "TrayStarting": "Hoodwin — 시작 중",
   "AlreadyRunning": "Hoodwin이 이미 실행 중입니다. 트레이 아이콘에서 여세요.",
   "ProfileBusy": "프로필 사용 중입니다. 다른 Hoodwin을 닫고 시작하세요.",
+  "ProfileRemovalPending": "로컬 프로필 복구를 완료하려면 Hoodwin 설치 프로그램을 다시 여세요.",
   "LocalDataError": "로컬 데이터 폴더를 열 수 없습니다.",
   "ArchiveSize": "저장된 기록: {0:N2} MiB({1:N0}바이트)",
   "Retry": "재시도",
