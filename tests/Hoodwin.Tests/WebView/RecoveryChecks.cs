@@ -205,18 +205,18 @@ internal static class RecoveryChecks
         check("native reconnect replaces the browser without resending the interrupted message", controller.CanContinue &&
             user.Pending == null && sends == 1 && generations == 3 && failures == 2 && host.Controls.Count == 1);
         bool oldRefused = false;
-        await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const p of ['innerText','textContent'])Object.defineProperty(e,p,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
+        await ActiveCore().ExecuteScriptAsync("window.oldReads=0;for(const e of document.querySelectorAll('main [data-message-author-role]'))for(const p of ['innerText','textContent'])Object.defineProperty(e,p,{configurable:true,get(){window.oldReads++;throw Error('old_history_read')}})");
         try { await host.SendUserAsync(request, _ => { }, _ => { }, CancellationToken.None); }
         catch (OrdinaryTurnException ex) { oldRefused = ex.Failure == OrdinaryTurnFailure.ReplyInterrupted; }
         check("the old native receipt cannot reopen its answer", oldRefused && sends == 1 &&
-            await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
+            await ActiveCore().ExecuteScriptAsync("window.oldReads") == "0");
         var turnsBeforeSend = user.History.Count;
         await user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         var repeated = user.History.Last();
         check("subsequent explicitly sent repeated text is a fresh operation without old text reads",
             user.History.Count == turnsBeforeSend + 1 && repeated.Id != request.Id &&
             repeated.Complete && repeated.Failure == null && sends == 2 &&
-            await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.oldReads") == "0");
+            await ActiveCore().ExecuteScriptAsync("window.oldReads") == "0");
 
         var rejectInitialization = true;
         using var failedInitialization = new SetupBrowser(Path.Combine(folder, "initialization-profile"), configure: _ => {
