@@ -131,8 +131,14 @@ internal static class Stage3SelfTest
     internal sealed class FakeProcesses : IGameProcesses
     {
         public GameProcess Process = new(100, 1, "fixture-game");
+        public GameProcess? Other;
         public bool Alive = true;
-        public GameProcess? Find(int pid) => Alive && pid == Process.Pid ? Process : null;
+        public GameProcess? Find(int pid)
+        {
+            if (!Alive) return null;
+            if (pid == Process.Pid) return Process;
+            return Other?.Pid == pid ? Other : null;
+        }
     }
     internal sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser
     {
@@ -148,6 +154,7 @@ internal static class Stage3SelfTest
         public TaskCompletionSource<bool>? UploadReady;
         public TaskCompletionSource<bool>? FirstReplyReady;
         public Action<ResponseContent>? LastProgress;
+        public ResponseContent FinalResponse = "First increment\nThe second increment arrived while the chat was closed.";
         public TaskCompletionSource<bool>? PageReady;
         string path = "/c/" + Chat;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -179,7 +186,7 @@ internal static class Stage3SelfTest
             progress("First increment");
             if (Interrupt) throw new IOException("Simulated interruption");
             if (Pause) await Release.Task.WaitAsync(token);
-            progress("First increment\nThe second increment arrived while the chat was closed.");
+            progress(FinalResponse);
             return new(Chat, request.MessageId ?? "user" + Sends);
         }
         public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) { Discards++; return Task.CompletedTask; }

@@ -232,7 +232,6 @@ internal sealed class UserConversation : IDisposable
             await ArchiveOperationAsync(async () => {
                 if (turn.ArchiveExcluded) { await Buffer.RemoveAsync(turn); return; }
                 await SaveCompletedAsync();
-                if (turn.DiscardOnComplete && !History.Any(t => t.SessionOnly)) await Buffer.RemoveAsync(turn);
             });
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
             // The browser already completed this request. Retry only its local history write.
@@ -254,13 +253,12 @@ internal sealed class UserConversation : IDisposable
             ? Buffer.Images.Receive(turn, new(i.Id, "unavailable")) : i).ToArray();
     }
 
-    internal void StopWaiting(bool changingDestination = false)
+    internal async Task StopWaitingAsync(bool changingDestination = false)
     {
-        if (Pending is not { } request) return;
-        // This is an explicit end to receipt observation, never delivery evidence.
-        // Save first: a failed journal replacement must keep the active blocker.
-        Save(null);
-        if (History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
+        var request = Pending;
+        // End observation only after the journal replacement succeeds.
+        if (request != null) Save(null);
+        if (request != null && History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
         {
             turn.ClearActivity();
             if (changingDestination && (request.MayHaveSent || turn.Submitted))
@@ -274,6 +272,9 @@ internal sealed class UserConversation : IDisposable
                 ? UiMessage.Resource("StopDeliveryUnclear")
                 : UiMessage.Resource("StopNoSend");
         }
+        // Recovery evidence is committed. A retry can finish releasing files even after the receipt was cleared.
+        foreach (var stopped in History.Where(t => t.ArchiveExcluded || (t.DiscardOnComplete && !t.Complete)).ToArray())
+            await Buffer.RemoveAsync(stopped);
         Changed?.Invoke();
     }
     async Task ArchiveOperationAsync(Func<Task> action)
@@ -301,6 +302,10 @@ internal sealed class UserConversation : IDisposable
             foreach (var turn in dirty) turn.Saved = true;
         }
         foreach (var turn in expired) await Buffer.RemoveAsync(turn);
+        // A failed archive write leaves the detached row and its spill available for local retry.
+        bool releaseDetached = !History.Any(t => t.SessionOnly);
+        foreach (var turn in History.Where(t => t.Complete && (t.ArchiveExcluded || (t.Saved && t.DiscardOnComplete && releaseDetached))).ToArray())
+            await Buffer.RemoveAsync(turn);
     }
     public Task SaveHistoryAsync() => ArchiveOperationAsync(() => SaveCompletedAsync());
     public async Task InitializeHistoryAsync(int depth, int preload)

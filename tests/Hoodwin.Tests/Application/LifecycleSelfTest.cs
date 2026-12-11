@@ -1,5 +1,5 @@
 // Offline lifecycle fixtures: no real page, game, clipboard or user profile.
-internal static class LifecycleSelfTest
+internal static partial class LifecycleSelfTest
 {
     const string Chat = "12345678-1234-1234-1234-123456789abc";
     const string Other = "87654321-1234-1234-1234-123456789abc";
@@ -385,6 +385,11 @@ internal static class LifecycleSelfTest
                 turn.Response == "Owned fragment" && turn.Chat == Chat && turn.Submitted && !turn.GenerationComplete &&
                 turn.Failure == OrdinaryTurnFailure.ObservationInterrupted && saved.Any(t => t.Id == id) == save);
         }
+        foreach (var action in Enum.GetValues<DetachedReplyAction>())
+            await CheckDetachedImageReplyAsync(directory, action, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: true, clear: false, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: true, clear: true, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: false, clear: true, Check);
         await CheckExitOrderingAsync(directory, Check);
         await CheckLauncherConfirmationAsync(directory, create: false, Check);
         await CheckLauncherConfirmationAsync(directory, create: true, Check);

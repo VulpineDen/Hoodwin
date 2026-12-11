@@ -204,13 +204,19 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
             }
         } finally { _worker.Release(); }
     }
-    public async Task ResetAsync(ChatTurn? pending = null, bool dispose = false)
+    public async Task ResetAsync(ChatTurn? pending = null, bool dispose = false, Func<HashSet<string>, Task>? releaseFiles = null)
     {
         _generation++; _disposed |= dispose;
         await _worker.WaitAsync();
         try {
             foreach (var entry in _entries.Values.Where(e => e.Owner != pending).ToArray()) {
                 RemoveEntry(entry, UiMessage.Resource("HistoryEnded"));
+            }
+            if (releaseFiles != null) {
+                var retained = _entries.Values.Where(e => e.Owner == pending && e.Image.ArchiveFile == null)
+                    .Select(e => e.File).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // A late reply image may spill as soon as the worker is released.
+                await releaseFiles(retained);
             }
             Report(null);
         } finally { _worker.Release(); }

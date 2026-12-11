@@ -135,7 +135,7 @@ internal sealed partial class SetupController
             // Both owners retain their own blocker if their atomic replacement
             // fails. The preserved combined record also covers a partial commit.
             services?.StopWaiting();
-            conversation?.StopWaiting(changingDestination: reason == "destination_change");
+            if (conversation != null) await conversation.StopWaitingAsync(changingDestination: reason == "destination_change");
             _recoveryStopPending = false;
             _attachmentId = null;
             _gamePageReady = false;

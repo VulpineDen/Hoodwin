@@ -93,15 +93,57 @@ internal static class MemorySelfTest
         await VerifyWindow(directory, Check);
         await VerifyDeferredImages(directory, Check);
         await VerifyImageEviction(directory, Check);
+        await VerifyPendingSpillQuota(directory, Check);
     }
     static ChatTurn Turn(int i, int length = 100) => new("turn-" + i, Chat, new string((char)('a' + i % 20), length)) { Response = "answer " + i, Complete = true };
-    static byte[] Png(int width = 32, int height = 32)
+    internal static byte[] Png(int width = 32, int height = 32)
     {
         var pixels = Enumerable.Repeat((byte)160, width * height * 4).ToArray();
         var bitmap = B.BitmapSource.Create(width, height, 96, 96, M.PixelFormats.Bgra32, null, pixels, width * 4); bitmap.Freeze();
         var encoder = new B.PngBitmapEncoder(); encoder.Frames.Add(B.BitmapFrame.Create(bitmap));
         using var stream = new MemoryStream(); encoder.Save(stream); return stream.ToArray();
     }
+    static async Task VerifyPendingSpillQuota(string directory, Action<string, bool> check)
+    {
+        var root = Path.Combine(directory, "pending-spill-quota");
+        var firstBytes = Png();
+        var lateBytes = Png(400, 400);
+        // The large text page and late image each fit with the small images, but cannot coexist.
+        var quota = lateBytes.Length + 2 * firstBytes.Length + 64;
+        using var buffer = new HistoryBuffer(root, new(TextHigh: 1, ImageHigh: 1, Disk: quota));
+        var previous = Turn(1, lateBytes.Length);
+        previous.ResponseImages = [new("old-image", "ready", firstBytes)];
+        var pending = new ChatTurn("pending", Chat, "Still receiving");
+        var first = new ResponseImage("first", "ready", firstBytes);
+        pending.ResponseImages = [first];
+        buffer.Add(previous);
+        buffer.Add(pending);
+        await buffer.TrimAsync();
+        int SpillFiles() => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Count(path => Path.GetFileName(path) != "lease");
+        var oldText = previous.TextFile;
+        check("both text and image from the old turn spill beside the pending answer",
+            buffer.Notice == null && oldText != null && File.Exists(oldText) && first.Bytes == null && SpillFiles() == 3);
+
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        check("repeated detach retains only the pending image and its exact bytes",
+            buffer.Turns.SequenceEqual([pending]) && buffer.Images.Count == 1 && !File.Exists(oldText) &&
+            SpillFiles() == 1 && (await buffer.Images.ExportAsync(first))!.SequenceEqual(firstBytes));
+
+        var late = buffer.Images.Receive(pending, new("late", "ready", lateBytes));
+        pending.ResponseImages = [first, late];
+        await buffer.TrimAsync();
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        check("a later image uses reclaimed disk quota without returning earlier images to memory",
+            buffer.Notice == null && first.Bytes == null && late.Bytes == null && SpillFiles() == 2 &&
+            (await buffer.Images.ExportAsync(first))!.SequenceEqual(firstBytes) &&
+            (await buffer.Images.ExportAsync(late))!.SequenceEqual(lateBytes));
+        await buffer.RemoveAsync(pending);
+        check("releasing the last pending row also releases its private spill directory",
+            !Directory.EnumerateFileSystemEntries(root).Any());
+    }
+
     static async Task VerifyWindow(string directory, Action<string, bool> check)
     {
         var browser = new Stage3SelfTest.FakeBrowser();

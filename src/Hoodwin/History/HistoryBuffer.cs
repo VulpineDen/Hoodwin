@@ -219,8 +219,12 @@ internal sealed class HistoryBuffer : IDisposable
     {
         await io.WaitAsync();
         try {
-            if (turn.TextFile != null) await DeleteTemporaryAsync(turn.TextFile);
-            await Images.ForgetAsync(turn);
+            if (Turns.Count == 1 && Turns[0] == turn) {
+                await ResetStorageAsync(null);
+            } else {
+                if (turn.TextFile != null) await DeleteTemporaryAsync(turn.TextFile);
+                await Images.ForgetAsync(turn);
+            }
             _turns.Remove(turn); _visible.Remove(turn);
             pins.Remove(turn);
             if (textNodes.Remove(turn, out var node)) textUse.Remove(node);
@@ -228,6 +232,19 @@ internal sealed class HistoryBuffer : IDisposable
         } finally { io.Release(); }
     }
     Task DeleteTemporaryAsync(string file) => Task.Run(() => store?.DeleteOwnedFile(file));
+
+    // Called with text I/O held. Keep the image worker until pruning finishes too.
+    Task ResetStorageAsync(ChatTurn? pending) => Images.ResetAsync(pending, releaseFiles: async retained =>
+    {
+        if (store == null) return;
+        if (pending?.TextFile is { } textFile) retained.Add(textFile);
+        if (retained.Count > 0) {
+            await Task.Run(() => store.RetainOnly(retained));
+        } else {
+            await Task.Run(store.Dispose);
+            store = null;
+        }
+    });
 
     // The caller decides the session disposition. Durable export belongs to GF-DATA-001.
     // Pending turns are carried separately and never serialized into a completed-history page.
@@ -240,9 +257,8 @@ internal sealed class HistoryBuffer : IDisposable
             _turns.Remove(turn); _visible.Remove(turn); pins.Remove(turn);
             turn.ReleaseHistory();
         }
-        await Images.ResetAsync(pending);
         await io.WaitAsync();
-        try { if (store != null) { await Task.Run(store.Dispose); store = null; } Report(null); }
+        try { await ResetStorageAsync(pending); Report(null); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             Report(UiMessage.Resource("HistoryCleanRetry"));
             if (strictCleanup) throw;
@@ -342,6 +358,13 @@ internal sealed class SessionHistoryStore : IDisposable
             if (!info.Exists) return;
             long length = info.Length;
             info.Delete(); written -= length;
+        }
+    }
+    public void RetainOnly(HashSet<string> retained)
+    {
+        lock (sync) {
+            foreach (var file in Directory.EnumerateFiles(directory))
+                if (!retained.Contains(file)) DeleteOwnedFile(file);
         }
     }
     public string WriteText(string question, string answer) => Write(w => { w.Write(PageFormatVersion); w.Write(question); w.Write(answer); });
