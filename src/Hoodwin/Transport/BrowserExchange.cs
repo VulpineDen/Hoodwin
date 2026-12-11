@@ -319,7 +319,8 @@ internal sealed partial class SetupBrowser
             {
                 if (firstPreparation && _current.Kind == "user" && _adapterReason == "generation_in_progress")
                     throw new OrdinaryTurnException(OrdinaryTurnFailure.GenerationInProgress);
-                throw Failure("adapter_error", UiMessage.Resource("DraftPreservedReason", ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
+                var message = _current.Kind == "connection" ? "ExchangeStoppedReason" : "DraftPreservedReason";
+                throw Failure("adapter_error", UiMessage.Resource(message, ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
             }
             if (_adapterState != "prepared")
             {
@@ -339,6 +340,14 @@ internal sealed partial class SetupBrowser
                 }
                 _current = _current with { MayHaveSent = false };
                 SaveCheckpoint(_current);
+                // The synchronous guard returned before clicking. Prepare the same
+                // handshake again if the page changed the composer at dispatch.
+                if (_current.Kind == "connection" && (_adapterState == "not_ready" ||
+                    _adapterReason is "draft_changed" or "existing_attachment"))
+                {
+                    Report(ServicePhase.WaitingForSend);
+                    return;
+                }
                 if (_adapterReason == "draft_changed")
                     throw Failure("adapter_error", UiMessage.Resource("DraftPreservedReason", ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
                 if (_adapterState == "not_ready" && _current.IntroductionMessageId != null)

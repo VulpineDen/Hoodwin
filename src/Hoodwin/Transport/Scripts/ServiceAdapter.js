@@ -15,7 +15,8 @@
   const currentChat = () => /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(location.pathname)?.[1]?.toLowerCase();
   const route = currentChat();
   const introduction = p.kind === 'introduction';
-  const creatingChat = !p.conversationId && (introduction || p.kind === 'connection');
+  const connection = p.kind === 'connection';
+  const creatingChat = !p.conversationId && (introduction || connection);
   const inspectingNewChat = creatingChat && p.action === 'inspect' && p.mayHaveSent;
   if (p.conversationId ? route !== p.conversationId : (path !== '' && !route && !inspectingNewChat))
     return {state:'error', reason:'wrong_chat'};
@@ -48,7 +49,7 @@
       // from virtualized old history. Wait only for ID metadata, never read text
       // or scroll the transcript to manufacture a match.
       if (route && !baseline.length) return {
-        state:p.kind === 'connection' ? 'not_ready' : 'error', reason:'history_boundary_missing'
+        state:connection ? 'not_ready' : 'error', reason:'history_boundary_missing'
       };
       operation?.routeWatch?.abort();
       releaseResponseMedia();
@@ -157,14 +158,39 @@
     if (!editor) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_missing'};
     const form = editor.closest('form');
     if (!form) return {state:p.introductionMessageId ? 'not_ready' : 'error', reason:'composer_form_missing'};
-    const removeButtons = () => [...form.querySelectorAll('button')].filter(e => /^(Remove|Удалить).*(file|attachment|image|файл|вложение|изображение)/i.test(e.getAttribute('aria-label') || ''));
-    const attached = () => [...form.querySelectorAll('input[type=file]')].some(e => e.files?.length) ||
-        !!form.querySelector('img, [role="progressbar"], [aria-busy="true"]') || removeButtons().length > 0;
+    const preparingHandshake = connection && p.action === 'prepare';
+    const attachmentPreview = 'img, [data-testid^="file-thumbnail"], [data-testid="attachment-preview"]';
+    const uploadBusy = '[role="progressbar"], [aria-busy="true"]';
+    const removeButtons = () => [...form.querySelectorAll('button')].filter(e =>
+      /^(remove-attachment|remove-file)(-button)?$/.test(e.dataset.testid || '') ||
+      /^(Remove|Удалить).*(file|attachment|image|файл|вложение|изображение)/i.test(e.getAttribute('aria-label') || ''));
+    const selectedFiles = () => [...form.elements].filter(e => e.type === 'file' && e.files?.length);
+    const attached = () => selectedFiles().length > 0 || !!form.querySelector(attachmentPreview + ', ' + uploadBusy) || removeButtons().length > 0;
     let upload = window.__hoodwinUpload;
     const owned = image && upload?.id === p.id && upload.form === form && upload.editor === editor;
     if (p.action === 'discard' && image && !owned) return {state:'discarded'}; // Preserve any unrelated/browser-restored draft.
-    if (attached() && !owned)
-      return {state:'error', reason:'existing_attachment'};
+    if (attached() && !owned) {
+      if (!preparingHandshake) return {state:'error', reason:'existing_attachment'};
+      const buttons = removeButtons();
+      const files = selectedFiles();
+      if (!buttons.length && !files.length && !operation.removingAttachments && !form.querySelector(uploadBusy))
+        return {state:'error', reason:'attachment_remove_control_missing'};
+      // Remove through the page so its upload state changes as well. A later poll
+      // must see the cleared composer before this request can reach Send.
+      operation.removingAttachments ??= new WeakSet();
+      for (const button of buttons) {
+        if (button.disabled || button.getAttribute('aria-disabled') === 'true' || operation.removingAttachments.has(button)) continue;
+        operation.removingAttachments.add(button);
+        if (button.type === 'submit') button.addEventListener('click', e => e.preventDefault(), {once:true});
+        button.click();
+      }
+      for (const input of files) {
+        if (!input.files?.length) continue;
+        input.value = '';
+        input.dispatchEvent(new Event('change', {bubbles:true}));
+      }
+      return {state:'not_ready'};
+    }
     const newlines = text => text.replace(/\r\n?/g, '\n');
     // Read text nodes directly: rendered innerText can collapse a player's spaces.
     // A native empty editable paragraph contains a single placeholder break.
@@ -192,10 +218,10 @@
       snapshot.text === (editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText) && snapshot.markup === editor.innerHTML;
     if (replaceDraft && [...document.querySelectorAll('input[type=file]')].some(e => e.files?.length))
       return {state:'error', reason:'existing_attachment'};
-    if (p.action === 'send' || (p.action === 'prepare' && operation.editor)) {
-      if (operation.editor !== editor || operation.form !== form || draft !== expected)
+    if (p.action === 'send' || (p.action === 'prepare' && operation.editor && !connection)) {
+      if (draft !== expected || operation.editor !== editor || operation.form !== form)
         return {state:'error', reason:'draft_changed'};
-    } else if (!replaceDraft && draft && draft !== expected) return {state:'error', reason:'existing_draft'};
+    } else if (!preparingHandshake && !replaceDraft && draft && draft !== expected) return {state:'error', reason:'existing_draft'};
     const setText = text => {
       if (editor instanceof HTMLTextAreaElement) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(editor,text);
@@ -203,7 +229,7 @@
       } else {
         const paragraph = document.createElement('p');
         // Preserve literal spacing and DOM line breaks through the page's Send handler.
-        if (ordinary || introduction) {
+        if (ordinary || introduction || connection) {
           paragraph.style.whiteSpace = 'pre-wrap';
           paragraph.innerText = text;
         } else paragraph.textContent = text;
@@ -243,13 +269,15 @@
         upload = window.__hoodwinUpload = {id:p.id, form, editor, ready:0};
         input.dispatchEvent(new Event('change',{bubbles:true}));
       }
-      if ((!draft && expected) || replaceDraft) {
+      if ((draft !== expected && (preparingHandshake || !draft)) || replaceDraft) {
         setText(p.text);
         delete window.__hoodwinHomeDraft;
       }
-      if (readDraft() !== expected) return {state:'error', reason:'draft_changed'};
       operation.editor = editor;
       operation.form = form;
+      // The input handler itself can replace the editor before we inspect its Send button.
+      if (connection && (!editor.isConnected || editor.closest('form') !== form)) return {state:'not_ready'};
+      if (readDraft() !== expected) return {state:connection ? 'not_ready' : 'error', reason:'draft_changed'};
     } else if (p.action !== 'send') return {state:'error', reason:'invalid_action'};
     const send = [...form.querySelectorAll('[data-testid="send-button"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Отправить сообщение"], button[aria-label="Отправить"]')].find(visible);
     const sendReady = send && !send.disabled && send.getAttribute('aria-disabled') !== 'true';

@@ -276,6 +276,7 @@ internal sealed class WebViewHarness : Form
             phases.Contains(ServicePhase.WaitingForSend) && !phases.Contains(ServicePhase.WaitingForResponse);
         results.Add(new { name = "stage 2: cancelled preparation never submits later", pass });
         if (!pass) throw new Exception("cancel left a sender running");
+        await CheckHandshakeDispatchRetryAsync(host, control, chatId, timeout.Token);
         await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText='';window.userSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.userSends++;let n=window.userSends;let text=document.querySelector('[role=textbox]').innerText;document.querySelector('[role=textbox]').innerText='';let turn=document.createElement('div');turn.setAttribute('data-turn-key','ordinary'+n);let user=document.createElement('div');user.setAttribute('data-message-author-role','user');user.setAttribute('data-message-id','ordinary-user'+n);user.innerText=text;turn.append(user);let answer=document.createElement('div');answer.setAttribute('data-message-author-role','assistant');answer.innerHTML='<div class=markdown>Increment one</div>';turn.append(answer);document.querySelector('main').append(turn);setTimeout(()=>answer.querySelector('.markdown').innerText='Increment one\\nIncrement two',650);setTimeout(()=>turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>'),1000)}");
         ServiceRequest? ordinarySaved = null;
         var frozen = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "first\n  second", chatId);
@@ -325,6 +326,40 @@ internal sealed class WebViewHarness : Form
         await HiddenImageChecks(host, control, chatId, timeout.Token);
         await IncomingImageChecks(host, control, chatId, timeout.Token);
         await ChatGptReplyImageChecks.RunAsync(root, fixture, host, chatId, results.Check, timeout.Token);
+    }
+
+    async Task CheckHandshakeDispatchRetryAsync(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        var request = new ServiceRequest(id, "connection", "connection", $"[Hoodwin service {id}]\nCheck connection", chatId);
+        var core = control.CoreWebView2;
+        await core.ExecuteScriptAsync($$"""
+            window.recoveredSends=[];
+            document.querySelector('[data-testid=send-button]').onclick=() => {
+              const editor=document.querySelector('[role=textbox]');
+              const text=editor.innerText;
+              window.recoveredSends.push(text);
+              editor.replaceChildren();
+              const turn=document.createElement('article');
+              turn.dataset.turnKey='recovered';
+              turn.innerHTML='<div data-message-author-role="user" data-message-id="recovered-user"></div>' +
+                '<div data-message-author-role="assistant"><div class="markdown">HOODWIN_OK {{id}}</div></div>' +
+                '<button data-testid="copy-turn-action-button">Copy</button>';
+              turn.firstElementChild.innerText=text;
+              document.querySelector('main').append(turn);
+            };
+            """);
+        Task<string>? remount = null;
+        bool restoredUnsent = false;
+        var receipt = await host.ExchangeAsync(request, update => {
+            if (update.MayHaveSent && remount == null)
+                remount = core.ExecuteScriptAsync("{ const editor=document.querySelector('[role=textbox]'); editor.replaceWith(editor.cloneNode(true)); }");
+            else if (!update.MayHaveSent && remount != null)
+                restoredUnsent = true;
+        }, token);
+        results.Check("handshake: a zero-click dispatch conflict restores the unsent checkpoint and sends the same request once",
+            restoredUnsent && receipt.MessageId == "recovered-user" &&
+            JsonSerializer.Deserialize<string[]>(await core.ExecuteScriptAsync("window.recoveredSends"))!.SequenceEqual(new[] { request.Text }));
     }
 
     async Task IncomingImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
@@ -520,11 +555,94 @@ internal sealed class WebViewHarness : Form
         Check("two fresh image IDs reject association before candidate text reads", (await Call("inspect", ambiguous)).GetProperty("reason").GetString() == "ambiguous_image_message");
     }
 
+    async Task ConnectionComposerChecks(string chat, Func<string, object?, Task<JsonElement>> call)
+    {
+        const string page = """
+            <main><div data-message-author-role="user" data-message-id="baseline"></div></main>
+            <form data-composer-placement="thread">
+              <div role="textbox" contenteditable="true"></div>
+              <button type="button" data-testid="send-button" disabled
+                onclick="window.submitted.push(this.form.querySelector('[role=textbox]').innerText)">Send</button>
+            </form>
+            """;
+        const string editor = "document.querySelector('[role=textbox]')";
+        const string enableSend = "document.querySelector('[data-testid=send-button]').disabled=false";
+        const string replaceForm = "{ const form=document.querySelector('form'); form.replaceWith(form.cloneNode(true)); }";
+        async Task<(object Request, string Text)> StartWaitingAsync(string beforePrepare = "")
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string text = $"[Hoodwin service {id}]\nConnection check.\nWhat is your name?\nReply with HOODWIN_OK {id}.\nInclude your name.";
+            var request = new { id, kind = "connection", conversationId = chat, text };
+            await Eval($"document.body.innerHTML={JsonSerializer.Serialize(page)}; history.replaceState({{}},'', '/c/{chat}'); window.submitted=[]; {beforePrepare}");
+            await call("inspect", request);
+            if ((await call("prepare", request)).GetProperty("state").GetString() != "not_ready")
+                throw new InvalidOperationException("The handshake fixture must begin with a prepared draft waiting for Send.");
+            return (request, text);
+        }
+
+        async Task<bool> SendExactAsync(object handshake, string expected) =>
+            (await call("prepare", handshake)).GetProperty("state").GetString() == "prepared" &&
+            (await call("send", handshake)).GetProperty("state").GetString() == "clicked" &&
+            JsonSerializer.Deserialize<string[]>(await browser.CoreWebView2.ExecuteScriptAsync("window.submitted"))!
+                .SequenceEqual(new[] { expected });
+
+        var (handshake, expected) = await StartWaitingAsync();
+        await Eval($"{{ const box={editor}; box.innerText=box.innerText; }} {replaceForm} {enableSend}");
+        results.Check("handshake: a redraw while waiting preserves every line and sends the current request once",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync(
+            $"{editor}.addEventListener('input', e => {{ e.target.replaceWith(e.target.cloneNode(true)); {enableSend}; }}, {{once:true}})");
+        results.Check("handshake: replacing the editor during input waits for a new prepare before sending once",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync(editor + ".textContent='Existing unsent draft'");
+        results.Check("handshake: preparation replaces a pre-existing draft with the exact request",
+            JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(editor + ".innerText")) == expected);
+        await Eval($"{replaceForm} {editor}.textContent='Edited during preparation'; {enableSend}");
+        results.Check("handshake: an edit while waiting cannot reach Send with the request",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync();
+        await Eval("""
+            document.querySelector('form').insertAdjacentHTML('beforeend',
+              '<div id="attachment"><img alt="Attachment"><button type="button" aria-label="Remove attachment">Remove</button></div>');
+            window.removeClicks=0;
+            document.querySelector('#attachment button').onclick=e => {
+              window.removeClicks++;
+              const attachment=e.currentTarget.parentElement;
+              window.finishNativeRemoval=() => attachment.remove();
+            };
+            """ + enableSend);
+        results.Check("handshake: clicks native Remove and waits for the page to clear the attachment before Send",
+            (await call("prepare", handshake)).GetProperty("state").GetString() == "not_ready" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.removeClicks === 1 && window.submitted.length === 0 && !!document.querySelector('#attachment img')") == "true");
+        await Eval("window.finishNativeRemoval()");
+        results.Check("handshake: sends only the exact request after native removal completes",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, _) = await StartWaitingAsync();
+        await Eval($"document.querySelector('form').append(document.createElement('img')); {enableSend}");
+        var unresolved = await call("prepare", handshake);
+        results.Check("handshake: a preview without a native removal control prevents Send",
+            unresolved.GetProperty("state").GetString() is "error" or "not_ready" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.submitted.length === 0 && !!document.querySelector('form img')") == "true");
+
+        (handshake, _) = await StartWaitingAsync();
+        await Eval(enableSend);
+        var ready = await call("prepare", handshake);
+        await Eval(replaceForm);
+        results.Check("handshake: replacing the ready form cannot inherit its Send",
+            ready.GetProperty("state").GetString() == "prepared" &&
+            (await call("send", handshake)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.submitted.length") == "0");
+    }
+
     async Task ServiceChecks()
     {
         var adapter = BrowserScripts.Service.Replace("https://chatgpt.com", "https://nova-fixture.test");
         const string id = "12345678-1234-1234-1234-123456789abc";
-        var payload = new { id = "service-one", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-one]\r\nCheck connection" };
+        var payload = new { id = "service-one", kind = "connection", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-one]\r\nCheck connection" };
         var tokens = new Dictionary<string, string>();
         var dispatched = new HashSet<string>();
         async Task<JsonElement> Call(string action, object? p = null) {
@@ -536,6 +654,7 @@ internal sealed class WebViewHarness : Form
             if (action == "send" && result.GetProperty("state").GetString() == "clicked") dispatched.Add(requestId);
             return result;
         }
+        await ConnectionComposerChecks(id, Call);
         void Check(string name, bool pass) { results.Add(new { name = "stage 2: " + name, pass }); if (!pass) throw new Exception(name); }
         await Eval("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><button type='button' data-testid='send-button'>Send</button></form>") + ";history.replaceState({},'', '/c/" + id + "');window.clicks=0;document.querySelector('button').onclick=()=>window.clicks++");
         const string editor = "document.querySelector('[role=textbox]')";
@@ -565,12 +684,14 @@ internal sealed class WebViewHarness : Form
             await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
         await Eval(editor + ".replaceChildren()");
         Check("wrong chat rejected", (await Call("prepare", new { id = "wrong", conversationId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", text = "Check" })).GetProperty("reason").GetString() == "wrong_chat");
-        Check("service baseline is captured without reading old messages", (await Call("inspect")).GetProperty("state").GetString() == "baseline");
+        var userDraft = new { id = "ordinary-draft", kind = "user", conversationId = id, text = "Send from overlay" };
+        await Call("inspect", userDraft);
         await Eval("document.querySelector('[role=textbox]').textContent='Preserve draft'");
-        Check("user draft preserved", (await Call("prepare")).GetProperty("reason").GetString() == "existing_draft");
+        Check("ordinary Send preserves an existing draft", (await Call("prepare", userDraft)).GetProperty("reason").GetString() == "existing_draft");
         await Eval("document.querySelector('[role=textbox]').textContent='';document.querySelector('form').insertAdjacentHTML('beforeend','<img src=x>')");
-        Check("attachment preserved", (await Call("prepare")).GetProperty("reason").GetString() == "existing_attachment");
+        Check("ordinary Send preserves an existing attachment", (await Call("prepare", userDraft)).GetProperty("reason").GetString() == "existing_attachment");
         await Eval("document.querySelector('img').remove();document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')");
+        Check("service baseline is captured without reading old messages", (await Call("inspect")).GetProperty("state").GetString() == "baseline");
         Check("generation blocks another send", (await Call("prepare")).GetProperty("reason").GetString() == "generation_in_progress");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
         Check("preparation does not click send", (await Call("prepare")).GetProperty("state").GetString() == "prepared" && await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
@@ -583,7 +704,7 @@ internal sealed class WebViewHarness : Form
         Check("final action while generating is not completion", (await Call("inspect")).GetProperty("state").GetString() == "waiting");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
         Check("own final action and acknowledgement confirm completion", (await Call("inspect")).GetProperty("state").GetString() == "complete");
-        var second = new { id = "service-two", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-two]\nSecond check" };
+        var second = new { id = "service-two", kind = "connection", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-two]\nSecond check" };
         Check("second service operation starts with a fresh ID baseline", (await Call("inspect", second)).GetProperty("state").GetString() == "baseline");
         Check("earlier answer cannot satisfy another request", (await Call("inspect", second)).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('[role=textbox]').replaceChildren()");
