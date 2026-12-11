@@ -16,17 +16,46 @@ function Check($condition, [string]$description) {
     $checks.Add($description)
 }
 
+function Prepare-Runtime($type, $files, $payload, [switch]$ConfirmLegacyFixture) {
+    $method = $type.GetMethod('Prepare',$flags)
+    if ($method.GetParameters().Length -eq 1) {
+        $null = $method.Invoke($files,[object[]]@($payload))
+        return
+    }
+    $resolve = $null
+    if ($ConfirmLegacyFixture) {
+        # This optional legacy runtime was copied into the synthetic installation by the probe.
+        $callback = $method.GetParameters()[1].ParameterType
+        $replace = [Enum]::Parse($callback.GenericTypeArguments[1],'Replace')
+        $decision = { param($path) $replace }.GetNewClosure()
+        $resolve = $decision -as $callback
+    }
+    $null = $method.Invoke($files,[object[]]@($payload,$resolve))
+}
+
 function Exercise($mode, $runtime, $operation) {
     $case = [IO.Directory]::CreateDirectory((Join-Path $evidence "$operation-$mode")).FullName
     $root = Join-Path $case 'Installed Hoodwin'
     $player = [IO.Directory]::CreateDirectory((Join-Path $case 'synthetic-player')).FullName
     $profile = Join-Path $player 'Hoodwin'
-    Copy-Item -LiteralPath $runtime -Destination $root -Recurse
+    $runtimeWorker = Join-Path (Split-Path -Parent $runtime) 'InstallWorker.exe'
+    if ($mode -eq 'legacy') {
+        Copy-Item -LiteralPath $runtime -Destination $root -Recurse
+        [IO.File]::WriteAllText((Join-Path $root '.hoodwin-owner'), "Hoodwin.ClassicInstallerTest`n" + $sid)
+    } else {
+        # Use the packaged installer's ownership record for the runtime whose exit is being tested.
+        $installer = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($runtimeWorker))
+        $installedType = $installer.GetType('Hoodwin.Setup.ProgramFiles',$true)
+        $installedFiles = $installedType.GetConstructor($flags,$null,[type[]]@([string],[string]),$null).Invoke([object[]]@([string]$root,[string]$sid))
+        $payload = $installer.GetManifestResourceStream('payload')
+        try { Prepare-Runtime $installedType $installedFiles $payload }
+        finally { $payload.Dispose() }
+        $null = $installedType.GetMethod('Commit',$flags).Invoke($installedFiles,@())
+    }
     Get-ChildItem -LiteralPath $runner -Filter 'Hoodwin.Tests.*' -File | Copy-Item -Destination $root
     # The test apphost runs the real HoodwinApplication from this package with an isolated profile.
     $exe = Join-Path $root 'Hoodwin.exe'
     Copy-Item -LiteralPath (Join-Path $root 'Hoodwin.Tests.exe') -Destination $exe -Force
-    [IO.File]::WriteAllText((Join-Path $root '.hoodwin-owner'), "Hoodwin.ClassicInstallerTest`n" + $sid)
     $workerName = if ($operation -eq 'update') { 'InstallWorker.exe' } else { 'RemoveWorker.exe' }
     $worker = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $build "$NewVersion/$workerName")))
     $prepare = $worker.GetType('Hoodwin.Setup.RunningApplication',$true).GetMethod('Prepare',$flags)
@@ -73,7 +102,7 @@ function Exercise($mode, $runtime, $operation) {
             $files = $type.GetConstructor($flags,$null,[type[]]@([string],[string]),$null).Invoke([object[]]@([string]$root,[string]$sid))
             if ($operation -eq 'update') {
                 $payload = $worker.GetManifestResourceStream('payload')
-                try { $null = $type.GetMethod('Prepare',$flags).Invoke($files,[object[]]@($payload)) } finally { $payload.Dispose() }
+                try { Prepare-Runtime $type $files $payload -ConfirmLegacyFixture:($mode -eq 'legacy') } finally { $payload.Dispose() }
             } else { $null = $type.GetMethod('PrepareRemoval',$flags).Invoke($files,@()) }
             $null = $type.GetMethod('Commit',$flags).Invoke($files,@())
             $complete = if ($operation -eq 'update') { (Get-Item $exe).VersionInfo.FileVersion -eq "$NewVersion.0" } else { !(Test-Path -LiteralPath $exe) }

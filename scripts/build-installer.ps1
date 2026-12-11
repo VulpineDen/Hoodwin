@@ -156,7 +156,7 @@ $nsisLines = [Collections.Generic.List[string]]::new()
 $pickerRows = foreach ($line in Get-Content -Encoding utf8 -LiteralPath (Join-Path $packaging 'languages.txt')) {
     if ($line.StartsWith('#') -or !$line) { continue }
     $fields = $line.Split('|')
-    if ($fields.Count -ne 24) { throw "Invalid language row $($fields[0])" }
+    if ($fields.Count -ne 28) { throw "Invalid language row $($fields[0])" }
     $name = $fields[2]
     if ($name -eq 'Klingon') {
         $nsisLines.Add("!insertmacro MUI_LANGUAGEEX `"$klingon`" Klingon")

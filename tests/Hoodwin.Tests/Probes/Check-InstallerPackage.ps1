@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$Bundle, [Parameter(Mandatory)][string]$SevenZip,
     [version]$OldVersion = '0.9.99', [version]$NewVersion = '1.0.0',
-    [string]$PublicUpdateProbeBundle)
+    [string]$PublicUpdateProbeBundle, [switch]$FileWorkerOnly)
 $ErrorActionPreference = 'Stop'
 if ($NewVersion -le $OldVersion) { throw 'Upgrade checks require a higher target version.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -50,7 +50,11 @@ function Read-Bundle($version) {
 function Action($package,[string]$name) {
     if ($name -eq 'Prepare') {
         $stream = $package.assembly.GetManifestResourceStream('payload')
-        try { $package.type.GetMethod($name,$bindings).Invoke($package.files,[object[]]@($stream)) }
+        try {
+            $method = $package.type.GetMethod($name,$bindings)
+            $arguments = if ($method.GetParameters().Length -eq 1) { ,([object[]]@($stream)) } else { ,([object[]]@($stream,$null)) }
+            $method.Invoke($package.files,$arguments)
+        }
         finally { $stream.Dispose() }
     } else { $package.type.GetMethod($name,$bindings).Invoke($package.files,@()) }
 }
@@ -94,7 +98,7 @@ function Validate-Runtime($package) {
 function Suggest($windows) {
     return $language.Invoke($null,[object[]]@([string]$settings,[string[]]$windows))
 }
-function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusyFile) {
+function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusyFile, [switch]$ExpectCollision) {
     $name = 'Hoodwin.Setup.' + [guid]::NewGuid().ToString('N')
     $pipe = [IO.Pipes.NamedPipeServerStream]::new($name,[IO.Pipes.PipeDirection]::InOut,1,
         [IO.Pipes.PipeTransmissionMode]::Byte,[IO.Pipes.PipeOptions]::Asynchronous)
@@ -109,6 +113,10 @@ function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusy
         $write.Write([string]$operation)
         $write.Flush()
         $response = $read.ReadString()
+        if ($ExpectCollision) {
+            Check ($response -ne 'ready' -and $response -ne 'file-conflict' -and $process.WaitForExit(15000) -and $process.ExitCode -ne 0) 'Silent packaged worker rejects an occupied unmarked destination'
+            return
+        }
         if ($expectedBusyFile) {
             Check ($response -ceq 'file-in-use' -and $read.ReadString() -ceq $expectedBusyFile) 'Locked file diagnostic names the actual file'
             Check ($process.WaitForExit(15000) -and $process.ExitCode -eq 29) 'Locked file has a dedicated worker exit code'
@@ -277,30 +285,35 @@ public class LanguageCommandRecorder {
             Check (@(Get-ChildItem -LiteralPath $heldRoot -File -Force -Recurse).Count -eq 0) 'All owned files were removed despite the held directory'
         } finally { [Environment]::CurrentDirectory = $priorDirectory }
     }
-    $installationRecord = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hoodwin.ClassicInstallerTest'
-    $existingRoot = (Get-ItemProperty -LiteralPath $installationRecord -ErrorAction SilentlyContinue).InstallLocation
     $collision = [IO.Directory]::CreateDirectory((Join-Path $evidence 'occupied destination')).FullName
     $foreign = Join-Path $collision 'Hoodwin.exe'
     [IO.File]::WriteAllText($foreign,'foreign file')
-    $setup = Join-Path $bundlePath "$NewVersion/$($new.record.installer)"
-    $watch = [IO.FileSystemWatcher]::new($collision,'.hoodwin-maintenance.lock')
-    $signal = 'Hoodwin-fixture-' + [guid]::NewGuid().ToString('N')
-    try {
-        Register-ObjectEvent -InputObject $watch -EventName Created -SourceIdentifier $signal
-        $watch.EnableRaisingEvents = $true
-        # A registered wizard always uses the player's installed folder. Exercise its worker directly in this fixture.
-        $process = if ($existingRoot) {
-            Start-Process -FilePath $new.worker -ArgumentList ('install "' + $collision + '" en') -WindowStyle Hidden -PassThru
-        } else {
-            Start-Process -FilePath $setup -ArgumentList ('/S /D=' + $collision) -WindowStyle Hidden -PassThru
-        }
-        if (!$process.WaitForExit(60000)) { throw 'Silent installer did not return.' }
-        $workerStarted = $null -ne (Wait-Event -SourceIdentifier $signal -Timeout 3)
-        Check $workerStarted 'Unpackaged installer reaches the file worker at the custom destination'
-        Check ($process.ExitCode -ne 0 -and [IO.File]::ReadAllText($foreign) -ceq 'foreign file') 'Failed setup preserves a colliding executable'
-        $afterRoot = (Get-ItemProperty -LiteralPath $installationRecord -ErrorAction SilentlyContinue).InstallLocation
-        Check (@(Get-ChildItem -Force -LiteralPath $collision).Count -eq 1 -and $afterRoot -eq $existingRoot) 'Rejected setup preserves foreign files and the original registration state'
-    } finally { Unregister-Event -SourceIdentifier $signal; $watch.Dispose() }
+    if ($FileWorkerOnly) {
+        Invoke-FileWorker $new $collision install commit -ExpectCollision
+        Check (@(Get-ChildItem -Force -LiteralPath $collision).Count -eq 1 -and [IO.File]::ReadAllText($foreign) -ceq 'foreign file') 'Failed synthetic maintenance preserves the foreign executable and cleans its transaction'
+    } else {
+        $installationRecord = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hoodwin.ClassicInstallerTest'
+        $existingRoot = (Get-ItemProperty -LiteralPath $installationRecord -ErrorAction SilentlyContinue).InstallLocation
+        $setup = Join-Path $bundlePath "$NewVersion/$($new.record.installer)"
+        $watch = [IO.FileSystemWatcher]::new($collision,'.hoodwin-maintenance.lock')
+        $signal = 'Hoodwin-fixture-' + [guid]::NewGuid().ToString('N')
+        try {
+            Register-ObjectEvent -InputObject $watch -EventName Created -SourceIdentifier $signal
+            $watch.EnableRaisingEvents = $true
+            # A registered wizard always uses the player's installed folder. Exercise its worker directly in this fixture.
+            $process = if ($existingRoot) {
+                Start-Process -FilePath $new.worker -ArgumentList ('install "' + $collision + '" en') -WindowStyle Hidden -PassThru
+            } else {
+                Start-Process -FilePath $setup -ArgumentList ('/S /D=' + $collision) -WindowStyle Hidden -PassThru
+            }
+            if (!$process.WaitForExit(60000)) { throw 'Silent installer did not return.' }
+            $workerStarted = $null -ne (Wait-Event -SourceIdentifier $signal -Timeout 3)
+            Check $workerStarted 'Unpackaged installer reaches the file worker at the custom destination'
+            Check ($process.ExitCode -ne 0 -and [IO.File]::ReadAllText($foreign) -ceq 'foreign file') 'Failed setup preserves a colliding executable'
+            $afterRoot = (Get-ItemProperty -LiteralPath $installationRecord -ErrorAction SilentlyContinue).InstallLocation
+            Check (@(Get-ChildItem -Force -LiteralPath $collision).Count -eq 1 -and $afterRoot -eq $existingRoot) 'Rejected setup preserves foreign files and the original registration state'
+        } finally { Unregister-Event -SourceIdentifier $signal; $watch.Dispose() }
+    }
     if ($new.record.productCommit -ne $old.record.productCommit) { throw 'Upgrade fixture used different product sources.' }
     Write-Output "Passed $($checks.Count) installer checks."
 } catch {

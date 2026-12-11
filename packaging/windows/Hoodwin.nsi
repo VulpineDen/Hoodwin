@@ -128,7 +128,7 @@ Page custom ShowFinish ApplyFinish
   StrCpy $0 ""
   !if "${mode}" == "install"
     ${IfNot} ${Silent}
-      StrCpy $0 " --replace-existing"
+      StrCpy $0 " --replace-existing $HWNDPARENT"
     ${EndIf}
   !endif
   nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" ${mode} "$INSTDIR" "$Choice"$0'
@@ -136,6 +136,12 @@ Page custom ShowFinish ApplyFinish
   Pop $1
   ${If} $0 != 0
     !if "${mode}" == "install"
+      ; The player chose Cancel in the file replacement dialog.
+      !define FILE_CONFLICT_CANCELLED 31
+      ${If} $0 == ${FILE_CONFLICT_CANCELLED}
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
       ${If} $0 == 23
       ${OrIf} $0 == 24
       ${OrIf} $0 == 25

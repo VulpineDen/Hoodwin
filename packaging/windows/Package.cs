@@ -23,6 +23,8 @@ namespace Hoodwin.Setup
         internal const int ProfileError = 21, LanguageError = 22, DotNetError = 23, WebViewError = 24, VcError = 25;
         internal const int FileInUse = 29, ManualExit = 30;
         const string FileInUseResponse = "file-in-use";
+        const string InteractiveInstall = "install-interactive", FileConflict = "file-conflict", ConflictCancelled = "conflict-cancelled";
+        const int ConflictCancelledExit = 31;
 
         const int PackageError = 26, AccountError = 27, Cancelled = 28;
         const int ConsentTimeoutMilliseconds = 120000;
@@ -51,10 +53,12 @@ namespace Hoodwin.Setup
                     wizardProcess != 0 && wizardProcess != uint.MaxValue)
                     return Language.Pick(Language.SuggestForPlayer(), wizardProcess);
                 if (args.Length == 3 && args[0] == "files") return RunFileWorker(args[1], args[2]);
-                bool confirmedChoice = args.Length == 4 && args[0] == "install" && args[3] == "--replace-existing";
+                bool confirmedChoice = (args.Length == 4 || args.Length == 5) && args[0] == "install" && args[3] == "--replace-existing";
                 if (!confirmedChoice && (args.Length != 3 || (args[0] != "install" && args[0] != "uninstall"))) return PackageError;
+                long wizardHandle = 0;
+                if (args.Length == 5 && (!long.TryParse(args[4], out wizardHandle) || wizardHandle == 0)) return PackageError;
                 if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
-                return Maintain(args[0], args[1], args[2], confirmedChoice);
+                return Maintain(args[0], args[1], args[2], confirmedChoice, new IntPtr(wizardHandle));
             }
             catch (SetupFailure ex) { Console.Error.WriteLine(ex.Message); return ex.Code; }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return Cancelled; }
@@ -75,7 +79,7 @@ namespace Hoodwin.Setup
             catch (UnauthorizedAccessException) { return true; }
         }
 
-        static int Maintain(string operation, string root, string choice, bool confirmedChoice)
+        static int Maintain(string operation, string root, string choice, bool confirmedChoice, IntPtr wizardHandle)
         {
             root = Path.GetFullPath(root);
             ProgramFiles.OrdinaryPath(root);
@@ -101,13 +105,13 @@ namespace Hoodwin.Setup
                     // Hoodwin starts an interactive instance only when it creates this named mutex.
                     // Keep the handle alive until the maintenance transaction has finished.
                     using (var appInstance = RunningApplication.Reserve(root, Player.Profile, current.User.Value))
-                        return ApplyFiles(operation, root, choice, confirmedChoice, current);
+                        return ApplyFiles(operation, root, choice, confirmedChoice, current, wizardHandle);
                 }
                 finally { instance.ReleaseMutex(); }
             }
         }
 
-        static int ApplyFiles(string operation, string root, string choice, bool confirmedChoice, WindowsIdentity current)
+        static int ApplyFiles(string operation, string root, string choice, bool confirmedChoice, WindowsIdentity current, IntPtr wizardHandle)
         {
             bool install = operation == "install";
             string pipeName = "Hoodwin.Setup." + Guid.NewGuid().ToString("N");
@@ -136,9 +140,22 @@ namespace Hoodwin.Setup
                     using (var output = new BinaryWriter(server, System.Text.Encoding.UTF8, true))
                     {
                         output.Write(root);
-                        output.Write(operation);
+                        output.Write(wizardHandle == IntPtr.Zero ? operation : InteractiveInstall);
                         output.Flush();
                         string result = ReadWorkerResponse(input);
+                        while (result == FileConflict && wizardHandle != IntPtr.Zero)
+                        {
+                            var decision = FileConflictDialog.Show(choice, input.ReadString(), wizardHandle);
+                            output.Write(decision == ConflictDecision.ReplaceAll ? "replace-all" :
+                                decision == ConflictDecision.Replace ? "replace" : "cancel");
+                            output.Flush();
+                            result = ReadWorkerResponse(input);
+                        }
+                        if (result == ConflictCancelled)
+                        {
+                            child.WaitForExit();
+                            return ConflictCancelledExit;
+                        }
                         if (result != "ready") throw new IOException(result);
                         try
                         {
@@ -170,6 +187,20 @@ namespace Hoodwin.Setup
             return response;
         }
 
+        static ConflictDecision RequestConflictDecision(BinaryReader input, BinaryWriter output, string path)
+        {
+            output.Write(FileConflict);
+            output.Write(path);
+            output.Flush();
+            switch (input.ReadString())
+            {
+                case "replace": return ConflictDecision.Replace;
+                case "replace-all": return ConflictDecision.ReplaceAll;
+                case "cancel": return ConflictDecision.Cancel;
+                default: throw new IOException("Unknown file replacement decision.");
+            }
+        }
+
         static int RunFileWorker(string name, string sid)
         {
             if (!name.StartsWith("Hoodwin.Setup.", StringComparison.Ordinal)) return PackageError;
@@ -191,12 +222,15 @@ namespace Hoodwin.Setup
                         using (new FileStream(lockFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
                         {
                             files.Recover();
-                            if (operation == "install")
+                            if (operation == "install" || operation == InteractiveInstall)
                             {
                                 using (var payload = typeof(Package).Assembly.GetManifestResourceStream("payload"))
                                 {
                                     if (payload == null) throw new IOException("Installation payload is unavailable.");
-                                    files.Prepare(payload);
+                                    Func<string, ConflictDecision> resolve = null;
+                                    if (operation == InteractiveInstall)
+                                        resolve = path => RequestConflictDecision(input, output, path);
+                                    files.Prepare(payload, resolve);
                                 }
                             }
                             else if (operation == "uninstall") files.PrepareRemoval();
@@ -218,6 +252,12 @@ namespace Hoodwin.Setup
                         output.Write(ex.Message);
                         output.Flush();
                         return ex.Code;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        output.Write(ConflictCancelled);
+                        output.Flush();
+                        return ConflictCancelledExit;
                     }
                     catch (Exception ex) { output.Write(ex.Message); output.Flush(); return PackageError; }
                 }
