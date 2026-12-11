@@ -29,7 +29,7 @@ namespace Hoodwin.Setup
             root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar);
             if (!Path.IsPathRooted(destination) || root.Length <= Path.GetPathRoot(destination).TrimEnd('\\').Length ||
                 root.StartsWith(@"\\", StringComparison.Ordinal))
-                throw new IOException("Choose a local installation directory.");
+                throw new SetupRejection(RejectionReason.LocalDirectory, destination);
             owner = Package.Name + "\n" + new SecurityIdentifier(sid).Value;
             staged = Path.Combine(root, ".hoodwin-stage");
             previous = Path.Combine(root, ".hoodwin-previous");
@@ -46,7 +46,7 @@ namespace Hoodwin.Setup
                 try
                 {
                     if ((File.GetAttributes(item.FullName) & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Linked installation path: " + item.FullName);
+                        throw new SetupRejection(RejectionReason.LinkedPath, item.FullName);
                 }
                 catch (FileNotFoundException) { }
                 catch (DirectoryNotFoundException) { }
@@ -89,7 +89,7 @@ namespace Hoodwin.Setup
         void CheckFileLocation(string path)
         {
             OrdinaryPath(path);
-            if (Directory.Exists(path)) throw new IOException("A directory already occupies " + path);
+            if (Directory.Exists(path)) throw new SetupRejection(RejectionReason.OccupiedDirectory, path);
         }
 
         string[] ReadRecord(string path)
@@ -98,7 +98,7 @@ namespace Hoodwin.Setup
             if (!File.Exists(path)) return null;
             var lines = File.ReadAllLines(path);
             if (lines.Length < OwnerLineCount || lines[0] + "\n" + lines[1] != owner)
-                throw new IOException("This record belongs to a different Hoodwin installation or Windows user: " + path);
+                throw new SetupRejection(RejectionReason.ForeignOwner, path);
             return lines;
         }
 
@@ -123,14 +123,14 @@ namespace Hoodwin.Setup
             {
                 var known = LegacyNames(root);
                 if (known == null && removing)
-                    throw new IOException("Use the original Hoodwin uninstaller to remove this older installation.");
+                    throw new SetupRejection(RejectionReason.OriginalUninstaller, root);
                 installed = InstallerInventory.Parse(known ?? new string[0]);
             }
             else
             {
                 if (record.Length <= FirstInventoryPath || record[FormatLine] != InventoryFormat ||
                     (record[PolicyLine] != "ask" && record[PolicyLine] != "replace-all"))
-                    throw new IOException("Unrecognized Hoodwin installation inventory.");
+                    throw new SetupRejection(RejectionReason.InvalidMaintenance, Path.Combine(root, OwnerFile));
                 remember = record[PolicyLine] == "replace-all";
                 installed = InstallerInventory.Parse(record.Skip(FirstInventoryPath));
             }
@@ -174,7 +174,7 @@ namespace Hoodwin.Setup
                 CheckFileLocation(binary);
                 var known = LegacyNames(File.Exists(binary) ? first : root);
                 if (known == null)
-                    throw new IOException("Run the original Hoodwin setup to recover this older maintenance operation.");
+                    throw new SetupRejection(RejectionReason.OriginalSetup, root);
                 var legacy = InstallerInventory.Parse(known);
                 legacy.Add(OwnerFile);
                 var legacyPlan = new Transaction(lines[FormatLine] == "first" ? Names(new string[0]) : legacy,
@@ -186,11 +186,11 @@ namespace Hoodwin.Setup
             int section = Array.IndexOf(lines, PublishSection);
             int directories = Array.IndexOf(lines, NewDirectoriesSection);
             if (section < FirstRecordField || directories <= section || lines[FormatLine] != TransactionFormat)
-                throw new IOException("Unrecognized Hoodwin maintenance record.");
+                throw new SetupRejection(RejectionReason.InvalidMaintenance, path);
             var publish = JournalNames(lines.Skip(section + 1).Take(directories - section - 1));
             var newDirectories = Names(lines.Skip(directories + 1));
             if (!newDirectories.IsSubsetOf(ParentDirectories(publish)))
-                throw new IOException("Invalid directory in Hoodwin maintenance record.");
+                throw new SetupRejection(RejectionReason.InvalidMaintenance, path);
             return new Transaction(JournalNames(lines.Skip(FirstRecordField).Take(section - FirstRecordField)), publish, newDirectories);
         }
 
@@ -200,21 +200,21 @@ namespace Hoodwin.Setup
             {
                 string name = Path.Combine(relative, Path.GetFileName(entry));
                 FileAttributes attributes = File.GetAttributes(entry);
-                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked program file: " + name);
+                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new SetupRejection(RejectionReason.LinkedPath, entry);
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     if (!names.Any(file => file.StartsWith(name + "\\", StringComparison.OrdinalIgnoreCase)))
-                        throw new IOException("Unexpected program directory: " + name);
+                        throw new SetupRejection(RejectionReason.OccupiedDirectory, entry);
                     ValidateContents(entry, name, names);
                 }
-                else if (name != ScratchOwner && !names.Contains(name)) throw new IOException("Unexpected program file: " + name);
+                else if (name != ScratchOwner && !names.Contains(name)) throw new SetupRejection(RejectionReason.OccupiedFile, entry);
             }
         }
 
         void CheckScratch(string path, HashSet<string> names, bool cleaning)
         {
             OrdinaryPath(path);
-            if (File.Exists(path)) throw new IOException("A file already occupies " + path);
+            if (File.Exists(path)) throw new SetupRejection(RejectionReason.OccupiedFile, path);
             if (!Directory.Exists(path)) return;
             var marker = Path.Combine(path, ScratchOwner);
             CheckFileLocation(marker);
@@ -223,7 +223,7 @@ namespace Hoodwin.Setup
             if (cleaning && owner.StartsWith(recordedOwner ?? "", StringComparison.Ordinal) &&
                 Directory.EnumerateFileSystemEntries(path).All(entry => entry == marker)) return;
             if (recordedOwner != owner)
-                throw new IOException("This directory does not belong to this Hoodwin installation: " + path);
+                throw new SetupRejection(RejectionReason.ForeignOwner, path);
             ValidateContents(path, "", names);
         }
 
@@ -306,7 +306,7 @@ namespace Hoodwin.Setup
             {
                 OrdinaryPath(path);
                 if (File.Exists(path) || Directory.Exists(path))
-                    throw new IOException("An existing maintenance directory must be recovered first: " + path);
+                    throw new SetupRejection(RejectionReason.RecoverMaintenance, path);
             }
         }
 
@@ -316,7 +316,7 @@ namespace Hoodwin.Setup
             // Older workers removed the journal before removing either scratch directory.
             // A verified original uninstaller identifies the paths that cleanup may remove.
             var known = LegacyNames(staged) ?? LegacyNames(root) ?? LegacyNames(previous);
-            if (known == null) throw new IOException("Run the original Hoodwin setup to clean up its maintenance directory.");
+            if (known == null) throw new SetupRejection(RejectionReason.OriginalSetup, root);
             var legacy = InstallerInventory.Parse(known);
             legacy.Add(OwnerFile);
             CheckScratch(staged, legacy, false);
@@ -364,7 +364,7 @@ namespace Hoodwin.Setup
             var cleaning = ReadTransaction(cleanup);
             if (cleaning != null)
             {
-                if (plan != null) throw new IOException("Conflicting Hoodwin maintenance records.");
+                if (plan != null) throw new SetupRejection(RejectionReason.InvalidMaintenance, root);
                 ClearScratch(cleaning);
                 File.Delete(cleanup);
                 return;
@@ -377,7 +377,7 @@ namespace Hoodwin.Setup
             CheckScratch(previous, plan.Retire, false);
             CheckScratch(staged, plan.Publish, false);
             if (!Directory.Exists(previous) || (plan.Publish.Count != 0 && !Directory.Exists(staged)))
-                throw new IOException("Missing recovery inventory.");
+                throw new SetupRejection(RejectionReason.InvalidMaintenance, root);
             foreach (string name in plan.Publish.OrderByDescending(Executable))
             {
                 string source = Path.Combine(staged, name);
@@ -398,7 +398,7 @@ namespace Hoodwin.Setup
                 {
                     string name = entry.FullName.Replace('/', '\\');
                     if (!incoming.Contains(name) || !written.Add(name))
-                        throw new InvalidDataException("Invalid package member: " + name);
+                        throw new SetupRejection(RejectionReason.InvalidPackage, name);
                     string path = Path.Combine(staged, name);
                     CheckFileLocation(path);
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -406,7 +406,7 @@ namespace Hoodwin.Setup
                     using (var target = new FileStream(path, FileMode.CreateNew)) source.CopyTo(target);
                 }
             }
-            if (written.Count != incoming.Count) throw new InvalidDataException("Incomplete runtime.");
+            if (written.Count != incoming.Count) throw new SetupRejection(RejectionReason.InvalidPackage);
             string marker = String.Join("\n", new[] { owner, InventoryFormat, remember ? "replace-all" : "ask" }.Concat(Sorted(incoming)));
             File.WriteAllText(Path.Combine(staged, OwnerFile), marker);
         }
@@ -414,7 +414,7 @@ namespace Hoodwin.Setup
         void Apply(Transaction plan, Stream payload, bool remember)
         {
             if (ReadRecord(journal) != null || ReadRecord(cleanup) != null)
-                throw new IOException("Recover the interrupted transaction first.");
+                throw new SetupRejection(RejectionReason.RecoverMaintenance, root);
             CheckAvailableScratch();
             // While extracting, interruption only requires scratch cleanup.
             WriteRecord(cleanup, plan, false);
@@ -443,7 +443,7 @@ namespace Hoodwin.Setup
                 CheckFileLocation(path);
                 if (retire.Contains(name) || !File.Exists(path)) continue;
                 if (record == null || (!remember && resolve == null))
-                    throw new IOException("A file already occupies " + path);
+                    throw new SetupRejection(RejectionReason.OccupiedFile, path);
                 if (!remember)
                 {
                     var decision = resolve(path);
@@ -461,7 +461,7 @@ namespace Hoodwin.Setup
             foreach (string part in ParentDirectories(publish))
             {
                 string path = Path.Combine(root, part);
-                if (File.Exists(path)) throw new IOException("A file already occupies " + path);
+                if (File.Exists(path)) throw new SetupRejection(RejectionReason.OccupiedFile, path);
                 if (!Directory.Exists(path)) newDirectories.Add(part);
             }
             Apply(new Transaction(retire, publish, newDirectories), payload, remember);
@@ -480,7 +480,7 @@ namespace Hoodwin.Setup
         internal void Commit()
         {
             var plan = ReadTransaction(journal);
-            if (plan == null) throw new IOException("Missing Hoodwin maintenance record.");
+            if (plan == null) throw new SetupRejection(RejectionReason.InvalidMaintenance, journal);
             Finish(plan, ParentDirectories(plan.Retire));
         }
     }

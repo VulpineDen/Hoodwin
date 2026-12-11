@@ -20,7 +20,7 @@
     <Compile Remove="Application/LocalizationChecks.cs" Condition="!Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')" />
     <ProjectReference Include="$(HoodwinRoot)/src/Hoodwin/Hoodwin.csproj" />
     <!-- PowerShell loads these helpers independently of the managed build. -->
-    <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs;Probes/InstallerWizardProbe.cs;Probes/InstallerLanguageProbe.cs" />
+    <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs;Probes/InstallerWizardProbe.cs;Probes/InstallerLanguageProbe.cs;Probes/InstallerRejectionProbe.cs" />
     <Using Include="System.IO" />
   </ItemGroup>
   <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')">

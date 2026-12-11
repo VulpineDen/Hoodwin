@@ -68,7 +68,7 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     // Legacy controllers observe direct detach calls from the external fixtures.
     public event Action? Detached;
     public string Status => Current == null ? UiLanguage.Get("NoGameHint")
-        : "Attached: " + Current.Name + " | Session: " + Current.Id[..DisplayedSessionIdLength];
+        : UiLanguage.Format("AttachedGameStatus", Current.Name, Current.Id[..DisplayedSessionIdLength]);
     void Save(GameSessionData next)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -125,9 +125,7 @@ Page custom ShowFinish ApplyFinish
 
 !macro AcknowledgeProfileRemoval site
   finishProfile${site}:
-  nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" finish-profile "$INSTDIR"'
-  Pop $0
-  Pop $1
+  !insertmacro RunPackage 'finish-profile "$INSTDIR"'
   ${If} $0 != 0
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(Failure) ($0)$\r$\n$1" /SD IDCANCEL IDRETRY finishProfile${site}
     SetErrorLevel 1
@@ -153,9 +151,7 @@ Page custom ShowFinish ApplyFinish
 ; Opening either wizard finishes that work before offering a new installation or maintenance action.
 !macro ResumeProfileRemoval
   resumeProfile:
-  nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" resume-profile'
-  Pop $0
-  Pop $1
+  !insertmacro RunPackage 'resume-profile'
   ${If} $0 == 33
     !insertmacro FinishRecoveredRemoval OnInit
   ${ElseIf} $0 != 0
@@ -177,9 +173,7 @@ Page custom ShowFinish ApplyFinish
       StrCpy $0 " --replace-existing $HWNDPARENT"
     ${EndIf}
   !endif
-  nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" ${mode} "$INSTDIR" "$Choice"$0'
-  Pop $0
-  Pop $1
+  !insertmacro RunPackage '${mode} "$INSTDIR" "$Choice"$0'
   ${If} $0 != 0
     ${If} $0 == 33
       !insertmacro FinishRecoveredRemoval Maintenance

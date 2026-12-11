@@ -86,6 +86,9 @@ internal static class ConnectionFailuresSelfTest
         }
 
         var folder = NewFolder(directory);
+#if HOODWIN_SHARED_PROFILE
+        folder = new HoodwinProfile(folder).Diagnostics;
+#endif
         var file = Path.Combine(folder, "connection-errors.jsonl");
         const string secret = "PRIVATE_FIXTURE_TEXT_https://example.test/chat?token=DO_NOT_LOG";
         var malicious = new ConnectionFailure(secret, secret, secret, secret, long.MaxValue, true, true, secret, secret);

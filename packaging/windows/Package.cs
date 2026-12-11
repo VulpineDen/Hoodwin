@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Linq;
 using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -35,57 +36,86 @@ namespace Hoodwin.Setup
         [STAThread]
         static int Main(string[] args)
         {
+            return ReportResult(args, Execute);
+        }
+
+        static int ReportResult(string[] args, Func<string[], TextWriter, int> execute)
+        {
             try
             {
-                int component;
-                if ((args.Length == 1 && args[0] == "resume-profile") || (args.Length == 2 && args[0] == "finish-profile"))
+                if (args.Length >= 3 && args[0] == "--wizard")
                 {
-                    if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
-                    var removal = new ProfileRemoval(Player.Profile);
-                    if (!removal.Load()) return 0;
-                    using (var current = WindowsIdentity.GetCurrent())
-                    using (removal.AcquireMaintenance())
-                    {
-                        if (!removal.Load()) return 0;
-                        if (args[0] == "finish-profile")
-                        {
-                            removal.Acknowledge(Path.GetFullPath(args[1]));
-                            return 0;
-                        }
-                        string previousInstallation = removal.Installation;
-                        int result = ResolveRemoval(removal, current);
-                        if (result == RemovalFinished) Console.Write(previousInstallation);
-                        return result;
-                    }
+                    if (!Language.Offered.ContainsKey(args[1])) return LanguageError;
+                    // The Unicode wizard reads this file explicitly as UTF-16LE. The console code page
+                    // may represent neither the selected language nor the player's installation path.
+                    string result = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Hoodwin.result");
+                    using (var writer = new StreamWriter(new FileStream(result, FileMode.CreateNew, FileAccess.Write, FileShare.Read),
+                        new System.Text.UnicodeEncoding(false, false)))
+                        return RunCommand(args.Skip(2).ToArray(), args[1], writer, writer, execute);
                 }
-                if (args.Length == 3 && args[0] == "recover" && int.TryParse(args[2], out component))
-                    return Recovery.Show(args[1], component);
-                if (args.Length == 1 && args[0] == "language") return Language.SuggestForPlayer();
-                if (args.Length == 2 && args[0] == "desktop-uninstall")
-                {
-                    DesktopWizard.Open(Path.Combine(args[1], "Uninstall.exe"));
-                    return 0;
-                }
-                if (args.Length == 3 && args[0] == "desktop-install")
-                {
-                    DesktopWizard.Open(args[1], args[2]);
-                    return 0;
-                }
-                uint wizardProcess;
-                if (args.Length == 2 && args[0] == "pick" && uint.TryParse(args[1], out wizardProcess) &&
-                    wizardProcess != 0 && wizardProcess != uint.MaxValue)
-                    return Language.Pick(Language.SuggestForPlayer(), wizardProcess);
-                if (args.Length == 3 && args[0] == "files") return RunFileWorker(args[1], args[2]);
-                bool confirmedChoice = (args.Length == 4 || args.Length == 5) && args[0] == "install" && args[3] == "--replace-existing";
-                if (!confirmedChoice && (args.Length != 3 || (args[0] != "install" && args[0] != "uninstall"))) return PackageError;
-                long wizardHandle = 0;
-                if (args.Length == 5 && (!long.TryParse(args[4], out wizardHandle) || wizardHandle == 0)) return PackageError;
-                if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
-                return Maintain(args[0], args[1], args[2], confirmedChoice, new IntPtr(wizardHandle));
+                string language = args.Length >= 3 && args[0] == "install" && Language.Offered.ContainsKey(args[2]) ? args[2] : "en";
+                return RunCommand(args, language, Console.Out, Console.Error, execute);
             }
-            catch (SetupFailure ex) { Console.Error.WriteLine(ex.Message); return ex.Code; }
+            // Opening, flushing or closing the result can fail after program maintenance has finished.
+            catch (Exception ex) { Console.Error.Write(ex.Message); return PackageError; }
+        }
+
+        static int RunCommand(string[] args, string language, TextWriter output, TextWriter error, Func<string[], TextWriter, int> execute)
+        {
+            try { return execute(args, output); }
+            catch (SetupRejection ex) { error.Write(ex.ForLanguage(language)); return PackageError; }
+            catch (SetupFailure ex) { error.Write(ex.Message); return ex.Code; }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223) { return Cancelled; }
-            catch (Exception ex) { Console.Error.WriteLine(ex.Message); return PackageError; }
+            catch (Exception ex) { error.Write(ex.Message); return PackageError; }
+        }
+
+        static int Execute(string[] args, TextWriter output)
+        {
+            int component;
+            if ((args.Length == 1 && args[0] == "resume-profile") || (args.Length == 2 && args[0] == "finish-profile"))
+            {
+                if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
+                var removal = new ProfileRemoval(Player.Profile);
+                if (!removal.Load()) return 0;
+                using (var current = WindowsIdentity.GetCurrent())
+                using (removal.AcquireMaintenance())
+                {
+                    if (!removal.Load()) return 0;
+                    if (args[0] == "finish-profile")
+                    {
+                        removal.Acknowledge(Path.GetFullPath(args[1]));
+                        return 0;
+                    }
+                    string previousInstallation = removal.Installation;
+                    int result = ResolveRemoval(removal, current);
+                    if (result == RemovalFinished) output.Write(previousInstallation);
+                    return result;
+                }
+            }
+            if (args.Length == 3 && args[0] == "recover" && int.TryParse(args[2], out component))
+                return Recovery.Show(args[1], component);
+            if (args.Length == 1 && args[0] == "language") return Language.SuggestForPlayer();
+            if (args.Length == 2 && args[0] == "desktop-uninstall")
+            {
+                DesktopWizard.Open(Path.Combine(args[1], "Uninstall.exe"));
+                return 0;
+            }
+            if (args.Length == 3 && args[0] == "desktop-install")
+            {
+                DesktopWizard.Open(args[1], args[2]);
+                return 0;
+            }
+            uint wizardProcess;
+            if (args.Length == 2 && args[0] == "pick" && uint.TryParse(args[1], out wizardProcess) &&
+                wizardProcess != 0 && wizardProcess != uint.MaxValue)
+                return Language.Pick(Language.SuggestForPlayer(), wizardProcess);
+            if (args.Length == 3 && args[0] == "files") return RunFileWorker(args[1], args[2]);
+            bool confirmedChoice = (args.Length == 4 || args.Length == 5) && args[0] == "install" && args[3] == "--replace-existing";
+            if (!confirmedChoice && (args.Length != 3 || (args[0] != "install" && args[0] != "uninstall"))) return PackageError;
+            long wizardHandle = 0;
+            if (args.Length == 5 && (!long.TryParse(args[4], out wizardHandle) || wizardHandle == 0)) return PackageError;
+            if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return AccountError;
+            return Maintain(args[0], args[1], args[2], confirmedChoice, new IntPtr(wizardHandle), output);
         }
 
         static bool NeedsElevation(string root)
@@ -102,14 +132,19 @@ namespace Hoodwin.Setup
             catch (UnauthorizedAccessException) { return true; }
         }
 
-        static int Maintain(string operation, string root, string choice, bool confirmedChoice, IntPtr wizardHandle)
+        static void ValidateDestination(string root, string profile)
         {
-            root = Path.GetFullPath(root);
-            ProgramFiles.OrdinaryPath(root);
-            string profile = Player.Profile.TrimEnd(Path.DirectorySeparatorChar);
             if (root.TrimEnd(Path.DirectorySeparatorChar).Equals(profile, StringComparison.OrdinalIgnoreCase) ||
                 root.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Choose a program directory outside the shared Hoodwin profile.");
+                throw new SetupRejection(RejectionReason.SharedProfile, root);
+            ProgramFiles.OrdinaryPath(root);
+        }
+
+        static int Maintain(string operation, string root, string choice, bool confirmedChoice, IntPtr wizardHandle, TextWriter output)
+        {
+            root = Path.GetFullPath(root);
+            string profile = Player.Profile.TrimEnd(Path.DirectorySeparatorChar);
+            ValidateDestination(root, profile);
             bool install = operation == "install";
             if (install)
             {
@@ -138,7 +173,7 @@ namespace Hoodwin.Setup
                                 if (ResolveRemoval(removal, current) == RemovalFinished)
                                 {
                                     if (sameRemoval) return 0;
-                                    Console.Write(removal.Installation);
+                                    output.Write(removal.Installation);
                                     return RemovalFinished;
                                 }
                             }
@@ -251,6 +286,7 @@ namespace Hoodwin.Setup
         static string ReadWorkerResponse(BinaryReader input)
         {
             string response = input.ReadString();
+            if (response == SetupRejection.Response) throw SetupRejection.Read(input);
             if (response == FileInUseResponse) throw new SetupFailure(FileInUse, input.ReadString());
             return response;
         }
@@ -327,6 +363,7 @@ namespace Hoodwin.Setup
                         output.Flush();
                         return 0;
                     }
+                    catch (SetupRejection ex) { ex.Send(output); return PackageError; }
                     catch (SetupFailure ex) when (ex.Code == FileInUse)
                     {
                         output.Write(FileInUseResponse);

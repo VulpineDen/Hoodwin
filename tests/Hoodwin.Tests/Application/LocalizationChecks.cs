@@ -95,6 +95,11 @@ internal static partial class LauncherChecks
             using (var run = Launch())
             {
                 await run.Window.StartAsync();
+                const string gameName = "Orion {1} — 星";
+                run.Processes.Process = run.Processes.Process with { Executable = gameName };
+                var games = run.Controller.Games!;
+                games.Attach(run.Processes.Process);
+                var session = games.Current!;
                 var (form, view) = OpenPreferences(run);
                 form.Width = form.MinimumSize.Width;
                 var sameForm = form.Handle;
@@ -155,6 +160,18 @@ internal static partial class LauncherChecks
                     view.LanguagePicker.SelectedValue = tag;
                     await System.Windows.Threading.Dispatcher.Yield();
                     view.UpdateLayout();
+                    if (tag is "es" or "de")
+                    {
+                        view.OverlayTab.IsSelected = true;
+                        view.UpdateLayout();
+                        var status = tag == "es" ? $"Juego vinculado: {gameName} | Sesión: {session.Id[..8]}"
+                            : $"Verbundenes Spiel: {gameName} | Sitzung: {session.Id[..8]}";
+                        check(tag + " displays both localized game-status labels, the literal process name and the original session ID",
+                            form.Handle == sameForm && view.GameStatus.IsVisible && games.Current == session &&
+                            view.GameStatus.Text == status);
+                        view.GeneralTab.IsSelected = true;
+                        view.UpdateLayout();
+                    }
                     if (entries.TryGetValue("WebViewRuntimeRecovery", out var recovery))
                     {
                         const string download = "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";

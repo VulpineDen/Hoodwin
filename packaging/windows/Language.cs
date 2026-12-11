@@ -39,7 +39,7 @@ namespace Hoodwin.Setup
 
         internal static string[] ForTag(string tag)
         {
-            return catalog.First(row => row[0] == tag);
+            return catalog.First(row => string.Equals(row[0], tag, StringComparison.OrdinalIgnoreCase));
         }
 
         [DllImport("user32.dll")]

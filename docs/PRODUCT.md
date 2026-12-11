@@ -133,10 +133,14 @@ Message text remains selectable, with Ctrl+C and a single Copy context-menu acti
 images are outside text selection. Assistant responses support readable formatting
 and tables; URLs are inert, visible and copyable. User text remains literal.
 
-Alt+Tab temporarily hides panels. Returning to the same game restores their visual
-state without stealing input; click inside to interact. An outside game click hides
-chat and consumes that click. If a preview is open, it fully releases that preview,
-including cancelling a capture. Hiding chat preserves its draft and active response.
+When you Alt+Tab to another app, it receives your clicks normally. Open chat and
+image previews stay visible wherever the game is still exposed. Minimizing the
+game hides the panels. If you restore the game in the background, the panels
+reappear and keyboard focus stays in the other app.
+
+With the game active, clicking inside the game but outside a panel hides chat
+and dismisses any open preview, cancelling a pending capture. Hoodwin consumes
+that click. Hiding chat preserves its draft and active response.
 Overlay windows do not appear separately in Alt+Tab.
 
 During an ordinary response, the chat shows the named agent's activity when
@@ -171,15 +175,16 @@ controls, can appear black. Region selection has configurable dimming from 0
 to 100%, default 50%, with the selected area fully bright. Cancellation during a
 drag is final; losing the target, foreground or valid geometry cancels selection.
 
-The capture preview and history image viewer center on the part of the game
-client visible on its monitor. Their outer frame occupies about half that
-area and follows the game as it moves or resizes.
+The capture preview and history image viewer center on the full game client area.
+Their frame covers about half that area and follows the game when you move or
+resize its window. If you move the game partly off screen after opening a
+preview, part of the preview can move off screen with it.
 
 Capture preview provides Cancel/Esc, metadata, HDR correction and Attach to chat/Enter.
 Attachment transfers the exact image, replacing the composer's image while preserving
 text; it sends nothing. Opening chat directly cancels capture. Capture/Attach remain
 available during a response; only main-chat Send submits. No separate capture draft
-remains behind chat. Returning to the game after Alt+Tab restores the preview.
+remains behind chat.
 After switching the overlay off and on, press either capture shortcut to reopen
 the retained screenshot.
 

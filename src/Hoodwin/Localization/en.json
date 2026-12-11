@@ -179,6 +179,7 @@
   "DepthHint": "Keep {0}–{1} completed turns. Lowering this limit permanently removes turns beyond it and their images.",
   "PreloadHint": "Choose how many recent turns to load when chat opens ({0}–{1} turns).",
   "NoGameHint": "No target attached. Use the attachment hotkey in the game.",
+  "AttachedGameStatus": "Attached: {0} | Session: {1}",
   "OpenHoodwin": "Open Hoodwin",
   "OverlayOn": "Overlay On",
   "OverlayOff": "Overlay Off",

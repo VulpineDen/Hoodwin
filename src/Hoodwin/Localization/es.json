@@ -179,6 +179,7 @@
   "DepthHint": "Conserva de {0} a {1} turnos. Al reducir el límite se eliminan definitivamente los turnos sobrantes y sus imágenes.",
   "PreloadHint": "Elige cuántos turnos recientes cargar al abrir el chat ({0}–{1}).",
   "NoGameHint": "Ningún juego vinculado. Usa el atajo de vinculación en el juego.",
+  "AttachedGameStatus": "Juego vinculado: {0} | Sesión: {1}",
   "OpenHoodwin": "Abrir Hoodwin",
   "OverlayOn": "Superposición activada",
   "OverlayOff": "Superposición desactivada",

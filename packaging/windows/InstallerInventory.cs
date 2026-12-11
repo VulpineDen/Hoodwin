@@ -15,21 +15,21 @@ namespace Hoodwin.Setup
 
         internal static HashSet<string> Parse(IEnumerable<string> names)
         {
-            if (names == null) throw new InvalidDataException("Missing package inventory.");
+            if (names == null) throw new SetupRejection(RejectionReason.InvalidPackage);
             var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in names)
             {
-                if (String.IsNullOrEmpty(name)) throw new InvalidDataException("Empty package path.");
+                if (String.IsNullOrEmpty(name)) throw new SetupRejection(RejectionReason.InvalidPackage);
                 string path = name.Replace('/', '\\');
                 foreach (string part in path.Split('\\'))
-                    if (!IsValidComponent(part)) throw new InvalidDataException("Invalid package path: " + name);
-                if (!files.Add(path)) throw new InvalidDataException("Duplicate package path: " + name);
+                    if (!IsValidComponent(part)) throw new SetupRejection(RejectionReason.InvalidPackage, name);
+                if (!files.Add(path)) throw new SetupRejection(RejectionReason.InvalidPackage, name);
             }
             foreach (string path in files)
             {
                 for (int end = path.LastIndexOf('\\'); end > 0; end = path.LastIndexOf('\\', end - 1))
                     if (files.Contains(path.Substring(0, end)))
-                        throw new InvalidDataException("Package file also names a parent directory: " + path);
+                        throw new SetupRejection(RejectionReason.InvalidPackage, path);
             }
             return files;
         }

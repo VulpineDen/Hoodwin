@@ -1,5 +1,41 @@
 !include Win\COM.nsh
 
+; Keep the exit status in $0 and the complete Unicode detail (including native OS errors) in $1.
+!macro RunPackage command
+  ClearErrors
+  ${If} ${FileExists} "$PLUGINSDIR\Hoodwin.result"
+    Delete "$PLUGINSDIR\Hoodwin.result"
+  ${EndIf}
+  ${If} ${Errors}
+    StrCpy $0 26
+    StrCpy $1 ""
+  ${Else}
+    nsExec::ExecToStack '"$PLUGINSDIR\Hoodwin.Package.exe" --wizard "$(LanguageTag)" ${command}'
+    Pop $0
+    Pop $1
+    ClearErrors
+    FileOpen $2 "$PLUGINSDIR\Hoodwin.result" r
+    ${IfNot} ${Errors}
+      StrCpy $1 ""
+      ${Do}
+        ClearErrors
+        FileReadUTF16LE $2 $3
+        ${If} ${Errors}
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $1 "$1$3"
+      ${Loop}
+      FileClose $2
+      Delete "$PLUGINSDIR\Hoodwin.result"
+    ${EndIf}
+    ; A completed removal requires its original installation path before NSIS can acknowledge it.
+    ${If} $0 == 33
+    ${AndIf} $1 == ""
+      StrCpy $0 26
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; Return the saved target in $3 without asking the shell to resolve or repair it.
 !macro ReadLinkTarget link
   StrCpy $3 ""

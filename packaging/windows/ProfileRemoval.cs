@@ -31,7 +31,7 @@ namespace Hoodwin.Setup
         {
             try
             {
-                if ((File.GetAttributes(path) & FileAttributes.Directory) == 0) throw new IOException("Expected a directory: " + path);
+                if ((File.GetAttributes(path) & FileAttributes.Directory) == 0) throw new SetupRejection(RejectionReason.OccupiedFile, path);
                 return true;
             }
             catch (FileNotFoundException) { return false; }
@@ -42,15 +42,15 @@ namespace Hoodwin.Setup
         {
             ProgramFiles.OrdinaryPath(pending);
             ProgramFiles.OrdinaryPath(cleanup);
-            if (Directory.Exists(pending) || Directory.Exists(cleanup)) throw new IOException("Occupied profile transaction path.");
+            if (Directory.Exists(pending) || Directory.Exists(cleanup)) throw new SetupRejection(RejectionReason.OccupiedDirectory, Directory.Exists(pending) ? pending : cleanup);
             Committed = File.Exists(cleanup);
             if (!Committed && !File.Exists(pending)) return false;
-            if (Committed && File.Exists(pending)) throw new IOException("Conflicting profile removal records.");
+            if (Committed && File.Exists(pending)) throw new SetupRejection(RejectionReason.InvalidMaintenance, pending);
             string[] lines = File.ReadAllLines(Committed ? cleanup : pending);
             Guid id;
             if (lines.Length != 3 || lines[0] != Signature || !Guid.TryParseExact(lines[1], "N", out id) ||
                 !String.Equals(Path.GetFullPath(lines[2]), lines[2], StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Invalid Hoodwin profile removal record.");
+                throw new SetupRejection(RejectionReason.InvalidMaintenance, Committed ? cleanup : pending);
             Installation = lines[2];
             staged = profile + ".removed-" + id.ToString("N");
             ProgramFiles.OrdinaryPath(staged);
@@ -66,12 +66,12 @@ namespace Hoodwin.Setup
         {
             ProgramFiles.OrdinaryPath(profile);
             if (!DirectoryPresent(profile)) return;
-            if (Load()) throw new IOException("Another profile removal requires recovery.");
+            if (Load()) throw new SetupRejection(RejectionReason.RecoverMaintenance, profile);
             Player.RequireClosed(profile);
             string id = Guid.NewGuid().ToString("N");
             staged = profile + ".removed-" + id;
             ProgramFiles.OrdinaryPath(staged);
-            if (Directory.Exists(staged) || File.Exists(staged)) throw new IOException("Occupied profile staging path.");
+            if (Directory.Exists(staged) || File.Exists(staged)) throw new SetupRejection(RejectionReason.RecoverMaintenance, staged);
             string temporary = staged + ".tmp";
             bool created = false;
             try
@@ -108,7 +108,7 @@ namespace Hoodwin.Setup
                     }
                     Directory.Move(staged, profile);
                 }
-                else if (!DirectoryPresent(profile)) throw new IOException("The profile is unavailable for restoration.");
+                else if (!DirectoryPresent(profile)) throw new SetupRejection(RejectionReason.InvalidMaintenance, profile);
                 File.Delete(pending);
                 Installation = null;
             }
@@ -150,7 +150,7 @@ namespace Hoodwin.Setup
         {
             if (!Load()) return;
             if (!Committed || !String.Equals(Installation, installation, StringComparison.OrdinalIgnoreCase) || DirectoryPresent(staged))
-                throw new IOException("Profile removal is not ready to finish.");
+                throw new SetupRejection(RejectionReason.RecoverMaintenance, profile);
             File.Delete(cleanup);
             Installation = null;
         }

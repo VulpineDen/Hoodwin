@@ -13,7 +13,7 @@ internal sealed class HoodwinApplication : ApplicationContext
     public HoodwinApplication(HoodwinProfile storage, ReleaseUpdates? updates = null)
     {
         var timing = new StartupTiming();
-        var profile = new BrowserProfile(storage.Browser);
+        var profile = new BrowserProfile(storage);
         var browser = new SetupBrowser(profile, startupTiming: timing);
         var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
         var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), storage.Root, storage.Temporary),

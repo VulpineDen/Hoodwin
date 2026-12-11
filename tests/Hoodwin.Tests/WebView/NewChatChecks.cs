@@ -27,7 +27,23 @@ internal static class NewChatChecks
         const string oldTurn = "<article><div data-message-author-role='user' data-message-id='old'>Earlier turn</div></article>";
         var timing = new StartupTiming();
         timing.SetEnabled(true, folder);
-        var browser = new SetupBrowser(Path.Combine(folder, "profile"), configure: core => {
+        var profile = new BrowserProfile(Path.Combine(folder, "profile"));
+        string settings = Path.Combine(folder, "settings.json"), journal = Path.Combine(folder, "service.json");
+        string? diagnosticLog = null;
+#if HOODWIN_SHARED_PROFILE
+        HoodwinProfile? storage = null;
+        // The separate runner can also target a revision with only the browser-path constructor.
+        if (fallback == MissingChatPage.DifferentThread &&
+            typeof(BrowserProfile).GetConstructor([typeof(HoodwinProfile)]) is { } constructor)
+        {
+            storage = new HoodwinProfile(folder);
+            profile = (BrowserProfile)constructor.Invoke([storage]);
+            settings = storage.Settings;
+            journal = Path.Combine(storage.Recovery, "service-journal.json");
+            diagnosticLog = Path.Combine(storage.Diagnostics, "connection-errors.jsonl");
+        }
+#endif
+        var browser = new SetupBrowser(profile, configure: core => {
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, e) => {
                 var path = new Uri(e.Request.Uri).AbsolutePath;
@@ -45,10 +61,16 @@ internal static class NewChatChecks
             };
             core.WebMessageReceived += (_, e) => sends.Add(e.TryGetWebMessageAsString());
         }, startupTiming: timing);
-        var store = new SettingsStore(Path.Combine(folder, "settings.json"));
+        var store = new SettingsStore(settings);
         store.Save(new() { ConversationId = Chat, ConversationTitle = "Deleted fixture" });
-        var services = new ServiceCoordinator(browser, Path.Combine(folder, "service.json"));
-        using var controller = ControllerFixture.Create(browser, store, services: services, manageLifecycle: true);
+        var gameplay = diagnosticLog == null ? browser : browser.CreateSibling();
+        var providers = new ProviderCatalog(new ChatGptProvider(browser, gameplay, browser.CreateSibling));
+        var services = new ServiceCoordinator(diagnosticLog == null ? browser : providers, journal);
+        using var controller = new SetupController(providers, store, services: services,
+#if HOODWIN_SHARED_PROFILE
+            profile: storage,
+#endif
+            manageLifecycle: true);
         var startup = controller.StartAsync();
         if (fallback is MissingChatPage.LateHome or MissingChatPage.LateErrorPage or MissingChatPage.DifferentThread)
         {
@@ -66,6 +88,25 @@ internal static class NewChatChecks
         {
             check("an unexpected switch to another thread remains a wrong-chat failure",
                 controller.State == ConnectionState.ServiceError && controller.Message.Contains("wrong_chat") && sends.Count == 0);
+            if (diagnosticLog == null) return;
+            string rootLog = Path.Combine(store.DataDirectory, "connection-errors.jsonl");
+            var lines = File.ReadAllLines(diagnosticLog);
+            var failure = JsonSerializer.Deserialize<JsonElement>(lines.Single()).GetProperty("failure");
+            check("the WebView and controller record one sanitized handshake failure in profile diagnostics",
+                failure.GetProperty("kind").GetString() == "connection" && failure.GetProperty("adapterReason").GetString() == "wrong_chat" &&
+                !lines[0].Contains(Chat) && !lines[0].Contains(OtherChat) && !lines[0].Contains("Deleted fixture") &&
+                !File.Exists(rootLog));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await gameplay.InitializeAsync(timeout.Token);
+            await gameplay.NavigateAsync("https://chatgpt.com/c/" + OtherChat, timeout.Token);
+            const string privateRequest = "Private synthetic gameplay handshake";
+            var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "game", "game", privateRequest, Chat);
+            try { await gameplay.ExchangeAsync(request, _ => { }, timeout.Token); }
+            catch (IOException) { }
+            lines = File.ReadAllLines(diagnosticLog);
+            check("a sibling gameplay host appends its own failure to the shared diagnostic log",
+                lines.Length == 2 && JsonSerializer.Deserialize<JsonElement>(lines[1]).GetProperty("failure").GetProperty("requestId").GetString() == request.Id &&
+                !lines[1].Contains(privateRequest) && !File.Exists(rootLog) && sends.Count == 0);
             return;
         }
         if (fallback == MissingChatPage.HomeAfterSend)

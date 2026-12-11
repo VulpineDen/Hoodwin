@@ -179,6 +179,7 @@
   "DepthHint": "{0}–{1} QIn chang'eng rInpu'bogh pol. veH DanupmoHchugh, QIn 'Iq mIlloghmeyDaj je teqchu'lu'.",
   "PreloadHint": "QIn Qorwagh poSmoHDI' {0}–{1} QIn chang'eng chu' laD.",
   "NoGameHint": "Quj rarbe'lu'. QujDaq rarmeH leQ yI'uy.",
+  "AttachedGameStatus": "Quj rarlu'bogh: {0} | poH ngu'wI': {1}",
   "OpenHoodwin": "Hoodwin yIpoSmoH",
   "OverlayOn": "chu'lu'pu' HaSta yor",
   "OverlayOff": "SoQmoHlu'pu' HaSta yor",

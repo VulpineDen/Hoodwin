@@ -179,6 +179,7 @@
   "DepthHint": "保留 {0}–{1} 轮已完成的对话。降低上限会永久删除超出的轮次及其图像。",
   "PreloadHint": "打开聊天时加载的最近对话轮数（{0}–{1}）。",
   "NoGameHint": "未附加游戏。请在游戏中按附加快捷键。",
+  "AttachedGameStatus": "已附加游戏：{0} | 会话：{1}",
   "OpenHoodwin": "打开 Hoodwin",
   "OverlayOn": "浮层已开启",
   "OverlayOff": "浮层已关闭",

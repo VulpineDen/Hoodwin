@@ -179,6 +179,7 @@
   "DepthHint": "Behält {0}–{1} abgeschlossene Runden. Ein niedrigeres Limit löscht überzählige Runden und Bilder endgültig.",
   "PreloadHint": "Anzahl der beim Öffnen geladenen jüngsten Dialogrunden ({0}–{1}).",
   "NoGameHint": "Kein Spiel verbunden. Im Spiel das Kürzel zum Verbinden drücken.",
+  "AttachedGameStatus": "Verbundenes Spiel: {0} | Sitzung: {1}",
   "OpenHoodwin": "Hoodwin öffnen",
   "OverlayOn": "Overlay an",
   "OverlayOff": "Overlay aus",

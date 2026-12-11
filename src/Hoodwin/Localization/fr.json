@@ -179,6 +179,7 @@
   "DepthHint": "Conserve {0} à {1} échanges terminés. Réduire la limite supprime définitivement le surplus et ses images.",
   "PreloadHint": "Nombre d’échanges récents à charger à l’ouverture ({0}–{1}).",
   "NoGameHint": "Aucun jeu attaché. Utilisez le raccourci d’attachement dans le jeu.",
+  "AttachedGameStatus": "Jeu attaché : {0} | Session : {1}",
   "OpenHoodwin": "Ouvrir Hoodwin",
   "OverlayOn": "Superposition activée",
   "OverlayOff": "Superposition désactivée",
