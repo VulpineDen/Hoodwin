@@ -110,7 +110,6 @@ internal sealed partial class SetupController
             if (!_connectionActive || _preparingExit) Changed?.Invoke();
         }
         if (_preparingExit) return;
-        if (!manageLifecycle) { _connectionActive = false; await CheckAsync(Settings.SelectedChat); return; }
         await StartConnectionAsync(replacement);
     }
 

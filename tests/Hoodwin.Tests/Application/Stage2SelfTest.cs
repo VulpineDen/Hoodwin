@@ -15,10 +15,10 @@ internal static class Stage2SelfTest
             deadline => service.IntroduceAsync(deadline, _ => { }, replaceDraftKey: null), CancellationToken.None);
         check("stage 2: the introduction assigns the permanent chat before its connection handshake",
             introduction.ConversationId == Chat && assigned == Chat && !service.IsVerified(Chat) && service.Pending == null);
-        await service.VerifyAsync(Chat, null, CancellationToken.None, requireName: true, introductionMessageId: introduction.MessageId);
-        await service.VerifyAsync(Chat, null, CancellationToken.None);
+        await service.VerifyAsync(Chat, CancellationToken.None, introductionMessageId: introduction.MessageId);
+        await service.VerifyAsync(Chat, CancellationToken.None);
         check("stage 2: refreshing a verified connection does not resend", service.IsVerified(Chat) && browser.Sends == 2);
-        await service.VerifyAsync(OtherChat, null, CancellationToken.None);
+        await service.VerifyAsync(OtherChat, CancellationToken.None);
         check("stage 2: changing conversations verifies the new target once", browser.Targets.SequenceEqual([null, Chat, OtherChat]) && service.IsVerified(OtherChat));
         check("stage 2: the service journal omits the returned agent identity", service.NameFor(OtherChat) == FakeService.ReplyName &&
             !File.ReadAllText(journal).Contains(FakeService.ReplyName));
@@ -26,43 +26,42 @@ internal static class Stage2SelfTest
         var interrupted = new FakeService { Interrupt = true };
         var pendingFile = Path.Combine(directory, "pending.json");
         var pending = new ServiceCoordinator(interrupted, pendingFile);
-        try { await pending.VerifyAsync(Chat, null, CancellationToken.None); } catch (OperationCanceledException) { }
+        try { await pending.VerifyAsync(Chat, CancellationToken.None); } catch (OperationCanceledException) { }
         check("stage 2: uncertain send survives cancellation", pending.Pending?.MayHaveSent == true && interrupted.Sends == 1);
         interrupted.Interrupt = false;
         var recovered = new ServiceCoordinator(interrupted, pendingFile);
         recovered.Load();
-        try { await recovered.VerifyAsync(OtherChat, null, CancellationToken.None); } catch (InvalidOperationException) { }
+        try { await recovered.VerifyAsync(OtherChat, CancellationToken.None); } catch (InvalidOperationException) { }
         check("stage 2: pending exchange cannot be routed to another chat", interrupted.Sends == 1 && !recovered.IsVerified(OtherChat));
-        bool refusedOldReceipt = false, refusedRecoveryEntry = false;
-        try { await recovered.VerifyAsync(Chat, null, CancellationToken.None); } catch (InvalidOperationException) { refusedOldReceipt = true; }
-        try { await recovered.RecoverPendingAsync(CancellationToken.None); } catch (IOException) { refusedRecoveryEntry = true; }
-        check("stage 2: both service entry points refuse an old receipt without reading or resending",
-            refusedOldReceipt && refusedRecoveryEntry && interrupted.Sends == 1 && interrupted.Recoveries == 0 && recovered.Pending?.Id == pending.Pending?.Id);
+        bool refusedOldReceipt = false;
+        try { await recovered.VerifyAsync(Chat, CancellationToken.None); } catch (InvalidOperationException) { refusedOldReceipt = true; }
+        check("stage 2: the coordinator refuses an old receipt without reading or resending",
+            refusedOldReceipt && interrupted.Sends == 1 && interrupted.Recoveries == 0 && recovered.Pending?.Id == pending.Pending?.Id);
         var rejectedBrowser = new FakeService { Reject = true };
         var rejected = new ServiceCoordinator(rejectedBrowser, Path.Combine(directory, "rejected.json"));
-        try { await rejected.VerifyAsync(Chat, null, CancellationToken.None); } catch (ServiceResponseException) { }
+        try { await rejected.VerifyAsync(Chat, CancellationToken.None); } catch (ServiceResponseException) { }
         check("stage 2: completed non-acknowledgement fails without uncertain receipt", rejected.Pending == null && !rejected.IsVerified(Chat));
         rejectedBrowser.Reject = false;
-        await rejected.VerifyAsync(Chat, null, CancellationToken.None);
+        await rejected.VerifyAsync(Chat, CancellationToken.None);
         check("stage 2: explicit retry after a completed rejection can send a fresh check", rejectedBrowser.Sends == 2 && rejected.IsVerified(Chat));
         var blockedBrowser = new FakeService { BlockPreparation = true };
         var blocked = new ServiceCoordinator(blockedBrowser, Path.Combine(directory, "blocked.json"));
-        try { await blocked.VerifyAsync(Chat, null, CancellationToken.None); } catch (IOException) { }
+        try { await blocked.VerifyAsync(Chat, CancellationToken.None); } catch (IOException) { }
         blocked.ChangeSelection(OtherChat);
         blockedBrowser.BlockPreparation = false;
-        await blocked.VerifyAsync(OtherChat, null, CancellationToken.None);
+        await blocked.VerifyAsync(OtherChat, CancellationToken.None);
         check("stage 2: a definitely unsent check does not trap selection in its old chat", blockedBrowser.Sends == 1 && blocked.IsVerified(OtherChat) && blockedBrowser.Targets.Single() == OtherChat);
 
         var source = new FakeProcesses();
         var gamePath = Path.Combine(directory, "games.json");
         var games = new GameSessions(source, gamePath);
-        var cp = new GameProcess(100, 1, "Cyberpunk2077", true, true);
-        var dota = new GameProcess(200, 1, "dota2", false, true);
+        var cp = new GameProcess(100, 1, "Cyberpunk2077");
+        var dota = new GameProcess(200, 1, "dota2");
         source.Items = [cp, dota]; games.Poll();
-        check("stage 3: process launch and foreground never attach", games.Current == null);
+        check("stage 3: process launch alone never attaches", games.Current == null);
         games.Attach(cp); var session = games.Current;
-        source.Items = [cp with { Foreground = false }, dota with { Foreground = true }]; games.Poll();
-        check("stage 3: focus changes preserve explicit target and process-derived name", games.Current == session && session?.Name == "Cyberpunk2077");
+        games.Poll();
+        check("stage 3: polling preserves the explicit target and process-derived name", games.Current == session && session?.Name == "Cyberpunk2077");
         games.Attach(dota); games.Attach(cp);
         check("stage 3: explicit switch-back retains living session ID", games.Current?.Id == session?.Id);
         var restart = new GameSessions(source, gamePath); restart.Poll();
@@ -85,7 +84,7 @@ internal static class Stage2SelfTest
         var livingSession = games.Current;
         games.Attach(dota);
         source.Items = [cp];
-        games.Detach(notifyLegacy: false);
+        games.Detach();
         check("loss reported by the overlay prunes only the exited process", JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(gamePath))!.Sessions.SequenceEqual([livingSession!]));
         source.Items = [cp, dota];
         games.Attach(dota);

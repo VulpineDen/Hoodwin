@@ -20,15 +20,17 @@ internal static partial class LauncherChecks
         readonly System.Windows.Forms.Timer dialogs = new() { Interval = 20 };
 
         public readonly OverlayController? Overlay;
+        readonly OverlayHotkeys? fixtureShortcuts;
 
         public StartupRun(ProviderCatalog providers, SettingsStore store, string directory, bool withOverlay = false,
             Action<Uri>? openProjectPage = null)
         {
             Controller = new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
                 new GameSessions(Processes, Path.Combine(directory, "games.json")),
-                new UserConversation(providers, Path.Combine(directory, "user.json")), manageLifecycle: true);
+                new UserConversation(providers, TestProfile.Create(directory)));
             if (withOverlay) Overlay = new(Controller, Processes, Errors.Add);
-            Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts, openProjectPage: openProjectPage);
+            else fixtureShortcuts = new OverlayHotkeys();
+            Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts ?? fixtureShortcuts!, openProjectPage: openProjectPage);
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
             Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
             Controller.ReadyForAttachment += () =>
@@ -61,7 +63,7 @@ internal static partial class LauncherChecks
                 View.Primary.IsEnabled && Equals(View.Primary.Content, "FOX IT!"));
         }
 
-        public void Dispose() { dialogs.Dispose(); Window.Dispose(); Overlay?.Dispose(); Controller.Dispose(); }
+        public void Dispose() { dialogs.Dispose(); Window.Dispose(); Overlay?.Dispose(); fixtureShortcuts?.Dispose(); Controller.Dispose(); }
     }
 
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -146,7 +148,7 @@ internal static partial class LauncherChecks
             }
             File.WriteAllText(Path.Combine(root, "settings.json"), System.Text.Json.JsonSerializer.Serialize(new { ConversationId = Saved }));
             var interrupted = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Interrupted fixture turn", Saved, true, "fixture-message");
-            File.WriteAllText(Path.Combine(root, "user.json"), System.Text.Json.JsonSerializer.Serialize(interrupted));
+            File.WriteAllText(TestProfile.Create(root).UserJournal, System.Text.Json.JsonSerializer.Serialize(interrupted));
             using (var upgrade = Launch())
             {
                 await upgrade.Window.StartAsync();

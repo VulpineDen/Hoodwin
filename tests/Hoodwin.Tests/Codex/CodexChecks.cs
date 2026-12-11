@@ -25,10 +25,10 @@ internal static class CodexChecks
             { ManualPath = fixtureExe + ".old" };
         var local = new CodexProvider(cli, privateDir);
         var catalog = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()), local);
-        var feed = new UserConversation(catalog, Path.Combine(privateDir, "user.json"));
+        var feed = new UserConversation(catalog, TestProfile.Create(privateDir));
         SetupController Controller(UserConversation conversation) => new(catalog, settings,
             new ServiceCoordinator(catalog, Path.Combine(privateDir, "service.json")),
-            new GameSessions(processes, Path.Combine(privateDir, "game.json")), conversation, manageLifecycle: true);
+            new GameSessions(processes, Path.Combine(privateDir, "game.json")), conversation);
         var controller = Controller(feed);
         try
         {
@@ -39,10 +39,13 @@ internal static class CodexChecks
             web.DelayedUser = new(TaskCreationOptions.RunContinuationsAsynchronously);
             var sending = controller.SendTextAsync("Previous provider question");
             await Until(() => feed.History.LastOrDefault()?.Response == "Owned fragment");
-            await controller.OpenChatPickerAsync();
+            check("Connected launcher cannot change the destination while a reply is active", !controller.CanEditDestination);
+            var disconnecting = controller.DisconnectAsync();
+            web.DelayedUser.SetResult(true);
+            await Task.WhenAll(sending, disconnecting);
             await controller.BrowseAsync(local.DefaultScope);
-            check("Missing CLI offers manual selection without detaching the game", controller.CliNeedsPath &&
-                controller.CliStatus == "Local Codex was not found." && controller.Games?.Current != null);
+            check("Missing CLI offers manual selection after disconnect", controller.CliNeedsPath &&
+                controller.CliStatus == "Local Codex was not found." && controller.Games?.Current == null);
             var observed = new List<string>();
             cli.Changed += () => observed.Add(cli.Status);
             await controller.SelectExecutableAsync(fixtureExe + ".missing", true);
@@ -56,12 +59,10 @@ internal static class CodexChecks
                 controller.PickerChats.All(c => c.Title == "Same title") && controller.PickerChats.Select(c => c.WorkingDirectory).Distinct().Count() == 2 &&
                 Count("thread/list") == 2 && Count("thread/resume") == 0 && Count("turn/start") == 0);
             await controller.CloseChatPickerAsync();
-            check("Cancelling Codex browsing preserves the ChatGPT selection and running turn", settings.Load().ConversationId == WebChat && controller.GameReady);
+            check("Cancelling Codex browsing preserves the saved ChatGPT selection", settings.Load().ConversationId == WebChat && !controller.GameReady);
             await controller.OpenChatPickerAsync();
             await controller.BrowseAsync(local.DefaultScope);
-            var switching = controller.SelectAsync(CodexFixtureServer.Existing);
-            web.DelayedUser.SetResult(true);
-            await Task.WhenAll(sending, switching);
+            await controller.ConnectFromLauncherAsync(false, CodexFixtureServer.Existing);
             check("Confirmed cross-provider switch detaches and rejects late ChatGPT content", controller.Games?.Current == null &&
                 controller.HandshakeStatus == "Verified · Fixture Codex" && feed.History.All(t => t.Response != "Late reply"));
             check("The Codex turn asks the replying assistant for its own name",
@@ -135,15 +136,24 @@ internal static class CodexChecks
             await controller.SendTextAsync("viewer");
             var viewerTurn = feed.History.Last();
             var view = new ResponseImagesView(200);
-            view.Present(viewerTurn.ResponseImages, provider: viewerTurn.ProviderDisplayName);
-            check("The shared chat image control displays pixels from the owned Codex image",
-                view.Children.OfType<HistoryImageSlot>().Single().ShowingImage);
-            view.Present([]);
+            view.Present(viewerTurn.ResponseImages, feed.Buffer.Images, viewerTurn.ProviderDisplayName);
+            var imageWindow = new System.Windows.Window { Content = view, Width = 400, Height = 300,
+                ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            try {
+                imageWindow.Show();
+                imageWindow.UpdateLayout();
+                var slot = view.Children.OfType<HistoryImageSlot>().Single();
+                for (int attempt = 0; attempt < 200 && !slot.ShowingImage; attempt++) await Task.Delay(10);
+                check("The shared chat image control displays pixels from the owned Codex image", slot.ShowingImage);
+            } finally { view.Clear(); imageWindow.Close(); }
             Mode("normal");
             var textModel = local.Channel.FindModel("text-model")!;
-            await controller.SetChatModelAsync(new(textModel.Name, "high"));
-            check("Changing model rechecks the verified agent name and keeps the game attachment ready",
-                controller.AgentName == "Fixture Text" && controller.CanSend && controller.Games?.Current != null);
+            await controller.DisconnectAsync();
+            await controller.BrowseAsync(local.DefaultScope);
+            await controller.ConnectFromLauncherAsync(false, CodexFixtureServer.Existing, new(textModel.Name, "high"));
+            check("Connecting with an edited model rechecks the verified agent and waits for attachment",
+                controller.AgentName == "Fixture Text" && controller.Games?.Current == null);
+            await controller.AttachAsync(processes.Process);
             var countBeforeModel = Count("turn/start");
             await controller.SendImageAsync(controller.InteractionChat!, "text-only model", new(png.ToArray(), "image.png", "image/png", "fixture"));
             check("Image input follows the new model before dispatch", Count("turn/start") == countBeforeModel && feed.History.Last().Failure == OrdinaryTurnFailure.ImageUnsupported);
@@ -193,8 +203,9 @@ internal static class CodexChecks
             await controller.SetSaveHistoryAsync(false);
             async Task Create()
             {
-                await controller.OpenChatPickerAsync();
-                await controller.NewChatAsync(working);
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
+                await controller.BrowseAsync(local.DefaultScope);
+                await controller.ConnectFromLauncherAsync(true, "", newFolder: working);
             }
             before = Count("turn/start");
             await Create();
@@ -229,7 +240,7 @@ internal static class CodexChecks
                 controller.HandshakeStatus == "Verified · Fixture Text" && controller.Settings.ConversationId == newId);
             await controller.DisconnectAsync();
             controller.Dispose();
-            feed = new(catalog, Path.Combine(privateDir, "user.json"));
+            feed = new(catalog, TestProfile.Create(privateDir));
             controller = Controller(feed);
             await controller.StartAsync();
             check("Restart restores the confirmed account, folder and thread after the writer releases it",
@@ -239,8 +250,9 @@ internal static class CodexChecks
             string? previousChat = newId;
             foreach (var attempt in new[] { "first", "second" })
             {
-                await controller.OpenChatPickerAsync();
-                await controller.NewChatAsync();
+                await controller.DisconnectAsync();
+                await controller.BrowseAsync(local.DefaultScope);
+                await controller.ConnectFromLauncherAsync(true, "");
                 var destination = settings.Load();
                 check(attempt + " default creation starts a distinct thread in the same private workspace",
                     destination.ConversationId is { } id && id != previousChat && destination.WorkingDirectory == defaultFolder &&
@@ -282,7 +294,7 @@ internal static class CodexChecks
             before = Count("turn/start");
             Mode("normal");
             controller.Dispose();
-            feed = new(catalog, Path.Combine(privateDir, "user.json"));
+            feed = new(catalog, TestProfile.Create(privateDir));
             controller = Controller(feed);
             await controller.StartAsync();
             await controller.ConnectAsync();

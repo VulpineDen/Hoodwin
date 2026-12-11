@@ -26,7 +26,7 @@ internal static class TextRenderSelfTest
                 text.SelectAll(); ApplicationCommands.Copy.Execute(null, text);
                 check("text render: literal source and exact Copy including terminal newline: " + value.Length, text.Text == value && (value.Length == 0 || copied == value));
                 check($"text render: standard row height matches TextBox ({text.ActualHeight}/{baseline.ActualHeight})", Math.Abs(text.ActualHeight - baseline.ActualHeight) < 1);
-                text.Select(0, 0);
+                text.SelectLiteral(0, 0);
             }
         } finally { text.ReleaseText(); window.Close(); }
         await ColorChecks(directory, check);
@@ -54,7 +54,7 @@ internal static class TextRenderSelfTest
             window.Show(); literal.UpdateText(sample); literal.SetExperimentalRender(true); window.UpdateLayout();
             literal.SelectAll(); ApplicationCommands.Copy.Execute(null, literal);
             check("text render: color literal Copy preserves exact Unicode and terminal newlines", copied == sample && Glyphs(literal).Count() == 4);
-            literal.Select(sample.IndexOf("🦊", StringComparison.Ordinal), "🦊 ❤️".Length); ApplicationCommands.Copy.Execute(null, literal);
+            literal.SelectLiteral(sample.IndexOf("🦊", StringComparison.Ordinal), "🦊 ❤️".Length); ApplicationCommands.Copy.Execute(null, literal);
             check("text render: partial color Copy selects original Unicode", copied == "🦊 ❤️" && Glyphs(literal).All(i => i.FontSize == 18));
             literal.FinishInteraction();
             const string markdown = "# Heading 🦊\n\n**Bold 👍🏽** and `code 🦊`\n\n| A 🦊 | B |\n| --- | --- |\n| 👩🏽‍💻 | line ❤️ |\n\nTail";
@@ -101,6 +101,7 @@ internal static class TextRenderSelfTest
     }
     static async Task PopupChecks(string directory, Action<string, bool> check)
     {
+        using var popupBuffer = new HistoryBuffer(Path.Combine(directory, "popup-buffer"));
         var popup = new ResponseToast { Left = -2000, Top = 100 };
         try {
             var available = popup.FitIn(new Rectangle(-2000, 100, 800, 600));
@@ -112,12 +113,13 @@ internal static class TextRenderSelfTest
             System.Windows.Media.CompositionTarget.Rendering += Sample;
             try {
                 var turn = new ChatTurn("emoji-popup", "synthetic", "Question") { ResponseMarkdown = true };
+                popupBuffer.Add(turn);
                 foreach (bool color in new[] { false, true }) {
                     turn.Response = "## Heading 🦊\n\n**Advice 👍🏽**";
-                    popup.Present(turn, true, "F9", available.Width, available.Height, experimentalTextRender: color);
+                    popup.Present(turn, true, "F9", available.Width, available.Height, AgentIdentity.Fallback, popupBuffer, experimentalTextRender: color);
                     var text = MemorySelfTest.Visuals(popup).OfType<RichResponseText>().Single();
                     await MarkdownSelfTest.Ready(text);
-                    for (int i = 0; i < 3; i++) { turn.Response += "\n\nMore text 👩🏽‍💻 " + new string('w', 60); popup.Present(turn, true, "F9", available.Width, available.Height, experimentalTextRender: color); await MarkdownSelfTest.Ready(text); await Task.Delay(50); }
+                    for (int i = 0; i < 3; i++) { turn.Response += "\n\nMore text 👩🏽‍💻 " + new string('w', 60); popup.Present(turn, true, "F9", available.Width, available.Height, AgentIdentity.Fallback, popupBuffer, experimentalTextRender: color); await MarkdownSelfTest.Ready(text); await Task.Delay(50); }
                     check("text render: popup streams in mode " + color, text.Text.Contains("More text 👩🏽‍💻") && Glyphs(text).Any() == color && popup.ShowingTail);
                     SaveImage(popup, Path.Combine(directory, color ? "color-popup.png" : "standard-popup.png"));
                 }
@@ -133,10 +135,11 @@ internal static class TextRenderSelfTest
         var store = new SettingsStore(settingsPath); store.Save(new() { ConversationId = chat, ChatAutoScrollEnabled = false });
         var oldPath = Path.Combine(directory, "old-render-settings.json"); File.WriteAllText(oldPath, "{}");
         check("text render: upgraded settings without the field default off", !new SettingsStore(oldPath).Load().ExperimentalTextRender);
-        var conversation = new UserConversation(browser, Path.Combine(directory, "render-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "render-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "render-services.json")),
-            games: new GameSessions(source, Path.Combine(directory, "render-games.json")), conversation: conversation, manageLifecycle: true);
-        using var settings = new PreferencesForm(controller);
+            games: new GameSessions(source, Path.Combine(directory, "render-games.json")), conversation: conversation);
+        using var settingsShortcuts = new OverlayHotkeys();
+        using var settings = new PreferencesForm(controller, settingsShortcuts);
         settings.Show();
         var preferences = LauncherChecks.PreferencesContent(settings);
         var mode = preferences.Experimental;
@@ -250,7 +253,7 @@ internal static class TextRenderSelfTest
         const string chat = "12345678-1234-1234-1234-123456789abc";
         var browser = new Stage3SelfTest.FakeBrowser(); var source = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "focus-settings.json")); store.Save(new() { ConversationId = chat });
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "focus-user.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "focus-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "focus-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "focus-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(source.Process);
@@ -299,7 +302,7 @@ internal static class TextRenderSelfTest
         var browser = new Stage3SelfTest.FakeBrowser(); var source = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "replay-settings.json"));
         store.Save(new() { ConversationId = selected.ConversationId, ChatAutoScrollEnabled = false });
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "replay-user.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "replay-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "replay-services.json")),
             games: new GameSessions(source, Path.Combine(directory, "replay-games.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(source.Process);

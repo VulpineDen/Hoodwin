@@ -32,7 +32,7 @@ internal static class PreviewPlacementChecks
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "preview-placement-fixture") };
         var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
         settings.Save(new() { ConversationId = chatId });
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "conversation.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(directory));
         using var controller = ControllerFixture.Create(browser, settings, conversation: conversation,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "games.json")));
@@ -55,7 +55,7 @@ internal static class PreviewPlacementChecks
         var measure = typeof(OverlayController).GetMethod("PreviewFrame", PrivateInstance)!;
         var refresh = typeof(OverlayController).GetMethod("TrackVisibility", PrivateInstance)!;
         Rectangle? MeasurePreview() => (Rectangle?)measure.Invoke(owner, null);
-        var preview = Field<ScreenshotPreview>("preview");
+        var preview = owner.ImageField<ScreenshotPreview>("preview");
         var chat = Field<ChatOverlay>("chat");
         var shield = Field<GameInputShield>("inputShield");
         preview.ShowActivated = false;

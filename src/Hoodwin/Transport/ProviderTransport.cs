@@ -36,6 +36,9 @@ internal sealed record DestinationView(string State, ChatChoice[] Chats, string?
     public bool Matches(string? id) => id == null ? AtHome : id == ConversationId;
 }
 
+internal enum PickerSignInState { Observe, Cancelled, Recheck }
+internal sealed record PickerSignInResult(PickerSignInState State, UiMessage? Notice = null);
+
 internal interface IDestinationChannel : IDisposable
 {
     event Action? Failed;
@@ -44,9 +47,10 @@ internal interface IDestinationChannel : IDisposable
     Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<UiMessage>? status = null);
     Task<DestinationView> ReadAsync(CancellationToken token);
     Task ReleaseAsync(CancellationToken token);
-    // True when the sign-in flow has finished and the caller can recheck authorization.
     bool ShowSignIn();
-    Task<bool> ShowSignInAsync() => Task.FromResult(ShowSignIn());
+    Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token);
+    bool CanSignInAfterFailedRead => false;
+    bool HasPickerAuthorization => false;
     bool SignInVisible => true;
     void HideSignIn();
 }

@@ -5,18 +5,18 @@ internal sealed partial class SetupController
     bool _drainingQueued;
     UiMessage? _cancelledQueuedNotice;
 
-    public string? InteractionChat => manageLifecycle ? _sessionChatScope ?? Settings.ConversationId : Settings.ConversationId;
+    public string? InteractionChat => _sessionChatScope ?? Settings.ConversationId;
     public string? HistoryChat => Settings.ConversationId ?? InteractionChat;
     public bool BackgroundHandshake => _connecting;
     public bool HasQueuedMessage => conversation?.Waiting != null;
-    public bool CanQueueMessage => manageLifecycle && GameReady && (_gameSetup != null || _connecting) &&
-        _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.HistoryBusy != true;
+    public bool CanQueueMessage => GameReady && (_gameSetup != null || _connecting) &&
+        _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.SessionHistory.HistoryBusy != true;
     bool HandshakeReady => _connectionActive && _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
     public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? turn.ProgressText(AgentName);
 
     async Task DrainQueuedAsync()
     {
-        if (!manageLifecycle || _lifetime.IsCancellationRequested) return;
+        if (_lifetime.IsCancellationRequested) return;
         await PollGameAsync();
         if (_reconnecting || Busy || _drainingQueued || conversation?.Waiting is not { } queued) return;
         if (queued.Turn.Complete || queued.Turn.Submitted)

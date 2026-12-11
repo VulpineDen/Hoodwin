@@ -7,7 +7,7 @@ internal sealed class PreferencesForm : HoodwinForm
     static readonly Size MinimumClientSizeDip = new(460, 340);
     readonly PreferencesView view;
 
-    internal PreferencesForm(SetupController controller, OverlayHotkeys? hotkeys = null)
+    internal PreferencesForm(SetupController controller, OverlayHotkeys hotkeys)
     {
         Localize(() => Text = "Hoodwin — " + UiLanguage.Get("Preferences"));
         ShowInTaskbar = false;

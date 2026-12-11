@@ -86,17 +86,9 @@ internal sealed class OpenClawRpc : IDisposable
         {
             while (!lifetime.IsCancellationRequested)
             {
-                using var frame = new MemoryStream();
-                ValueWebSocketReceiveResult part;
-                do
-                {
-                    part = await socket.ReceiveAsync(buffer.AsMemory(), lifetime.Token);
-                    if (part.MessageType != WebSocketMessageType.Text || frame.Length + part.Count > MaxInboundBytes)
-                        throw UiMessage.Resource("ClawBadFrame").AsException(text => new IOException(text));
-                    frame.Write(buffer, 0, part.Count);
-                } while (!part.EndOfMessage);
-                using var json = JsonDocument.Parse(frame.GetBuffer().AsMemory(0, (int)frame.Length));
-                var data = json.RootElement;
+                var frame = await WebSocketMessage.ReadAsync(socket, buffer, MaxInboundBytes, "ClawBadFrame", lifetime.Token);
+                using var document = frame.Document;
+                var data = document.RootElement;
                 if (data.Field("type") == "res" && data.Field("id") is { } id && pending.TryGetValue(id, out var waiter))
                     waiter.TrySetResult(data.Clone());
                 else if (data.Field("type") == "event" && data.Field("event") is { } name)

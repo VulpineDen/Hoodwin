@@ -25,10 +25,10 @@ internal static class HermesShortScrollLiveCheck
         var store = new SettingsStore(Path.Combine(directory, "settings.json"));
         store.Save(new() { Scope = saved.Scope, ConversationId = chat, ExperimentalTextRender = saved.ExperimentalTextRender,
             SaveHistoryEnabled = saved.SaveHistoryEnabled, HandshakeTimeoutSeconds = saved.HandshakeTimeoutSeconds });
-        var feed = new UserConversation(providers, Path.Combine(directory, "user.json"));
+        var feed = new UserConversation(providers, TestProfile.Create(directory));
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "scroll-fixture") };
         using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(directory, "service.json")),
-            new GameSessions(processes, Path.Combine(directory, "games.json")), feed, manageLifecycle: true);
+            new GameSessions(processes, Path.Combine(directory, "games.json")), feed);
         Console.WriteLine("Hermes short reply: " + directory);
         await controller.StartAsync();
         if (!await controller.AttachAsync(processes.Process)) throw new IOException("Fixture attachment failed: " + controller.Message);

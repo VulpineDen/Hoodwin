@@ -66,11 +66,11 @@ internal static class NewChatChecks
         var gameplay = diagnosticLog == null ? browser : browser.CreateSibling();
         var providers = new ProviderCatalog(new ChatGptProvider(browser, gameplay, browser.CreateSibling));
         var services = new ServiceCoordinator(diagnosticLog == null ? browser : providers, journal);
-        using var controller = new SetupController(providers, store, services: services,
+        using var controller = new SetupController(providers, store, services: services
 #if HOODWIN_SHARED_PROFILE
-            profile: storage,
+            , profile: storage
 #endif
-            manageLifecycle: true);
+            );
         var startup = controller.StartAsync();
         if (fallback is MissingChatPage.LateHome or MissingChatPage.LateErrorPage or MissingChatPage.DifferentThread)
         {
@@ -100,7 +100,7 @@ internal static class NewChatChecks
             await gameplay.InitializeAsync(timeout.Token);
             await gameplay.NavigateAsync("https://chatgpt.com/c/" + OtherChat, timeout.Token);
             const string privateRequest = "Private synthetic gameplay handshake";
-            var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "game", "game", privateRequest, Chat);
+            var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "connection", "connection", privateRequest, Chat);
             try { await gameplay.ExchangeAsync(request, _ => { }, timeout.Token); }
             catch (IOException) { }
             lines = File.ReadAllLines(diagnosticLog);
@@ -123,7 +123,7 @@ internal static class NewChatChecks
             store.Load().ConversationId == Chat);
         await controller.OpenChatPickerAsync();
         check($"deleted chat ({fallback}) allows new or existing selection", controller.CanSelectChat);
-        await controller.SelectAsync(OtherChat);
+        await controller.ConnectFromLauncherAsync(false, OtherChat);
         check($"deleted chat ({fallback}) connects only after the replacement is chosen",
             controller.CanDisconnect && store.Load().ConversationId == OtherChat && sends.SequenceEqual([$"service /c/{OtherChat}"]));
     }
@@ -170,13 +170,14 @@ internal static class NewChatChecks
         var processes = new Stage3SelfTest.FakeProcesses();
         var games = new GameSessions(processes, Path.Combine(folder, "games.json"));
         var services = new ServiceCoordinator(connection, Path.Combine(folder, "service.json"));
-        var conversation = new UserConversation(gameplay, Path.Combine(folder, "user.json"));
+        var conversation = new UserConversation(gameplay, TestProfile.Create(folder));
         using var controller = ControllerFixture.Create(connection, store, services: services, games: games,
-            conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay,
+            conversation: conversation, gameplayBrowser: gameplay,
             handshakeTimeout: TimeSpan.FromSeconds(outcome == Outcome.Timeout ? 3 : 15));
 
         bool connects = outcome is Outcome.Connect or Outcome.RestoredIntroduction;
-        using var launcher = outcome == Outcome.Connect ? new LauncherForm(controller, () => { }) : null;
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = outcome == Outcome.Connect ? new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts) : null;
         Task selecting;
         if (launcher != null)
         {
@@ -201,14 +202,14 @@ internal static class NewChatChecks
                 check("startup preserves the restored introduction and offers explicit creation", controller.State == ConnectionState.Unavailable &&
                     controller.Message.Contains("+ New chat") && sends.Count == 0);
             await controller.OpenChatPickerAsync();
-            selecting = controller.NewChatAsync();
+            selecting = controller.ConnectFromLauncherAsync(true, "");
         }
         if (outcome == Outcome.EditAfterCheck)
         {
             await selecting;
             var core = connection.BrowserControl.CoreWebView2;
             check("new chat: edit made after ownership check survives preparation", sends.Count == 0 &&
-                controller.State == ConnectionState.ServiceError && controller.Message.Contains("existing_draft") &&
+                controller.State == ConnectionState.Unavailable && controller.Message.Contains("existing_draft") &&
                 services.Pending is { MayHaveSent: false } &&
                 await core.ExecuteScriptAsync("editor.innerText.endsWith('my last edit')") == "true");
             return;
@@ -268,7 +269,7 @@ internal static class NewChatChecks
                 _ => "inactive_operation"
             };
             check($"new chat ({outcome}): fails with {reason} and keeps gameplay unavailable",
-                controller.State == ConnectionState.ServiceError && controller.Message.Contains(reason) &&
+                controller.State == (outcome == Outcome.SwitchChat ? ConnectionState.ServiceError : ConnectionState.Unavailable) && controller.Message.Contains(reason) &&
                 !controller.CanAttach && !services.IsVerified(Chat) && !services.IsVerified(OtherChat) &&
                 store.Load().ConversationId != OtherChat);
             if (outcome == Outcome.SwitchChat)

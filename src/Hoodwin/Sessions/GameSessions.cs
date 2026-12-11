@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-internal sealed record GameProcess(int Pid, long StartedUtc, string Executable, bool Foreground = false, bool HasWindow = true)
+internal sealed record GameProcess(int Pid, long StartedUtc, string Executable)
 {
     internal static string Identity(int pid, long startedUtc) => pid + ":" + startedUtc;
     internal static bool TryParseIdentity(string? key, out int pid)
@@ -65,8 +65,6 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     bool loaded;
     GameProcess? attached;
     public GameSession? Current { get; private set; }
-    // Legacy controllers observe direct detach calls from the external fixtures.
-    public event Action? Detached;
     public string Status => Current == null ? UiLanguage.Get("NoGameHint")
         : UiLanguage.Format("AttachedGameStatus", Current.Name, Current.Id[..DisplayedSessionIdLength]);
     void Save(GameSessionData next)
@@ -121,7 +119,7 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     {
         if (!TryLoad(out _) || attached == null) return null;
         var matches = processes.Matches(attached.Pid, attached.Key);
-        return matches == true ? null : FinishDetach(notifyLegacy: true, ended: matches == false);
+        return matches == true ? null : FinishDetach(ended: matches == false);
     }
 
     public void Attach(GameProcess process)
@@ -138,16 +136,15 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
         Save(new() { Sessions = [.. living, session] });
         attached = actual; Current = session;
     }
-    public GameSession? Detach(bool notifyLegacy = true) =>
-        FinishDetach(notifyLegacy, attached != null && processes.Matches(attached.Pid, attached.Key) == false);
+    public GameSession? Detach() =>
+        FinishDetach(attached != null && processes.Matches(attached.Pid, attached.Key) == false);
 
-    GameSession? FinishDetach(bool notifyLegacy, bool ended)
+    GameSession? FinishDetach(bool ended)
     {
         var previous = Current;
         attached = null;
         Current = null;
         if (ended && previous != null) PruneEndedSessions(previous.ProcessKey);
-        if (notifyLegacy && previous != null) Detached?.Invoke();
         return previous;
     }
 }

@@ -28,8 +28,9 @@ internal static class ChatGptSignOutLiveCheck
             return picker;
         }
         var web = new ChatGptProvider(inert, inert, OpenPicker);
-        using var controller = new SetupController(new(web), store, manageLifecycle: true, startupTiming: timing);
-        using var launcher = new LauncherForm(controller, () => { });
+        using var controller = new SetupController(new(web), store, startupTiming: timing);
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts);
         var view = (LauncherView)launcher.Controls.OfType<ElementHost>().Single().Child;
 
         var timer = Stopwatch.StartNew();

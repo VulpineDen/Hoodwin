@@ -49,17 +49,15 @@ internal static class ScreenshotCapture
         // Foreground/identity/geometry checks constrain capture, not window opacity.
         return bounds;
     }
-    public static ImageSelection Capture(AttachedWindow target, IGameProcesses processes)
-        => Capture(target, processes, null);
     internal static ScreenshotSource CaptureSource(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace)
     {
         DwmFlush();
         var bounds = Bounds(target, processes, "before-copy", trace);
         if (!HdrNative.RequiresHdr(bounds)) {
             // Check foreground and geometry again after probing the display mode.
-            var source = Capture(target, processes, trace, forSelection: true);
+            var source = CaptureSdrSource(target, processes, trace);
             if (HdrNative.RequiresHdr(bounds)) throw UiMessage.Resource("HdrChanged").AsException(text => new IOException(text));
-            return new(source);
+            return source;
         }
         if (!Screen.AllScreens.Any(s => s.Bounds.Contains(bounds))) throw UiMessage.Resource("OneMonitor").AsException(text => new IOException(text));
         var frame = HdrNative.Capture(bounds);
@@ -67,7 +65,7 @@ internal static class ScreenshotCapture
         trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
         return new(frame);
     }
-    internal static ImageSelection Capture(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace, bool forSelection = false)
+    internal static ScreenshotSource CaptureSdrSource(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace = null)
     {
         DwmFlush();
         var bounds = Bounds(target, processes, "before-copy", trace);
@@ -85,8 +83,8 @@ internal static class ScreenshotCapture
             } finally { ReleaseDC(IntPtr.Zero, screen); }
         }
         if (Bounds(target, processes, "after-copy", trace) != bounds) throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
-        var image = forSelection ? ScreenshotEncoding.SelectionSource(bitmap) : ScreenshotEncoding.Encode(bitmap, "game");
+        var source = new ScreenshotSource(ScreenshotEncoding.SelectionSource(bitmap));
         trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
-        return image;
+        return source;
     }
 }

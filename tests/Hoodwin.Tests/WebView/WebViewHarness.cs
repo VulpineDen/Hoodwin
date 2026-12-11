@@ -130,7 +130,7 @@ internal sealed class WebViewHarness : Form
         }
         var connection = new SetupBrowser(profile, configure: MapLoginPages);
         using var controller = ControllerFixture.Create(connection, new SettingsStore(Path.Combine(folder, "settings.json")),
-            manageLifecycle: true, picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
+            picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await controller.StartAsync(browseOnly: true);
         var pickerControl = visibleHost!.BrowserControl;

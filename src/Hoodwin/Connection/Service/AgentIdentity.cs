@@ -19,6 +19,14 @@ internal static class AgentIdentity
         return name.EnumerateRunes().Count() is >= MinNameRunes and <= MaxNameRunes ? name : null;
     }
 
+    public static string? ParseAcknowledgement(string response, string requestId)
+    {
+        const int AcknowledgementLines = 2;
+        var lines = response.Trim().Replace("\r\n", "\n").Split('\n');
+        return lines.Length == AcknowledgementLines && lines[0] == "HOODWIN_OK " + requestId
+            ? Parse(lines[1]) : null;
+    }
+
     // Optional metadata from the completed, request-associated service answer only.
     // Never read a name from ordinary response text or from another turn.
     public static string? Parse(string? response)

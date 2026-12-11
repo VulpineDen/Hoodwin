@@ -15,19 +15,23 @@ namespace Hoodwin.Setup
     {
         // The installer catalog supplies the LANGIDs and tags in the same order as the picker.
         internal static readonly Dictionary<string, int> Offered = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        static readonly List<string[]> catalog = new List<string[]>();
+        static readonly List<Dictionary<string, string>> catalog = new List<Dictionary<string, string>>();
 
         static Language()
         {
             using (var input = new StreamReader(typeof(Language).Assembly.GetManifestResourceStream("languages")))
             {
+                string[] columns = input.ReadLine().TrimStart('#').Split('|');
                 string line;
                 while ((line = input.ReadLine()) != null)
                 {
                     if (line.Length == 0 || line.StartsWith("#")) continue;
                     var fields = line.Split('|');
-                    Offered.Add(fields[0], int.Parse(fields[1], CultureInfo.InvariantCulture));
-                    catalog.Add(fields);
+                    if (fields.Length != columns.Length) throw new InvalidDataException("Invalid language catalog row.");
+                    var row = new Dictionary<string, string>();
+                    for (int i = 0; i < columns.Length; i++) row.Add(columns[i], fields[i]);
+                    Offered.Add(row["LanguageTag"], int.Parse(row["LangId"], CultureInfo.InvariantCulture));
+                    catalog.Add(row);
                 }
             }
         }
@@ -37,9 +41,9 @@ namespace Hoodwin.Setup
             return Suggest(Path.Combine(Player.Profile, "settings.json"), WindowsPreferences());
         }
 
-        internal static string[] ForTag(string tag)
+        internal static Dictionary<string, string> ForTag(string tag)
         {
-            return catalog.First(row => string.Equals(row[0], tag, StringComparison.OrdinalIgnoreCase));
+            return catalog.First(row => string.Equals(row["LanguageTag"], tag, StringComparison.OrdinalIgnoreCase));
         }
 
         [DllImport("user32.dll")]
@@ -70,20 +74,20 @@ namespace Hoodwin.Setup
                     Image = logo, Margin = Padding.Empty, TabStop = false });
                 var languages = new ComboBox { Width = pickerWidth, Margin = new Padding(margin, margin, margin, 0),
                     DropDownStyle = ComboBoxStyle.DropDownList, TabIndex = 0 };
-                languages.Items.AddRange(catalog.Select(fields => (object)fields[3]).ToArray());
+                languages.Items.AddRange(catalog.Select(row => (object)row["NativeName"]).ToArray());
                 var buttons = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right, TabIndex = 1,
                     Margin = new Padding(margin, margin / 2, margin, margin) };
                 var ok = new Button { AutoSize = true, DialogResult = DialogResult.OK };
                 var cancel = new Button { AutoSize = true, DialogResult = DialogResult.Cancel };
                 languages.SelectedIndexChanged += delegate
                 {
-                    string[] selected = catalog[languages.SelectedIndex];
-                    prompt.Text = selected[4];
+                    var selected = catalog[languages.SelectedIndex];
+                    prompt.Text = selected["LanguagePrompt"];
                     languages.AccessibleName = prompt.Text;
-                    cancel.Text = selected[5];
-                    ok.Text = selected[selected.Length - 1];
+                    cancel.Text = selected["Cancel"];
+                    ok.Text = selected["OK"];
                 };
-                languages.SelectedIndex = catalog.FindIndex(fields => Offered[fields[0]] == suggested);
+                languages.SelectedIndex = catalog.FindIndex(row => Offered[row["LanguageTag"]] == suggested);
                 buttons.Controls.Add(ok); buttons.Controls.Add(cancel);
                 layout.Controls.Add(header); layout.Controls.Add(languages); layout.Controls.Add(buttons);
                 dialog.Controls.Add(layout);
@@ -102,7 +106,7 @@ namespace Hoodwin.Setup
                     if (dialog.DialogResult == DialogResult.OK)
                         AllowSetForegroundWindow(wizardProcess);
                 };
-                return dialog.ShowDialog() == DialogResult.OK ? Offered[catalog[languages.SelectedIndex][0]] : 0;
+                return dialog.ShowDialog() == DialogResult.OK ? Offered[catalog[languages.SelectedIndex]["LanguageTag"]] : 0;
             }
         }
 

@@ -4,7 +4,8 @@ internal static class BrowserScripts
     public static string InspectPage { get; } = Read("InspectPage.js");
     public static string Setup { get; } = Read("SetupAdapter.js");
     public static string SignOut { get; } = Read("SignOut.js");
-    public static string Service { get; } = Read("ServiceAdapter.js");
+    // Both resources are function expressions; bind the reader locally before passing a command.
+    public static string Service { get; } = Read("ServiceAdapter.js") + "(" + Read("MessageProjection.js") + ")";
 
     static string Read(string name)
     {

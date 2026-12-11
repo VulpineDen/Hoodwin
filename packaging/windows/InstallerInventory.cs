@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Hoodwin.Setup
@@ -12,6 +13,25 @@ namespace Hoodwin.Setup
         static readonly Regex DeviceName = new Regex(
             @"\A(?:CON|PRN|AUX|NUL|CLOCK\$|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static HashSet<string> Names(IEnumerable<string> names)
+        {
+            return new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static IEnumerable<string> Sorted(IEnumerable<string> names)
+        {
+            return names.OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static HashSet<string> ParentDirectories(IEnumerable<string> files)
+        {
+            var directories = Names(new string[0]);
+            foreach (string name in files)
+                for (string part = Path.GetDirectoryName(name); !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+                    directories.Add(part);
+            return directories;
+        }
 
         internal static HashSet<string> Parse(IEnumerable<string> names)
         {

@@ -17,7 +17,7 @@ internal static class HermesNewChatLiveCheck
         var hermes = new HermesProvider(new HermesAccess(profile));
         var providers = new ProviderCatalog(hermes);
         var services = new ServiceCoordinator(providers, Path.Combine(directory, "service.json"));
-        using var controller = new SetupController(providers, store, services, manageLifecycle: true);
+        using var controller = new SetupController(providers, store, services);
         var watch = Stopwatch.StartNew();
         var output = Path.Combine(directory, "progress.txt");
         void Note(string message) => File.AppendAllText(output, $"{watch.Elapsed.TotalSeconds:F1}s {message}\n");
@@ -46,11 +46,10 @@ internal static class HermesNewChatLiveCheck
             var status = controller.SettingsStatus;
             if (status != previous) { previous = status; Note(status); }
         };
-        await controller.StartAsync();
-        await controller.OpenChatPickerAsync();
+        await controller.StartAsync(browseOnly: true);
         if (!controller.PickerReady || controller.PickerScope != saved.Scope)
             throw new IOException("Cannot open the saved Hermes profile: " + controller.PickerMessage);
-        await controller.NewChatAsync(reasoningEffort: controller.NewHermesEffortAvailable ? "medium" : null);
+        await controller.ConnectFromLauncherAsync(true, "", gatewayEffort: controller.NewHermesEffortAvailable ? "medium" : null);
         Note(controller.HandshakeStatus);
         check("New Hermes chat has its own durable ID", controller.Settings.ConversationId is { } id && id != saved.ConversationId);
         check("The same chat completed the introduction before the connection handshake", completed.SequenceEqual(["introduction", "connection"]));

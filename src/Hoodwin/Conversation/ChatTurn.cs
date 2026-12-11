@@ -50,7 +50,6 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     internal UiMessage? SubmissionNotice { get; set; }
     public string? SubmissionError => SubmissionNotice?.ToString();
     public ResponseImage? SentImage { get; set; }
-    public long MediaBytes => (SentImage?.ResidentBytes ?? 0) + ResponseImages.Sum(i => i.ResidentBytes);
     public void ReleaseText() { Text = ""; Response = ""; TextResident = false; }
     public void RecordSpill(string? file, bool evictText)
     {

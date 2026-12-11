@@ -369,7 +369,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
     {
-        if (deadline == null && request.Kind is ("connection" or "game" or "introduction"))
+        if (deadline == null && request.Kind is ("connection" or "introduction"))
         {
             return HandshakeDeadline.RunAsync(active => new BrowserExchange(this, request, checkpoint,
                 active.Token, active, serviceProgress: progress).RunAsync(), token);

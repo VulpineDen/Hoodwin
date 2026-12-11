@@ -270,13 +270,17 @@ internal sealed class HermesChannel(HermesAccess access, bool picker) : IDestina
         return View();
     }
     CancellationTokenSource? login;
-    internal async Task<bool> SignInAsync()
+    public async Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token)
     {
-        if (endpoint == null || login != null) return false;
-        using var lifetime = new CancellationTokenSource();
+        if (endpoint == null || login != null) return new(PickerSignInState.Cancelled);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         login = lifetime;
-        try { return await access.SignInAsync(endpoint, token: lifetime.Token); }
+        bool completed;
+        try { completed = await access.SignInAsync(endpoint, token: lifetime.Token); }
         finally { login = null; }
+        if (!completed) return new(PickerSignInState.Cancelled);
+        await ReleaseAsync(token);
+        return new(PickerSignInState.Recheck, UiMessage.Resource("HermesStillOut"));
     }
     public bool ShowSignIn() => endpoint != null && access.SignInAsync(endpoint, modal: true).GetAwaiter().GetResult();
     public void HideSignIn() => login?.Cancel();

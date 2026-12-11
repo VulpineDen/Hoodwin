@@ -17,8 +17,9 @@ internal static partial class LauncherChecks
         var providers = new ProviderCatalog(new ChatGptProvider(browser, browser, () => browser), new OpenClawProvider(new(root)));
         using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
             new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
-            new UserConversation(providers, Path.Combine(root, "feed.json")), manageLifecycle: true);
-        using var window = new LauncherForm(controller, () => { });
+            new UserConversation(providers, TestProfile.Create(root)));
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts);
         window.Show();
         var host = window.Controls.OfType<ElementHost>().Single();
         var view = (LauncherView)host.Child;
@@ -197,7 +198,7 @@ internal static partial class LauncherChecks
         await Connected();
         var patch = gateway.Calls.Single(c => c.Method == "sessions.patch").Args;
         check("A manual handshake verifies the selected physical session, applies one staged edit and shows Disconnect",
-            Locked() && !controller.CanSetClawEffort && view.Status.Text == "Connected to OpenClaw" && view.Primary.Background is LinearGradientBrush &&
+            Locked() && !controller.CanEditDestination && view.Status.Text == "Connected to OpenClaw" && view.Primary.Background is LinearGradientBrush &&
             Equals(view.GatewayLevels.SelectedItem, "session-only") && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "beta" } &&
             patch.Field("thinkingLevel") == "session-only" && patch.Field("expectedSessionId") == "physical-b" &&
             patch.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("chat.send") == 1 &&

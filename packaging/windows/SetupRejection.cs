@@ -3,10 +3,10 @@ using System.IO;
 
 namespace Hoodwin.Setup
 {
-    // Names travel over the file-worker pipe. Values select the existing positional catalog fields.
+    // The same names travel over the file-worker pipe and identify captions in the catalog.
     internal enum RejectionReason
     {
-        OccupiedFile = 29, OccupiedDirectory, SharedProfile, ForeignOwner, LinkedPath, LocalDirectory,
+        OccupiedFile, OccupiedDirectory, SharedProfile, ForeignOwner, LinkedPath, LocalDirectory,
         OriginalUninstaller, OriginalSetup, RecoverMaintenance, InvalidMaintenance, InvalidPackage
     }
 
@@ -24,7 +24,7 @@ namespace Hoodwin.Setup
 
         internal string ForLanguage(string language)
         {
-            string text = Language.ForTag(language)[(int)reason];
+            string text = Language.ForTag(language)[reason.ToString()];
             return argument.Length == 0 ? text : text + Environment.NewLine + argument;
         }
 

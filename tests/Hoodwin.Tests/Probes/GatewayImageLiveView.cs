@@ -2,7 +2,7 @@ namespace Hoodwin.Tests;
 
 internal static class GatewayImageLiveView
 {
-    internal static void CheckDisplay(string directory, string provider, ResponseContent? final, Action<string, bool> check, string? expectedReason = null, string? expectedCaption = null)
+    internal static async Task CheckDisplayAsync(string directory, string provider, ResponseContent? final, Action<string, bool> check, string? expectedReason = null, string? expectedCaption = null)
     {
         if (expectedReason == null)
             check("The specified Gateway reference produced a decoded chat image",
@@ -16,7 +16,9 @@ internal static class GatewayImageLiveView
         var view = new ResponseImagesView(300);
         var picture = new ResponseImage(image.Id, image.State, image.Bytes) { UnavailableReason = image.UnavailableReason };
         picture.SetDimensions(image.Width, image.Height);
-        view.Present([picture], provider: provider);
+        using var buffer = new HistoryBuffer(Path.Combine(directory, "image-view-buffer"));
+        buffer.Add(new("gateway-image", "fixture", "") { ResponseImages = [picture], Complete = true });
+        view.Present([picture], buffer.Images, provider);
         var window = new System.Windows.Window { Content = view, ShowActivated = false, ShowInTaskbar = false,
             Opacity = 0, Width = 440, Height = 320 };
         try
@@ -25,7 +27,10 @@ internal static class GatewayImageLiveView
             window.UpdateLayout();
             var slot = view.Children.OfType<HistoryImageSlot>().Single();
             if (expectedReason == null)
+            {
+                for (int attempt = 0; attempt < 200 && !slot.ShowingImage; attempt++) await Task.Delay(10);
                 check("The shared chat image slot displays the Gateway image", slot.ShowingImage);
+            }
             else
             {
                 var panel = ((System.Windows.Controls.Grid)slot.Child).Children.OfType<System.Windows.Controls.StackPanel>().Single();
@@ -33,6 +38,6 @@ internal static class GatewayImageLiveView
                 check("The chat slot displays the expected explanation", caption.IsVisible && caption.Text == expectedReason);
             }
         }
-        finally { window.Close(); }
+        finally { view.Clear(); window.Close(); }
     }
 }

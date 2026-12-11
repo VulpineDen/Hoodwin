@@ -13,6 +13,29 @@ internal static class RecoveryActionsSelfTest
         CheckManualEventLog(NewFolder(directory), check);
 #endif
 
+        var endingFolder = NewFolder(directory);
+        const string oldContext = "ended-fixture:0";
+        var oldEnding = new ServiceJournal { GameChat = Chat, GameContext = oldContext,
+            Endings = [new(oldContext, "ended-fixture", "Old game", Chat)] };
+        File.WriteAllText(Path.Combine(endingFolder, "service.json"), JsonSerializer.Serialize(oldEnding));
+        using (var ending = new Fixture(endingFolder))
+        {
+            await ending.Controller.StartAsync();
+            using var record = ReadRecord(ending.Controller);
+            var service = record.RootElement.GetProperty("ServiceJournal");
+            Check("an old session ending without a pending turn is recorded locally before the next handshake",
+                service.GetProperty("Pending").ValueKind == JsonValueKind.Null && service.GetProperty("GameContext").GetString() == oldContext &&
+                service.GetProperty("Endings")[0].GetProperty("SessionId").GetString() == "ended-fixture" &&
+                !ending.Services.HasEndings && ending.Browser.ServiceSends == 1 && ending.Browser.ServiceRecoveries == 0);
+        }
+        using (var again = new Fixture(endingFolder))
+        {
+            await again.Controller.StartAsync();
+            Check("a second start never replays or archives the old ending again",
+                again.Controller.LastRecoveryRecord == null && !again.Services.HasEndings &&
+                again.Browser.ServiceSends == 1 && again.Browser.ServiceRecoveries == 0);
+        }
+
         var restartFolder = NewFolder(directory);
         var missingService = SeedService(restartFolder, "game");
 #if HOODWIN_DATA_MINIMIZATION
@@ -22,7 +45,7 @@ internal static class RecoveryActionsSelfTest
         File.WriteAllText(oldJournalPath, oldJournal.ToJsonString());
         var oldUser = JsonSerializer.SerializeToNode(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Fixture text", Chat, true))!;
         oldUser["BaselineIds"] = new System.Text.Json.Nodes.JsonArray();
-        File.WriteAllText(Path.Combine(restartFolder, "user.json"), oldUser.ToJsonString());
+        File.WriteAllText(TestProfile.Create(restartFolder).UserJournal, oldUser.ToJsonString());
 #endif
         using (var f = new Fixture(restartFolder)) {
             await f.Controller.StartAsync();
@@ -38,7 +61,7 @@ internal static class RecoveryActionsSelfTest
                 f.Services.Pending == null && f.Controller.State == ConnectionState.Idle && f.Controller.CanOpenChatPicker &&
                 !f.Controller.CanStopWaiting && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 1 && f.Browser.UserSends == 0 &&
                 record.RootElement.GetProperty("Reason").GetString() == "application_restart");
-            await f.Controller.RefreshAsync();
+            await f.Controller.ReconnectAsync();
             Check("Reconnect sends a fresh connection check after local retirement",
                 f.Controller.State == ConnectionState.Idle && f.Browser.ServiceRecoveries == 0 && f.Browser.ServiceSends == 2 && f.Browser.UserSends == 0);
         }
@@ -166,9 +189,9 @@ internal static class RecoveryActionsSelfTest
         var partialFolder = NewFolder(directory);
         var partialService = SeedService(partialFolder, "game_end", withEnding: true);
         var partialUser = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic dual-journal pending question", Chat, true, "pending-user");
-        File.WriteAllText(Path.Combine(partialFolder, "user.json"), JsonSerializer.Serialize(partialUser));
+        File.WriteAllText(TestProfile.Create(partialFolder).UserJournal, JsonSerializer.Serialize(partialUser));
         using (var f = new Fixture(partialFolder)) {
-            using (var heldJournal = new FileStream(Path.Combine(partialFolder, "user.json"), FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            using (var heldJournal = new FileStream(TestProfile.Create(partialFolder).UserJournal, FileMode.Open, FileAccess.Read, FileShare.Read)) {
                 await f.Controller.StartAsync();
                 Check("partial journal-clear failure keeps the remaining blocker and record actionable",
                     f.Conversation.Pending?.Id == partialUser.Id && f.Services.Pending == null && !f.Services.HasEndings &&
@@ -180,7 +203,7 @@ internal static class RecoveryActionsSelfTest
                     record.RootElement.GetProperty("ServiceJournal").GetProperty("Pending").GetProperty("Id").GetString() == partialService.Id);
                 var recoveries = f.Browser.UserRecoveries;
                 var previousRecord = f.Controller.LastRecoveryRecord;
-                await f.Controller.RefreshAsync();
+                await f.Controller.ReconnectAsync();
                 using var retryRecord = ReadRecord(f.Controller);
                 Check("Refresh retries an unfinished stop instead of recovering or sending another exchange",
                     f.Conversation.Pending?.Id == partialUser.Id && f.Controller.CanStopWaiting &&
@@ -264,9 +287,9 @@ internal static class RecoveryActionsSelfTest
             var store = new SettingsStore(Path.Combine(folder, "settings.json"));
             if (!File.Exists(Path.Combine(folder, "settings.json"))) store.Save(new() { ConversationId = Chat });
             Services = new(Browser, Path.Combine(folder, "service.json"));
-            Conversation = new(Browser, Path.Combine(folder, "user.json"));
+            Conversation = new(Browser, TestProfile.Create(folder));
             var games = new GameSessions(Processes, Path.Combine(folder, "games.json"));
-            Controller = ControllerFixture.Create(Browser, store, services: Services, games: games, conversation: Conversation, manageLifecycle: true);
+            Controller = ControllerFixture.Create(Browser, store, services: Services, games: games, conversation: Conversation);
         }
         public void Dispose() => Controller.Dispose();
     }

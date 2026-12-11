@@ -46,10 +46,10 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             var services = new ServiceCoordinator(browser, Path.Combine(work, "service-journal.json"));
             var processes = new Stage3SelfTest.FakeProcesses();
             var games = new GameSessions(processes, Path.Combine(work, "games.json"));
-            var user = new UserConversation(browser, Path.Combine(work, "user-journal.json"));
+            var user = new UserConversation(browser, TestProfile.Create(work));
             using var controller = ControllerFixture.Create(browser, store, services: services, games: games, conversation: user, startupTiming: timing);
-            using var launcher = new LauncherForm(controller, () => { });
             using var overlay = new OverlayController(controller, processes, _ => { });
+            using var launcher = new LauncherForm(controller, () => { }, hotkeys: overlay.Shortcuts);
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
             using var cancel = deadline.Token.Register(controller.Cancel);
             if (handshakeOnly) Record(new { phase = "method", scope = "Three connection checks after full browser allocation; existing bounded StartupTiming enabled only in isolated settings. No synthetic images/history, game context or ordinary sends. DOM observations have the existing 300 ms polling interval, not server-side timestamps." });
@@ -64,7 +64,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
                     services.Invalidate();
                     Record(new { phase = "browser_processes_exited", cycle = i + 1, releaseMs });
                     browser.BeginCycle();
-                    await controller.RefreshAsync();
+                    await controller.ReconnectAsync();
                     RequireReady(controller, services, user);
                     Record(new { phase = "restored_ready", cycle = i + 1, timings = browser.Timings() });
                 }
@@ -78,12 +78,12 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             await user.Buffer.TrimAsync();
             await Samples("synthetic_session_loaded", browser, user, overlay, deadline.Token);
             processes.Alive = false; games.Poll();
-            while (user.HistoryBusy) await Task.Delay(20, deadline.Token);
+            while (user.SessionHistory.HistoryBusy) await Task.Delay(20, deadline.Token);
             await Samples("existing_game_exit_cleanup", browser, user, overlay, deadline.Token);
             if (user.History.Count != 0) throw new IOException("Completed history was not released.");
             // Exercise the existing explicit draft-release method only in this harness.
             // Production game-exit behavior remains unchanged pending its own implementation.
-            typeof(OverlayController).GetMethod("ReleaseScreenshot", Fields)!.Invoke(overlay, null);
+            overlay.ImageCommand("CancelDraft");
             await Samples("draft_released_browser_retained", browser, user, overlay, deadline.Token);
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
             await Samples("diagnostic_gc_browser_retained", browser, user, overlay, deadline.Token);
@@ -95,7 +95,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
                 Record(new { phase = "browser_processes_exited", cycle = i + 1, releaseMs });
                 await Samples("browser_released_" + (i + 1), browser, user, overlay, deadline.Token);
                 browser.BeginCycle();
-                await controller.RefreshAsync();
+                await controller.ReconnectAsync();
                 RequireReady(controller, services, user);
                 Record(new { phase = "restored_ready", cycle = i + 1, timings = browser.Timings() });
                 await Samples("restored_idle_" + (i + 1), browser, user, overlay, deadline.Token);
@@ -145,8 +145,8 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
         var frame = HdrSelfTest.Fixture(i => new System.Numerics.Vector3((i % 255) / 100f), 3840, 2160);
         var source = new ScreenshotSource(frame);
         var draft = new ScreenshotDraft(source.Render(false), chat, new(IntPtr.Zero, process), source);
-        typeof(OverlayController).GetField("screenshot", Fields)!.SetValue(overlay, draft);
-        ((ScreenshotPreview)typeof(OverlayController).GetField("preview", Fields)!.GetValue(overlay)!).SetDraft(draft);
+        overlay.SetImageField("screenshot", draft);
+        (overlay.ImageField<ScreenshotPreview>("preview")).SetDraft(draft);
     }
     async Task Samples(string phase, ProbeBrowser browser, UserConversation user, OverlayController overlay, CancellationToken token) {
         for (int i = 0; i < (localOnly ? 1 : 5); i++) {
@@ -156,7 +156,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             Record(new { phase, sample = i + 1, appPrivateBytes = app.PrivateMemorySize64, appWorkingSetBytes = app.WorkingSet64,
                 webPrivateBytes = rows.Sum(r => r.PrivateBytes), webWorkingSetBytes = rows.Sum(r => r.WorkingSetBytes), processes = rows,
                 managedBytes = GC.GetTotalMemory(false), historyTurns = user.History.Count, historyTextBytes = user.Buffer.TextBytes,
-                historyImageBytes = user.Buffer.ImageBytes, retainedScreenshot = typeof(OverlayController).GetField("screenshot", Fields)!.GetValue(overlay) != null });
+                historyImageBytes = user.Buffer.ImageBytes, retainedScreenshot = overlay.ImageField<ScreenshotDraft?>("screenshot") != null });
         }
     }
     internal sealed record ProcessMemory(int Pid, string Kind, long PrivateBytes, long WorkingSetBytes);

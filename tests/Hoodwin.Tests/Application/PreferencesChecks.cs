@@ -137,7 +137,7 @@ internal static partial class LauncherChecks
         check("A fresh launcher and Preferences restore application, overlay, memory and debug values",
             restored.TimeoutInput.Text == "24" && restored.Experimental.IsChecked == true && restored.MinimizeReady.IsChecked == false &&
             Equals(restored.ChatKey.Content, "Ctrl+Shift+G") && restored.Depth.Text == "1" && restored.Preload.Text == "9999" &&
-            restarted.Controller.Conversation is { HistoryDepth: 1, Preload: 9999 } && restored.Timing.IsChecked == true);
+            restarted.Controller.Conversation?.SessionHistory is { HistoryDepth: 1, Preload: 9999 } && restored.Timing.IsChecked == true);
         check("Reopening Preferences restores the saved position and its label",
             restored.PopupPosition.SelectedItem is C.ComboBoxItem { Content: "Bottom center" });
         check("Restart restores the disabled image compression preference", restored.CompressImages.IsChecked == false);
@@ -524,7 +524,7 @@ internal static partial class LauncherChecks
         var user = run.Controller.Conversation!;
         foreach (var id in new[] { "older", "newer" })
             user.Buffer.Add(new(id, Saved, id + " synthetic turn") { Complete = true, Response = "fixture answer" });
-        await user.SaveHistoryAsync();
+        await user.SessionHistory.SaveHistoryAsync();
         Edit(view.TextBudget, "19");
         Edit(view.ImageBudget, "9999");
         await ClickPreferenceAsync(form, Visuals<C.Label>(view).Single(label => label.Target == view.ImageBudget));
@@ -562,15 +562,15 @@ internal static partial class LauncherChecks
         Edit(view.Depth, "1");
         var help = view.DepthHint.PointToScreen(new System.Windows.Point(2, 2));
         await ClickPreferencePointAsync(form, new((int)help.X, (int)help.Y), wheel: true);
-        await Until(() => !user.HistoryBusy && user.History.Count == 1);
+        await Until(() => !user.SessionHistory.HistoryBusy && user.History.Count == 1);
         check("Scrolling the page commits the finished edit and trims only the synthetic feed",
             store.Load() is { HistoryTextMemoryMiB: 60, HistoryImageMemoryMiB: 100, HistoryDepth: 1, HistoryPreload: 1 } &&
-            user.HistoryDepth == 1 && user.Preload == 1 && !view.Depth.IsKeyboardFocused && view.MemoryScroll.VerticalOffset > 0 &&
-            (await user.Archive.RestoreAsync(5)).Single().Id == "newer");
+            user.SessionHistory.HistoryDepth == 1 && user.SessionHistory.Preload == 1 && !view.Depth.IsKeyboardFocused && view.MemoryScroll.VerticalOffset > 0 &&
+            (await user.Archive.RestoreAsync(5, 0)).Single().Id == "newer");
         Toggle(view.SaveHistory);
         await Until(() => !store.Load().SaveHistoryEnabled && view.SaveHistory.IsEnabled);
         check("Disabling history saving reaches the active conversation and retains the existing archive",
-            !user.SaveHistoryEnabled && await user.SavedHistorySizeAsync() > 0);
+            !user.SessionHistory.SaveHistoryEnabled && await user.SessionHistory.SavedHistorySizeAsync() > 0);
         Toggle(view.SaveHistory);
         await Until(() => store.Load().SaveHistoryEnabled && view.SaveHistory.IsEnabled);
         Invoke(view.RefreshSize);
@@ -579,12 +579,12 @@ internal static partial class LauncherChecks
         await Until(() => view.CancelClear.IsVisible);
         Invoke(view.CancelClear);
         await Until(() => !view.CancelClear.IsVisible);
-        check("Cancelling Clear preserves the synthetic saved turn", (await user.Archive.RestoreAsync(5)).Count == 1);
+        check("Cancelling Clear preserves the synthetic saved turn", (await user.Archive.RestoreAsync(5, 0)).Count == 1);
         Invoke(view.ClearHistory);
         await Until(() => view.ConfirmClear.IsVisible);
         Invoke(view.ConfirmClear);
         await Until(() => view.ArchiveResult.Text.Contains("cleared") && view.ArchiveSize.Text.Contains("(0 bytes)"));
-        check("Confirmed Clear refreshes the archive size and removes the retained entries", await user.SavedHistorySizeAsync() == 0 && user.History.Count == 0);
+        check("Confirmed Clear refreshes the archive size and removes the retained entries", await user.SessionHistory.SavedHistorySizeAsync() == 0 && user.History.Count == 0);
         Directory.CreateDirectory(Path.GetDirectoryName(user.Archive.Root)!);
         File.WriteAllText(user.Archive.Root, "Synthetic blocked archive folder");
         try
@@ -604,7 +604,7 @@ internal static partial class LauncherChecks
         await Until(() => !view.RetryHistory.IsVisible && view.ArchiveResult.Text == "History saved." &&
             view.ArchiveSize.Text.Contains("bytes)") && !view.ArchiveSize.Text.Contains("(0 bytes)"));
         check("Retry writes the retained synthetic turn and completes the pending memory budget change",
-            (await user.Archive.RestoreAsync(5)).Single().Id == "retry" && user.Buffer.Images.Limit == 120 * HistoryLimits.BytesPerMiB);
+            (await user.Archive.RestoreAsync(5, 0)).Single().Id == "retry" && user.Buffer.Images.Limit == 120 * HistoryLimits.BytesPerMiB);
         view.MemoryScroll.ScrollToTop();
         Capture(view, directory, "preferences-memory");
         view.DebugTab.IsSelected = true;

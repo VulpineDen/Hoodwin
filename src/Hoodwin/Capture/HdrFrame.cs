@@ -13,9 +13,9 @@ internal sealed class HdrFrame(byte[] bytes, int width, int height, HdrNative.In
     internal int Width { get; } = width;
     internal int Height { get; } = height;
     internal HdrNative.Info Info { get; } = info;
-    HdrExposure? exposure;
+    float? exposure;
     float? peak;
-    internal HdrExposure AutoExposure => exposure ??= HdrExposure.Measure(this);
+    internal float AutoExposure => exposure ??= HdrExposure.Measure(this);
     internal float Peak => peak ??= MeasurePeak();
     internal static float Luminance(Vector3 rgb) => Vector3.Dot(rgb, Rec709LuminanceWeights);
     internal Vector3 Linear(int x, int y)
@@ -56,7 +56,7 @@ internal sealed class HdrFrame(byte[] bytes, int width, int height, HdrNative.In
         const int MinimumToneMapInputPeakNits = 80;
         byte[] pixels = Bytes;
         if (correction && Info.Hdr) {
-            float ev = AutoExposure.Ev;
+            float ev = AutoExposure;
             var input = Bytes;
             if (ev != 0) {
                 input = (byte[])Bytes.Clone();

@@ -47,7 +47,7 @@ internal static class ClipboardSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "clipboard-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "clipboard-settings.json")); store.Save(new() { ConversationId = chatId });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "clipboard-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "clipboard-user")));
         var games = new GameSessions(processes, Path.Combine(directory, "clipboard-game.json"));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "clipboard-service.json")), games: games, conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -193,8 +193,7 @@ internal static class ClipboardSelfTest
             Check("discard clears only the known-unsent previous receipt", conversation.Pending == null && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Keep after removal");
             controller.SetOverlay(false); controller.SetOverlay(true);
             Check("Overlay Off/On retains unsent attachment", Field<ImageSelection>("attachment") != null);
-            games.Detach();
-            for (int i = 0; i < 100 && controller.Busy; i++) await Task.Delay(10);
+            await controller.CheckLostWindowAsync(processes.Process);
             Check("game detachment releases unsent image without clearing text", Field<ImageSelection>("attachment") == null && Field<C.Image>("attachmentImage")!.Source == null && composer.Text == "Keep after removal");
         } finally { controller.SessionResourcesReleased -= window.ReleaseSessionDraft; window.Close(); }
     }

@@ -22,14 +22,12 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
     internal bool CanEdit => canWrite && methods.Contains("sessions.patch");
     internal bool Authenticated { get; private set; }
     internal bool CanSend { get; private set; }
-    internal static string ReadOnlyMessage => UiLanguage.Get("ReadOnlyClaw");
     internal bool PairingPending { get; private set; }
     internal bool CreationDispatched { get; private set; }
     internal int MaxImageBytes { get; private set; }
     internal OpenClawReasoning? CurrentReasoning { get; private set; }
     internal OpenClawReasoning? AgentReasoning => visibleAgents.FirstOrDefault(agent => agent.Id == Scope?.AgentId)?.OpenClawReasoning;
     internal UiMessage AccessNotice { get; private set; } = UiMessage.Resource("AuthorizeGateway");
-    internal string AccessMessage => AccessNotice.ToString();
     internal static IEnumerable<JsonElement> Items(JsonElement value) => value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
     static HashSet<string> Strings(JsonElement value) => Items(value).Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToHashSet();
     public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -255,12 +253,13 @@ internal sealed class OpenClawChannel(OpenClawAccess access, bool picker) : IDes
         return form.RunAsync(modal: true).GetAwaiter().GetResult();
     }
     OpenClawSignInForm? login;
-    internal async Task<bool> SignInAsync()
+    public bool HasPickerAuthorization => Authenticated;
+    public async Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token)
     {
-        if (endpoint == null || Scope is not { } scope || login != null) return false;
+        if (endpoint == null || Scope is not { } scope || login != null) return new(PickerSignInState.Cancelled);
         using var form = CreateSignInForm(scope, endpoint);
         login = form;
-        try { return await form.RunAsync(); }
+        try { return new(await form.RunAsync() ? PickerSignInState.Recheck : PickerSignInState.Cancelled); }
         finally { login = null; }
     }
     OpenClawSignInForm CreateSignInForm(ProviderScope scope, Uri target) => new(target, access.RequiresSignIn(target), this,

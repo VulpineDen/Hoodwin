@@ -19,7 +19,7 @@ internal static partial class LifecycleSelfTest
             var history = f.Conversation;
             var user = f.Gameplay.User;
             var cache = history.Buffer.Images;
-            var spillRoot = Path.Combine(folder, "user.json.history");
+            var spillRoot = TestProfile.Create(folder).HistorySpill;
             await f.Controller.StartAsync();
             await f.Controller.AttachAsync(f.Processes.Process);
             originalGame = f.Processes.Process.Executable;
@@ -72,7 +72,7 @@ internal static partial class LifecycleSelfTest
                     user.FinalResponse = new(answer, [images[2]], true);
                     Check("Clear excludes the original receipt while observing later progress",
                         history.Pending is { ExcludeFromHistory: true } pending && pending.Id == pendingId && !receiving.IsCompleted &&
-                        active.Response == "A later fragment after Clear" && (await history.Archive.RestoreAsync(5)).Count == 0);
+                        active.Response == "A later fragment after Clear" && (await history.Archive.RestoreAsync(5, 0)).Count == 0);
                 }
                 else
                 {
@@ -93,9 +93,9 @@ internal static partial class LifecycleSelfTest
                     await receiving;
                     if (lockedIndex != null)
                         Check("a failed index commit retains the completed local turn and readable spill for Retry",
-                            history.ArchiveNotice != null && history.Pending == null && active.Complete && !active.Saved &&
+                            history.SessionHistory.ArchiveNotice != null && history.Pending == null && active.Complete && !active.Saved &&
                             history.History.Contains(active) && user.UserCalls == 2 && user.Sends == 2 &&
-                            (await history.Archive.RestoreAsync(5)).All(turn => turn.Id != pendingId) &&
+                            (await history.Archive.RestoreAsync(5, 0)).All(turn => turn.Id != pendingId) &&
                             await SameImagesAsync(cache, active.ResponseImages, expected));
                 }
                 if (action == DetachedReplyAction.Retry)
@@ -104,7 +104,7 @@ internal static partial class LifecycleSelfTest
             finally { user.Release.TrySetResult(true); }
 
             Check("settlement releases all transient images without resending the completed request",
-                history.Pending == null && history.ArchiveNotice == null && history.History.Count == 0 &&
+                history.Pending == null && history.SessionHistory.ArchiveNotice == null && history.History.Count == 0 &&
                 cache.Count == 0 && SpillFiles(spillRoot).Length == 0 && user.Sends == 2 && user.UserCalls == 2);
             await f.Controller.PrepareExitAsync();
             Check("orderly exit finishes without an owned spill directory",
@@ -120,7 +120,7 @@ internal static partial class LifecycleSelfTest
         if (action == DetachedReplyAction.Clear)
         {
             Check("a fresh attachment restores neither the cleared turn nor its predecessor",
-                restored.History.Count == 0 && await restored.SavedHistorySizeAsync() == 0);
+                restored.History.Count == 0 && await restored.SessionHistory.SavedHistorySizeAsync() == 0);
             return;
         }
         Check("a fresh attachment restores exactly the two original turn identities in order",
@@ -158,7 +158,7 @@ internal static partial class LifecycleSelfTest
         using var f = new Fixture(directory);
         var history = f.Conversation;
         var user = f.Gameplay.User;
-        var spillRoot = Path.Combine(f.Folder, "user.json.history");
+        var spillRoot = TestProfile.Create(f.Folder).HistorySpill;
         await f.Controller.StartAsync();
         await f.Controller.AttachAsync(f.Processes.Process);
         await f.Controller.SetSaveHistoryAsync(true);
@@ -198,7 +198,7 @@ internal static partial class LifecycleSelfTest
             record.RootElement.GetProperty("Reason").GetString() == "explicit_stop" && snapshot.GetProperty("Id").GetString() == id &&
             history.Pending == null && !f.Controller.CanStopWaiting && history.History.Count == 0 &&
             history.Buffer.Images.Count == 0 && SpillFiles(spillRoot).Length == 0 && user.Sends == 1 && user.UserCalls == 1 &&
-            (await history.Archive.RestoreAsync(5)).Count == 0 && await history.SavedHistorySizeAsync() == 0);
+            (await history.Archive.RestoreAsync(5, 0)).Count == 0 && await history.SessionHistory.SavedHistorySizeAsync() == 0);
         if (clear)
         {
             var json = record.RootElement.GetRawText();

@@ -54,7 +54,7 @@ internal static class ProviderReplyImageLiveCheck
             foreach (var scenario in kind == "both" ? new[] { "web", "native" } : new[] { kind })
             {
                 var path = Directory.CreateDirectory(Path.Combine(directory, scenario)).FullName;
-                using var feed = new UserConversation(provider, Path.Combine(path, "journal.json")) { Scope = scope, SaveHistoryEnabled = false };
+                using var feed = new UserConversation(provider, TestProfile.Create(path)) { Scope = scope, SessionHistory = { SaveHistoryEnabled = false } };
                 string prompt = scenario == "web"
                     ? "Hoodwin gallery check. Return these ten Markdown image embeds in this exact order in your final answer, one per line. " +
                       "Use ordinary Markdown, outside a code block. Please use these URLs directly without tools.\n" +

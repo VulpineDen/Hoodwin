@@ -13,7 +13,7 @@ internal static class ReopenLayoutSelfTest
         const string chatId = "12345678-1234-1234-1234-123456789abc";
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "reopen-settings.json")); store.Save(new() { ConversationId = chatId });
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "reopen-user.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "reopen-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: conversation);
         await controller.StartAsync();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "reopen-fixture") };
@@ -122,12 +122,12 @@ internal static class ReopenLayoutSelfTest
         var store = new SettingsStore(Path.Combine(directory, "paging-settings.json"));
         bool autoScroll = Environment.GetCommandLineArgs().Contains("--follow-enabled");
         store.Save(new() { ConversationId = selected.ConversationId, ChatAutoScrollEnabled = autoScroll });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "paging-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "paging-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: conversation);
         await controller.StartAsync();
         foreach (var turn in turns) conversation.Buffer.Add(turn);
         conversation.Buffer.ShowRecent(selected.HistoryPreload);
-        typeof(UserConversation).GetProperty(nameof(UserConversation.RestoredHistoryTail))!.SetValue(conversation, turns.Last());
+        typeof(SessionHistory).GetProperty(nameof(SessionHistory.RestoredHistoryTail))!.SetValue(conversation.SessionHistory, turns.Last());
         var window = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
         var samples = new List<object>();
         var initial = new List<double?>();
@@ -187,7 +187,7 @@ internal static class ReopenLayoutSelfTest
             turns = await Hoodwin.Tests.ManualProbes.ReadSavedTurnsAsync(privateRoot, selected, loadText: false);
             foreach (var turn in turns) conversation.Buffer.Add(turn);
             conversation.Buffer.ShowRecent(selected.HistoryPreload);
-            typeof(UserConversation).GetProperty(nameof(UserConversation.RestoredHistoryTail))!.SetValue(conversation, turns.Last());
+            typeof(SessionHistory).GetProperty(nameof(SessionHistory.RestoredHistoryTail))!.SetValue(conversation.SessionHistory, turns.Last());
             conversation.RefreshPresentation();
             EventHandler sampleRestart = (_, _) => {
                 if (ScrollSelfTest.IsPresentationClipped(window)) return;

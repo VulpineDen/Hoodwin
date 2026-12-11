@@ -28,9 +28,10 @@ internal static partial class LauncherChecks
         var services = new ServiceCoordinator(providers, Path.Combine(root, "service.json"));
         var processes = new Stage3SelfTest.FakeProcesses();
         var games = new GameSessions(processes, Path.Combine(root, "games.json"));
-        var feed = new UserConversation(providers, Path.Combine(root, "feed.json"));
-        using var controller = new SetupController(providers, store, services, games, feed, manageLifecycle: true);
-        using var window = new LauncherForm(controller, () => { });
+        var feed = new UserConversation(providers, TestProfile.Create(root));
+        using var controller = new SetupController(providers, store, services, games, feed);
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts);
         window.Show();
         var view = (LauncherView)window.Controls.OfType<ElementHost>().Single().Child;
         await controller.StartAsync(browseOnly: true);
@@ -107,9 +108,10 @@ internal static partial class LauncherChecks
         check("launcher: unstaging restores valid manual input and the ready status", view.Manual.IsEnabled &&
             view.Manual.Text.EndsWith(Saved) && view.Primary.IsEnabled && view.Status.Text == "Ready to connect");
         Toggle(view.NewChat);
-        using (var restarted = ControllerFixture.Create(new LifecycleSelfTest.FakeBrowser(), store, manageLifecycle: true,
+        using (var restarted = ControllerFixture.Create(new LifecycleSelfTest.FakeBrowser(), store,
             picker: () => new LoginBrowser { State = "signedIn", PageAt = login.PageAt }))
-        using (var restored = new LauncherForm(restarted, () => { }))
+        using (var restoredShortcuts = new OverlayHotkeys())
+        using (var restored = new LauncherForm(restarted, () => { }, hotkeys: restoredShortcuts))
         {
             restored.Show();
             await restarted.StartAsync(browseOnly: true);

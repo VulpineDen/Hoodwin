@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Security.Principal;
+using static Hoodwin.Setup.InstallerInventory;
+using static Hoodwin.Setup.InstallerRecords;
 using System.Text;
 using System.Threading;
 
@@ -13,15 +14,9 @@ namespace Hoodwin.Setup
 
     internal sealed class ProgramFiles
     {
-        const string OwnerFile = ".hoodwin-owner";
         const string ScratchOwner = ".hoodwin-scratch-owner";
-        const string InventoryFormat = "inventory-v1";
-        const string TransactionFormat = "transaction-v1";
-        const string PublishSection = ":publish";
-        const string NewDirectoriesSection = ":new-directories";
-        const int OwnerLineCount = 2, FormatLine = OwnerLineCount, FirstRecordField = FormatLine + 1;
-        const int PolicyLine = FirstRecordField, FirstInventoryPath = PolicyLine + 1;
-        readonly string root, staged, previous, journal, cleanup, owner;
+        readonly string root, staged, previous, journal, cleanup;
+        readonly InstallerRecords records;
         readonly HashSet<string> incoming;
 
         internal ProgramFiles(string destination, string sid)
@@ -30,7 +25,7 @@ namespace Hoodwin.Setup
             if (!Path.IsPathRooted(destination) || root.Length <= Path.GetPathRoot(destination).TrimEnd('\\').Length ||
                 root.StartsWith(@"\\", StringComparison.Ordinal))
                 throw new SetupRejection(RejectionReason.LocalDirectory, destination);
-            owner = Package.Name + "\n" + new SecurityIdentifier(sid).Value;
+            records = new InstallerRecords(root, sid);
             staged = Path.Combine(root, ".hoodwin-stage");
             previous = Path.Combine(root, ".hoodwin-previous");
             journal = Path.Combine(root, ".hoodwin-transaction");
@@ -71,127 +66,20 @@ namespace Hoodwin.Setup
             }
         }
 
-        static HashSet<string> Names(IEnumerable<string> names)
-        {
-            return new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
-        }
-
-        static IEnumerable<string> Sorted(IEnumerable<string> names)
-        {
-            return names.OrderBy(name => name, StringComparer.OrdinalIgnoreCase);
-        }
-
         static bool Executable(string name)
         {
             return String.Equals(name, "Hoodwin.exe", StringComparison.OrdinalIgnoreCase);
         }
 
-        void CheckFileLocation(string path)
+        internal static void CheckFileLocation(string path)
         {
             OrdinaryPath(path);
             if (Directory.Exists(path)) throw new SetupRejection(RejectionReason.OccupiedDirectory, path);
         }
 
-        string[] ReadRecord(string path)
-        {
-            CheckFileLocation(path);
-            if (!File.Exists(path)) return null;
-            var lines = File.ReadAllLines(path);
-            if (lines.Length < OwnerLineCount || lines[0] + "\n" + lines[1] != owner)
-                throw new SetupRejection(RejectionReason.ForeignOwner, path);
-            return lines;
-        }
-
-        string[] LegacyNames(string folder)
-        {
-            string uninstaller = Path.Combine(folder, "Uninstall.exe");
-            CheckFileLocation(uninstaller);
-            return LegacyInstallerInventory.Identify(uninstaller);
-        }
-
         internal bool HasOwnerMarker()
         {
-            return ReadRecord(Path.Combine(root, OwnerFile)) != null;
-        }
-
-        HashSet<string> InstalledFiles(string[] record, out bool remember, bool removing)
-        {
-            remember = false;
-            if (record == null) return Names(new string[0]);
-            HashSet<string> installed;
-            if (record.Length == OwnerLineCount)
-            {
-                var known = LegacyNames(root);
-                if (known == null && removing)
-                    throw new SetupRejection(RejectionReason.OriginalUninstaller, root);
-                installed = InstallerInventory.Parse(known ?? new string[0]);
-            }
-            else
-            {
-                if (record.Length <= FirstInventoryPath || record[FormatLine] != InventoryFormat ||
-                    (record[PolicyLine] != "ask" && record[PolicyLine] != "replace-all"))
-                    throw new SetupRejection(RejectionReason.InvalidMaintenance, Path.Combine(root, OwnerFile));
-                remember = record[PolicyLine] == "replace-all";
-                installed = InstallerInventory.Parse(record.Skip(FirstInventoryPath));
-            }
-            installed.Add(OwnerFile);
-            return installed;
-        }
-
-        // Retired files go to the backup. Published files come from the complete staging directory.
-        sealed class Transaction
-        {
-            internal readonly HashSet<string> Retire, Publish, NewDirectories;
-            internal Transaction(HashSet<string> retire, HashSet<string> publish, HashSet<string> newDirectories)
-            {
-                Retire = retire;
-                Publish = publish;
-                NewDirectories = newDirectories;
-            }
-        }
-
-        static HashSet<string> JournalNames(IEnumerable<string> names)
-        {
-            var entries = names.ToList();
-            bool includesMarker = entries.Remove(OwnerFile);
-            var result = InstallerInventory.Parse(entries);
-            if (includesMarker) result.Add(OwnerFile);
-            return result;
-        }
-
-        Transaction ReadTransaction(string path)
-        {
-            var lines = ReadRecord(path);
-            if (lines == null) return null;
-            if (lines.Length == FirstRecordField &&
-                (lines[FormatLine] == "first" || lines[FormatLine] == "replace" || lines[FormatLine] == "remove"))
-            {
-                // In the old layout the initiating package's uninstaller moves from stage to root,
-                // or from root to the backup during removal.
-                bool remove = lines[FormatLine] == "remove";
-                string first = remove ? previous : staged;
-                var binary = Path.Combine(first, "Uninstall.exe");
-                CheckFileLocation(binary);
-                var known = LegacyNames(File.Exists(binary) ? first : root);
-                if (known == null)
-                    throw new SetupRejection(RejectionReason.OriginalSetup, root);
-                var legacy = InstallerInventory.Parse(known);
-                legacy.Add(OwnerFile);
-                var legacyPlan = new Transaction(lines[FormatLine] == "first" ? Names(new string[0]) : legacy,
-                    remove ? Names(new string[0]) : legacy, Names(new string[0]));
-                // Keep the initiating list available even after its binary has been rolled back or deleted.
-                WriteRecord(path, legacyPlan, true);
-                return legacyPlan;
-            }
-            int section = Array.IndexOf(lines, PublishSection);
-            int directories = Array.IndexOf(lines, NewDirectoriesSection);
-            if (section < FirstRecordField || directories <= section || lines[FormatLine] != TransactionFormat)
-                throw new SetupRejection(RejectionReason.InvalidMaintenance, path);
-            var publish = JournalNames(lines.Skip(section + 1).Take(directories - section - 1));
-            var newDirectories = Names(lines.Skip(directories + 1));
-            if (!newDirectories.IsSubsetOf(ParentDirectories(publish)))
-                throw new SetupRejection(RejectionReason.InvalidMaintenance, path);
-            return new Transaction(JournalNames(lines.Skip(FirstRecordField).Take(section - FirstRecordField)), publish, newDirectories);
+            return records.HasRecord(Path.Combine(root, OwnerFile));
         }
 
         void ValidateContents(string directory, string relative, HashSet<string> names)
@@ -220,9 +108,9 @@ namespace Hoodwin.Setup
             CheckFileLocation(marker);
             string recordedOwner = File.Exists(marker) ? File.ReadAllText(marker) : null;
             // A crash creating the marker can leave an empty directory or a partial marker.
-            if (cleaning && owner.StartsWith(recordedOwner ?? "", StringComparison.Ordinal) &&
+            if (cleaning && records.Owner.StartsWith(recordedOwner ?? "", StringComparison.Ordinal) &&
                 Directory.EnumerateFileSystemEntries(path).All(entry => entry == marker)) return;
-            if (recordedOwner != owner)
+            if (recordedOwner != records.Owner)
                 throw new SetupRejection(RejectionReason.ForeignOwner, path);
             ValidateContents(path, "", names);
         }
@@ -231,7 +119,7 @@ namespace Hoodwin.Setup
         {
             Directory.CreateDirectory(folder);
             using (var output = new StreamWriter(new FileStream(Path.Combine(folder, ScratchOwner), FileMode.CreateNew)))
-                output.Write(owner);
+                output.Write(records.Owner);
         }
 
         void Transfer(string source, string target, string name)
@@ -256,15 +144,6 @@ namespace Hoodwin.Setup
             catch (IOException ex) when ((ex.HResult & 0xffff) == currentDirectory ||
                 (ex.HResult & 0xffff) == sharingViolation || (ex.HResult & 0xffff) == lockViolation ||
                 (ex.HResult & 0xffff) == directoryNotEmpty) { }
-        }
-
-        static HashSet<string> ParentDirectories(IEnumerable<string> files)
-        {
-            var directories = Names(new string[0]);
-            foreach (string name in files)
-                for (string part = Path.GetDirectoryName(name); !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
-                    directories.Add(part);
-            return directories;
         }
 
         static void RemoveEmptyDirectories(string folder, IEnumerable<string> directories)
@@ -329,9 +208,6 @@ namespace Hoodwin.Setup
 
         void WriteRecord(string path, Transaction plan, bool replace)
         {
-            var lines = new[] { owner, TransactionFormat }.Concat(Sorted(plan.Retire))
-                .Concat(new[] { PublishSection }).Concat(Sorted(plan.Publish))
-                .Concat(new[] { NewDirectoriesSection }).Concat(Sorted(plan.NewDirectories));
             string temporary = Path.Combine(root, ".hoodwin-" + Guid.NewGuid().ToString("N") + ".tmp");
             bool created = false;
             try
@@ -339,7 +215,7 @@ namespace Hoodwin.Setup
                 using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     created = true;
-                    byte[] bytes = Encoding.UTF8.GetBytes(String.Join("\n", lines));
+                    byte[] bytes = Encoding.UTF8.GetBytes(records.EncodeTransaction(plan));
                     output.Write(bytes, 0, bytes.Length);
                     output.Flush(true);
                 }
@@ -347,6 +223,12 @@ namespace Hoodwin.Setup
                 else MoveFile(temporary, path);
             }
             finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        void MigrateLegacyRecord(string path, Transaction plan)
+        {
+            // Persist the recognized inventory before any move or cleanup can remove its identifying binary.
+            if (plan.Legacy) WriteRecord(path, plan, true);
         }
 
         void Finish(Transaction plan, IEnumerable<string> directories)
@@ -360,11 +242,12 @@ namespace Hoodwin.Setup
         internal void Recover()
         {
             OrdinaryPath(root);
-            var plan = ReadTransaction(journal);
-            var cleaning = ReadTransaction(cleanup);
+            var plan = records.ReadTransaction(journal, staged, previous);
+            var cleaning = records.ReadTransaction(cleanup, staged, previous);
             if (cleaning != null)
             {
                 if (plan != null) throw new SetupRejection(RejectionReason.InvalidMaintenance, root);
+                MigrateLegacyRecord(cleanup, cleaning);
                 ClearScratch(cleaning);
                 File.Delete(cleanup);
                 return;
@@ -374,6 +257,7 @@ namespace Hoodwin.Setup
                 RecoverLegacyScratch();
                 return;
             }
+            MigrateLegacyRecord(journal, plan);
             CheckScratch(previous, plan.Retire, false);
             CheckScratch(staged, plan.Publish, false);
             if (!Directory.Exists(previous) || (plan.Publish.Count != 0 && !Directory.Exists(staged)))
@@ -407,13 +291,12 @@ namespace Hoodwin.Setup
                 }
             }
             if (written.Count != incoming.Count) throw new SetupRejection(RejectionReason.InvalidPackage);
-            string marker = String.Join("\n", new[] { owner, InventoryFormat, remember ? "replace-all" : "ask" }.Concat(Sorted(incoming)));
-            File.WriteAllText(Path.Combine(staged, OwnerFile), marker);
+            File.WriteAllText(Path.Combine(staged, OwnerFile), records.EncodeInventory(incoming, remember));
         }
 
         void Apply(Transaction plan, Stream payload, bool remember)
         {
-            if (ReadRecord(journal) != null || ReadRecord(cleanup) != null)
+            if (records.HasRecord(journal) || records.HasRecord(cleanup))
                 throw new SetupRejection(RejectionReason.RecoverMaintenance, root);
             CheckAvailableScratch();
             // While extracting, interruption only requires scratch cleanup.
@@ -434,15 +317,15 @@ namespace Hoodwin.Setup
             if (payload == null) throw new ArgumentNullException("payload");
             OrdinaryPath(root);
             Directory.CreateDirectory(root);
-            var record = ReadRecord(Path.Combine(root, OwnerFile));
             bool remember;
-            var retire = InstalledFiles(record, out remember, false);
+            var installed = records.ReadInventory(false, out remember);
+            var retire = installed ?? Names(new string[0]);
             foreach (string name in Sorted(incoming))
             {
                 string path = Path.Combine(root, name);
                 CheckFileLocation(path);
                 if (retire.Contains(name) || !File.Exists(path)) continue;
-                if (record == null || (!remember && resolve == null))
+                if (installed == null || (!remember && resolve == null))
                     throw new SetupRejection(RejectionReason.OccupiedFile, path);
                 if (!remember)
                 {
@@ -469,18 +352,18 @@ namespace Hoodwin.Setup
 
         internal void PrepareRemoval()
         {
-            var record = ReadRecord(Path.Combine(root, OwnerFile));
-            if (record == null) throw new DirectoryNotFoundException(root);
             bool remember;
-            var retire = InstalledFiles(record, out remember, true);
+            var retire = records.ReadInventory(true, out remember);
+            if (retire == null) throw new DirectoryNotFoundException(root);
             foreach (string name in retire) CheckFileLocation(Path.Combine(root, name));
             Apply(new Transaction(retire, Names(new string[0]), Names(new string[0])), null, false);
         }
 
         internal void Commit()
         {
-            var plan = ReadTransaction(journal);
+            var plan = records.ReadTransaction(journal, staged, previous);
             if (plan == null) throw new SetupRejection(RejectionReason.InvalidMaintenance, journal);
+            MigrateLegacyRecord(journal, plan);
             Finish(plan, ParentDirectories(plan.Retire));
         }
     }

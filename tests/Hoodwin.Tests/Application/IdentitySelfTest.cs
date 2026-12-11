@@ -23,6 +23,14 @@ internal static class IdentitySelfTest
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("identity: " + name, pass);
+        const string ack = "HOODWIN_OK AbC\r\nHOODWIN_NAME \"  Fixture  Agent  \"";
+        Check("Codex, Hermes and OpenClaw accept the same trimmed two-line acknowledgement",
+            AgentIdentity.ParseAcknowledgement("  " + ack + "\r\n", "AbC") == "Fixture Agent");
+        Check("Gateway acknowledgement rejects a mismatched request ID, a third line and an invalid name",
+            AgentIdentity.ParseAcknowledgement(ack, "abc") == null &&
+            AgentIdentity.ParseAcknowledgement(ack + "\nextra", "AbC") == null &&
+            AgentIdentity.ParseAcknowledgement("HOODWIN_OK AbC\nHOODWIN_NAME \"bad\\u0001name\"", "AbC") == null &&
+            AgentIdentity.ParseAcknowledgement("HOODWIN_OK AbC\nHOODWIN_NAME 7", "AbC") == null);
         Check("Unicode names are normalized and bounded", AgentIdentity.Parse("HOODWIN_OK id\nHOODWIN_NAME \"  Астра  Лис  \"") == "Астра Лис" &&
             AgentIdentity.Validate(new string('A', 64)) != null && AgentIdentity.Validate(new string('A', 65)) == null);
         Check("legacy, malformed, multiline, control and duplicate metadata fall back", new[] {
@@ -35,10 +43,10 @@ internal static class IdentitySelfTest
         var services = new ServiceCoordinator(browser, servicePath);
         var store = new SettingsStore(Path.Combine(directory, "identity-settings.json"));
         store.Save(new() { ConversationId = Chat });
-        var user = new UserConversation(browser, Path.Combine(directory, "identity-user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "identity-user")));
         var processes = new Stage3SelfTest.FakeProcesses();
         using var controller = ControllerFixture.Create(browser, store, services: services, conversation: user,
-            games: new GameSessions(processes, Path.Combine(directory, "identity-games.json")), manageLifecycle: true);
+            games: new GameSessions(processes, Path.Combine(directory, "identity-games.json")));
         await controller.StartAsync();
         Check("startup obtains identity through one connection check", controller.CanContinue && !controller.GameReady &&
             controller.AgentName == "Астра" && browser.Services == 1 && user.History.Count == 0);
@@ -55,7 +63,7 @@ internal static class IdentitySelfTest
         var toast = new ResponseToast { Left = -2000 };
         try {
             window.Show(); window.UpdateLayout(); toast.Show();
-            toast.Present(user.History.Single(), false, "F9", 1920, 1080, controller.AgentName);
+            toast.Present(user.History.Single(), false, "F9", 1920, 1080, controller.AgentName, user.Buffer);
             Check("chat and popup display the name while preserving user labels and response text", Text(window).Contains("Nova") &&
                 Text(window).Contains("YOU") && Text(window).Contains("Line one\nLine two") && Text(toast).Contains("Nova · response complete") &&
                 Text(window).Contains(user.History.Single().Response));
@@ -67,7 +75,7 @@ internal static class IdentitySelfTest
             await controller.ReconnectAsync();
             await controller.AttachAsync(processes.Process);
             await controller.SendTextAsync("New attachment question"); window.UpdateLayout();
-            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName);
+            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName, user.Buffer);
             Check("fresh connection refreshes chat and popup labels", browser.Services == 3 && controller.AgentName == "Астра Fox" &&
                 Text(window).Contains("Астра Fox") && user.History.Any(turn => turn.AgentName == "Nova") && Text(toast).Contains("Астра Fox · response complete"));
             await controller.MonitorAsync();
@@ -78,7 +86,7 @@ internal static class IdentitySelfTest
             await controller.SendTextAsync("Literal name question"); window.UpdateLayout();
             Check("name markup is rendered literally", Text(window).Contains("<Astra & Fox>"));
             Render(window, Path.Combine(directory, "identity-chat.png"));
-            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName);
+            toast.Present(user.History.Last(), false, "F9", 1920, 1080, controller.AgentName, user.Buffer);
             Render(toast, Path.Combine(directory, "identity-toast.png"));
             Check("another conversation and a fresh coordinator cannot reuse the old name", services.NameFor("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") == "ChatGPT" &&
                 new ServiceCoordinator(browser, servicePath).NameFor(Chat) == "ChatGPT" && !File.ReadAllText(servicePath).Contains("Астра"));
@@ -171,8 +179,8 @@ internal static class IdentitySelfTest
         catch (IOException ex) { oldReceiptRefused = ex.Message.Contains("inactive_operation"); }
         check("old identity receipt cannot reread history or resend", oldReceiptRefused && await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.clicks===1&&window.oldReads===0") == "true");
         await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.nameLine='HOODWIN_NAME \"Nova\"'");
-        var second = await Exchange("game");
-        check("native game response updates identity from its own message ID", second.AgentName == "Nova" && second.MessageId != first.MessageId);
+        var second = await Exchange("connection");
+        check("a later connection response updates identity from its own message ID", second.AgentName == "Nova" && second.MessageId != first.MessageId);
         await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.nameLine=''");
         check("native legacy acknowledgement still completes", (await Exchange("connection")).AgentName == null);
         await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.noAck=true");
@@ -193,7 +201,7 @@ internal static class IdentitySelfTest
             "window.__hoodwinActiveExchange === undefined && window.__hoodwinResponseMedia === undefined") == "true");
         await core.ExecuteScriptAsync("window.noAck=false;window.nameLine='HOODWIN_NAME \"Astra\"'");
         var services = new ServiceCoordinator(browser, Path.Combine(directory, "web-handshake.json"));
-        var verified = await services.VerifyAsync(Chat, null, timeout.Token, requireName: true);
+        var verified = await services.VerifyAsync(Chat, timeout.Token);
         var submitted = JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(
             "document.querySelector('main').lastElementChild.querySelector('[data-message-author-role=user]').innerText"));
         check("WebView delivers the complete Hoodwin handshake and accepts the matching reply",

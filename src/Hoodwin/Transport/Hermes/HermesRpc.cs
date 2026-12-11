@@ -7,15 +7,6 @@ internal sealed class HermesRefusal(string method, string reason) : LocalizedIOE
     public string Reason { get; } = reason;
 }
 
-internal static class HermesJson
-{
-    public static JsonElement Member(this JsonElement value, string key) =>
-        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var field) ? field : default;
-    public static long? Number(this JsonElement value, string key) =>
-        value.Member(key) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt64(out var n) ? n : null;
-    public static bool Flag(this JsonElement value, string key) => value.Member(key).ValueKind == JsonValueKind.True;
-}
-
 // One reader per socket. Dispatch on the controller's synchronization context in wire order.
 internal sealed class HermesRpc : IDisposable
 {
@@ -83,22 +74,14 @@ internal sealed class HermesRpc : IDisposable
         {
             while (!lifetime.IsCancellationRequested)
             {
-                using var frame = new MemoryStream();
-                ValueWebSocketReceiveResult part;
-                do
-                {
-                    part = await socket.ReceiveAsync(chunk.AsMemory(), lifetime.Token);
-                    if (part.MessageType != WebSocketMessageType.Text || frame.Length + part.Count > MaxFrameBytes)
-                        throw UiMessage.Resource("HermesBadSocket").AsException(text => new IOException(text));
-                    frame.Write(chunk, 0, part.Count);
-                } while (!part.EndOfMessage);
-                using var document = JsonDocument.Parse(frame.GetBuffer().AsMemory(0, (int)frame.Length));
+                var frame = await WebSocketMessage.ReadAsync(socket, chunk, MaxFrameBytes, "HermesBadSocket", lifetime.Token);
+                using var document = frame.Document;
                 var data = document.RootElement;
                 if (data.Field("method") == "event")
                 {
                     var ev = data.GetProperty("params");
                     if (ev.Field("type") == "gateway.ready") ready.TrySetResult(ev.GetProperty("payload").Clone());
-                    else Event?.Invoke(ev, (int)frame.Length);
+                    else Event?.Invoke(ev, frame.ByteCount);
                 }
                 else if (data.Number("id") is long id && calls.TryGetValue(id, out var call))
                     call.TrySetResult(data.Clone());

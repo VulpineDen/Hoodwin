@@ -14,7 +14,7 @@ internal static class ScrollSelfTest
         const string chatId = "12345678-1234-1234-1234-123456789abc";
         var setup = new Stage3SelfTest.FakeBrowser(); var transport = new StreamingBrowser();
         var store = new SettingsStore(Path.Combine(directory, "scroll-settings.json")); store.Save(new() { ConversationId = chatId });
-        var user = new UserConversation(transport, Path.Combine(directory, "scroll-user.json"));
+        var user = new UserConversation(transport, TestProfile.Create(Path.Combine(directory, "scroll-user")));
         var processes = new Stage3SelfTest.FakeProcesses();
         using var controller = ControllerFixture.Create(setup, store, conversation: user,
             services: new ServiceCoordinator(setup, Path.Combine(directory, "scroll-service.json")),
@@ -110,7 +110,7 @@ internal static class ScrollSelfTest
             var browser = new Stage3SelfTest.FakeBrowser();
             var store = new SettingsStore(Path.Combine(root, "settings.json"));
             store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = enabled });
-            var user = new UserConversation(browser, Path.Combine(root, "user.json"));
+            var user = new UserConversation(browser, TestProfile.Create(root));
             var processes = new Stage3SelfTest.FakeProcesses();
             using var controller = ControllerFixture.Create(browser, store, conversation: user,
                 services: new ServiceCoordinator(browser, Path.Combine(root, "service.json")),
@@ -237,20 +237,28 @@ internal static class ScrollSelfTest
                 bool initialPlacementEnded = tailY != null && TailY() is { } afterY && Math.Abs(afterY - tailY.Value) < 2 && scroll.ScrollableHeight - scroll.VerticalOffset > 2;
                 var boundary = user.History[14]; list.ReadTurn(boundary); await Settle();
                 double? BoundaryY() => MemorySelfTest.Visuals(list).OfType<TurnView>().FirstOrDefault(v => ReferenceEquals(v.DataContext, boundary))?.TranslatePoint(new(), list).Y;
-                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + BoundaryY()!.Value - 32); window.UpdateLayout();
-                var beforePageY = BoundaryY(); await Settle();
+                scroll.ScrollToTop();
+                window.UpdateLayout(); await Settle();
+                var beforePageY = BoundaryY();
+                int beforeCount = list.Items.Count;
+                list.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, 120) {
+                    RoutedEvent = System.Windows.Input.Mouse.PreviewMouseWheelEvent
+                });
+                await Settle();
                 check($"restored history: older page keeps the visible text anchor (before={beforePageY:F2}, after={BoundaryY():F2})",
+                    beforeCount < user.History.Count && list.Items.Count == Math.Min(beforeCount + DurableHistory.PageSize, user.History.Count) &&
                     beforePageY != null && BoundaryY() is { } pageY && Math.Abs(pageY - beforePageY.Value) < 2 && user.History.Count(t => t.TextResident) >= 11);
                 list.ReadTurn(user.History[12]); await Settle(); var offset = scroll.VerticalOffset;
                 window.Hide(); window.Show(); window.UpdateLayout(); await Settle();
                 user.RefreshPresentation(); await Settle();
                 check($"restored history: initial placement ends and later reopen retains the older reading position ({placementTrace}, ended={initialPlacementEnded}, offset={offset:F2}, reopened={scroll.VerticalOffset:F2}, bottom={scroll.ScrollableHeight:F2}, resident={user.History.Count(t => t.TextResident)})", initialPlacementEnded && Math.Abs(scroll.VerticalOffset - offset) < 2 && scroll.ScrollableHeight - offset > 100);
-                using var settings = new PreferencesForm(controller);
+                using var settingsShortcuts = new OverlayHotkeys();
+                using var settings = new PreferencesForm(controller, settingsShortcuts);
                 var option = LauncherChecks.PreferencesContent(settings).AutoScroll;
                 option.IsChecked = true; await Settle();
                 check("auto-scroll: global control synchronizes chat and saves the existing preference", checkbox.IsChecked == true && store.Load().ChatAutoScrollEnabled && scroll.ScrollableHeight - scroll.VerticalOffset < 2);
                 window.Hide(); checkbox.IsChecked = false;
-                using var reopenedSettings = new PreferencesForm(controller);
+                using var reopenedSettings = new PreferencesForm(controller, settingsShortcuts);
                 window.Show(); await Settle();
                 check("auto-scroll: chat synchronizes existing and newly opened settings and persists off", option.IsChecked == false && LauncherChecks.PreferencesContent(reopenedSettings).AutoScroll.IsChecked == false && !new SettingsStore(Path.Combine(root, "settings.json")).Load().ChatAutoScrollEnabled && checkbox.IsChecked == false);
             } finally { window.Close(); }
@@ -263,7 +271,7 @@ internal static class ScrollSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         store.Save(new() { ConversationId = chatId, SaveHistoryEnabled = true, ChatAutoScrollEnabled = false });
-        var user = new UserConversation(browser, Path.Combine(root, "user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(root));
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 40; i++) user.Buffer.Add(new("short-" + i, chatId, "Q " + i) { Complete = true, Response = "A " + i });
@@ -314,9 +322,9 @@ internal static class ScrollSelfTest
             var stalePage = user.Buffer.LoadTextAsync(user.History.First(t => !t.TextResident), CancellationToken.None);
             await user.ClearSavedHistoryAsync();
             try { await stalePage; } catch (Exception ex) when (ex is IOException or InvalidDataException) { /* Deletion may win the file-read race. */ }
-            await user.Buffer.LoadTextAsync(oldest, CancellationToken.None); await user.SaveHistoryAsync(); await user.BeginSessionAsync();
+            await user.Buffer.LoadTextAsync(oldest, CancellationToken.None); await user.SessionHistory.SaveHistoryAsync(); await user.BeginSessionAsync();
             check("restored history: clearing discards resident and deferred history without restoring or saving it again",
-                await user.SavedHistorySizeAsync() == 0 && oldest.Text == "" && oldest.ArchiveSource == null && oldest.TextFile == null && user.History.Count == 0 && user.Buffer.Images.Count == 0);
+                await user.SessionHistory.SavedHistorySizeAsync() == 0 && oldest.Text == "" && oldest.ArchiveSource == null && oldest.TextFile == null && user.History.Count == 0 && user.Buffer.Images.Count == 0);
         } finally { window.Close(); }
     }
     internal sealed class StreamingBrowser : IUserBrowser

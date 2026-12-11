@@ -23,7 +23,7 @@ internal sealed class HoodwinApplication : ApplicationContext
             services: new ServiceCoordinator(providers, Path.Combine(storage.Recovery, "service-journal.json")),
             games: new GameSessions(processes, Path.Combine(storage.Recovery, "game-sessions.json")),
             conversation: new UserConversation(providers, storage),
-            manageLifecycle: true, startupTiming: timing, profile: storage);
+            startupTiming: timing, profile: storage);
         var menu = new ContextMenuStrip();
         var openItem = menu.Items.Add(UiLanguage.Get("OpenHoodwin"), null, (_, _) => ShowSettings());
         overlayItem = new ToolStripMenuItem(UiLanguage.Get("OverlayOn")) { CheckOnClick = false };

@@ -17,6 +17,8 @@
     <Version>1.0.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RestorePackagesPath>../../.cache/nuget</RestorePackagesPath>
+    <!-- The SDK runtime asset supplies the x64 loader, including its entry in Hoodwin.deps.json. -->
+    <WebView2NeverCopyLoaderDllToOutputDirectory Condition="'$(HoodwinX64Package)' == 'true'">true</WebView2NeverCopyLoaderDllToOutputDirectory>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Link="%(Filename)%(Extension)"
@@ -31,11 +33,16 @@
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js;Transport/Scripts/SignOut.js"
+    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js;Transport/Scripts/MessageProjection.js;Transport/Scripts/SignOut.js"
                       LogicalName="Hoodwin.%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup><Reference Remove="@(Reference)" Condition="$([System.String]::Copy('%(Reference.Identity)').EndsWith('Microsoft.Web.WebView2.Wpf.dll'))" /></ItemGroup>
+  </Target>
+  <Target Name="SelectPackagedWebViewLoader" AfterTargets="ResolvePackageAssets" Condition="'$(HoodwinX64Package)' == 'true'">
+    <ItemGroup>
+      <RuntimeTargetsCopyLocalItems Remove="$(NuGetPackageRoot)\microsoft.web.webview2\*\runtimes\win-arm64\native\WebView2Loader.dll;$(NuGetPackageRoot)\microsoft.web.webview2\*\runtimes\win-x86\native\WebView2Loader.dll" />
+    </ItemGroup>
   </Target>
   <Target Name="BuildHdrCapture" Inputs="Capture/Native/Capture.cpp;../../scripts/build-capture.ps1" Outputs="$(IntermediateOutputPath)native/HdrCaptureNative.dll">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/build-capture.ps1&quot; -OutputDirectory &quot;$(IntermediateOutputPath)native&quot; -Toolset &quot;$(HoodwinCaptureToolset)&quot;" />

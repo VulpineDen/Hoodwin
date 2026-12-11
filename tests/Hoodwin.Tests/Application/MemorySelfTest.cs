@@ -10,7 +10,7 @@ internal static class MemorySelfTest
     {
         void Check(string name, bool pass) => check("memory: " + name, pass);
         var browser = new Stage3SelfTest.FakeBrowser();
-        using var user = new UserConversation(browser, Path.Combine(directory, "memory-user.json"), new(30_000, 20_000, 4_000_000));
+        using var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "memory-user")), new(30_000, 20_000, 4_000_000));
         for (int i = 0; i < 12; i++) user.Buffer.Add(Turn(i, 2000));
         await user.Buffer.TrimAsync();
         Check("text spills to low watermark with stable ordered identities", user.Buffer.TextBytes <= 15_000 && user.History.Count == 12 &&
@@ -68,7 +68,7 @@ internal static class MemorySelfTest
             Check("disk quota retains resident content and stops growth", quota.Notice != null && quota.Turns.All(t => t.TextResident));
         }
         await user.EndSessionAsync();
-        Check("session boundary clears RAM and owned spill files", user.History.Count == 0 && !Directory.EnumerateFiles(Path.Combine(directory, "memory-user.json.history"), "*", SearchOption.AllDirectories).Any());
+        Check("session boundary clears RAM and owned spill files", user.History.Count == 0 && !Directory.EnumerateFiles(TestProfile.Create(Path.Combine(directory, "memory-user")).HistorySpill, "*", SearchOption.AllDirectories).Any());
 
         var leaseRoot = Path.Combine(directory, "orphan-history");
         using (var live = new SessionHistoryStore(leaseRoot, 1_000_000)) {
@@ -80,12 +80,12 @@ internal static class MemorySelfTest
         }
 
         var pendingBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
-        var pendingPath = Path.Combine(directory, "pending-memory.json");
-        using (var pending = new UserConversation(pendingBrowser, pendingPath)) {
+        var pendingProfile = TestProfile.Create(Path.Combine(directory, "pending-memory"));
+        using (var pending = new UserConversation(pendingBrowser, pendingProfile)) {
             var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None, new(Game: "fixture-game"));
             await Task.Delay(30); var id = pending.Pending?.Id;
             await pending.EndSessionAsync();
-            Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingPath));
+            Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingProfile.UserJournal));
             pendingBrowser.Release.TrySetResult(true); await sending;
             Check("late completion is discarded without resending into the next session", pending.Pending == null && pending.History.Count == 0 && pendingBrowser.Sends == 1);
         }
@@ -174,7 +174,7 @@ internal static class MemorySelfTest
     {
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "memory-window-settings.json")); store.Save(new() { ConversationId = Chat });
-        var user = new UserConversation(browser, Path.Combine(directory, "memory-window-user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "memory-window-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 600; i++) user.Buffer.Add(Turn(i, 50_000));
@@ -230,7 +230,7 @@ internal static class MemorySelfTest
             return await Task.Run(() => SessionHistoryStore.ReadImageBytes(file));
         }
         var browser = new Stage3SelfTest.FakeBrowser();
-        var user = new UserConversation(browser, Path.Combine(directory, "deferred-user.json"), readImage: Read);
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "deferred-user")), readImage: Read);
         using var controller = ControllerFixture.Create(browser, settings, conversation: user);
         await controller.StartAsync();
         await controller.SetHistoryMemoryAsync(500, 1024);

@@ -10,44 +10,8 @@ internal sealed partial class SetupController
     internal CodexModelChoice? ChatModelChoice => ChatModelChannel is { } channel
         ? Settings.CodexChatModels.GetValueOrDefault(Settings.Scope.AccountOrEndpoint + "/" + channel.ThreadId) ??
             (channel.CurrentModel is { } model ? new(model, channel.CurrentEffort) : null) : null;
-    internal bool CanChooseChatModel => (!_launcherOwnsSelection || CanEditDestination) &&
-        ChatModelChannel != null && !Busy && !HasPendingComposerWork && services?.Pending == null && !_reconnecting;
     internal string? VerifiedAgentName => HandshakeReady ? services?.NameFor(Settings.ConversationId) : null;
     internal CodexChannel? PickerModelChannel => PickerReady ? _pickerChannel as CodexChannel : null;
-
-    CancellationTokenSource? _codexLogin;
-    internal void CancelCodexLogin()
-    {
-        if (_codexLogin == null) return;
-        _codexLogin.Cancel();
-        _pickerOperation?.Cancel();
-    }
-
-    async Task SignInCodexAsync(CodexProvider local, IDestinationChannel channel)
-    {
-        using var login = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _codexLogin = login;
-        try
-        {
-            await local.Cli.LoginAsync(login.Token);
-            login.Token.ThrowIfCancellationRequested();
-            await channel.ReleaseAsync(login.Token);
-            login.Token.ThrowIfCancellationRequested();
-            await LoadPickerAsync(local, channel, local.DefaultScope);
-            login.Token.ThrowIfCancellationRequested();
-            if (!PickerReady && !PickerFailed)
-                PickerSignInFailed(channel, UiMessage.Resource("CodexLoggedOut"));
-        }
-        catch (OperationCanceledException) when (login.IsCancellationRequested)
-        {
-            if (channel == _pickerChannel)
-            {
-                PickerSignInCancelled = true;
-                PickerSignInFailed(channel, UiMessage.Resource("CodexLoginCancelled"));
-            }
-        }
-        finally { _codexLogin = null; SigningIn = false; }
-    }
 
     internal CodexModelChoice? PickerChoice(string? id)
     {
@@ -68,32 +32,6 @@ internal sealed partial class SetupController
         return channel.DefaultChoice;
     }
 
-    internal async Task SetChatModelAsync(CodexModelChoice choice)
-    {
-        if (!CanChooseChatModel || ChatModelChannel is not { } channel || channel.FindModel(choice.Model) is not { } model ||
-            choice.Effort != null && !model.Efforts.Contains(choice.Effort) || choice == ChatModelChoice) return;
-        var checkName = model.Name != ChatModelChoice?.Model;
-        using (var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
-        {
-            operation.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
-            _operation = operation;
-            Changed?.Invoke();
-            try
-            {
-                await channel.UpdateModelAsync(choice, operation.Token);
-                operation.Token.ThrowIfCancellationRequested();
-                ApplySettings(Settings.WithCodexChoice(Settings.Scope.AccountOrEndpoint, Settings.ConversationId, choice));
-            }
-            catch (OperationCanceledException) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
-            {
-                ConnectionFailed(ConnectionState.Error, UiMessage.WithDetail("CodexModelApply", ex));
-                return;
-            }
-            finally { FinishOperation(); }
-        }
-        if (checkName && !_reconnecting && !_preparingExit) await StartConnectionAsync();
-    }
     void CliChanged() => Changed?.Invoke();
 
     public async Task SelectExecutableAsync(string path, bool inPicker)

@@ -17,9 +17,9 @@ internal static class OpenClawChecks
             var web = new LifecycleSelfTest.FakeBrowser();
             var providers = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()),
                 new OpenClawProvider(new(directory)));
-            feed = clock.Open(providers, Path.Combine(directory, "user.json"));
+            feed = clock.Open(providers, TestProfile.Create(directory));
             return new(providers, store, new ServiceCoordinator(providers, Path.Combine(directory,"service.json")),
-                new GameSessions(processes, Path.Combine(directory,"game.json")), feed, manageLifecycle: true);
+                new GameSessions(processes, Path.Combine(directory,"game.json")), feed);
         }
         var controller = Make(out var feed);
         void Require(string name, bool pass)
@@ -29,7 +29,7 @@ internal static class OpenClawChecks
         int Sends() => gateway.Count("chat.send");
         async Task Browse(ProviderScope scope)
         {
-            if (!controller.ChatPickerOpen) await controller.OpenChatPickerAsync();
+            if (controller.CanDisconnect) await controller.DisconnectAsync();
             await controller.BrowseAsync(scope);
         }
         try
@@ -37,8 +37,7 @@ internal static class OpenClawChecks
             Require("Only TLS or a cleartext loopback address is accepted", OpenClawAccess.Endpoint("ws://remote.invalid") == null &&
                 OpenClawAccess.Endpoint("wss://remote.invalid/path") != null && OpenClawAccess.Endpoint("ws://[::1]:18789") != null &&
                 OpenClawAccess.Endpoint("wss://user:pass@remote.invalid") == null && OpenClawAccess.Endpoint("wss://remote.invalid/?token=x") == null);
-            await controller.StartAsync();
-            await controller.AttachAsync(processes.Process);
+            await controller.StartAsync(browseOnly: true);
             new OpenClawAccess(directory).SaveCredential(gateway.Url, "bootstrapToken", "old-fixture-bootstrap");
             gateway.Mode = "needs-pair"; await Browse(target);
             Require("An unpaired device receives actionable authorization status", controller.PickerSignInRequired && controller.PickerMessage.Contains("Approve"));
@@ -59,15 +58,15 @@ internal static class OpenClawChecks
             gateway.Mode = "no-agents"; await Browse(target);
             Require("A formerly visible agent cannot select or create a chat from an empty roster", !controller.PickerReady && controller.PickerMessage.Contains("no visible agents"));
             gateway.Mode = "no-create"; await Browse(target);
-            await controller.NewChatAsync();
+            await controller.ConnectFromLauncherAsync(true, "");
             Require("No creation capability still allows browsing writable sessions", controller.PickerReady && controller.ChatPickerOpen && gateway.Count("sessions.create") == 0);
             gateway.Mode = ""; await Browse(target with { AgentId = "alpha" });
             Require("Agent-scoped global key retains the physical ID", controller.PickerChats.Single() is { Id: "global", BackingSessionId: "physical-a" });
             await controller.CloseChatPickerAsync();
-            Require("Cancelling browse preserves active provider and game without any OpenClaw send", controller.Games!.Current != null && !controller.Settings.Scope.Equals(target) && Sends() == 0);
+            Require("Cancelling browse keeps the saved provider and sends no OpenClaw message", controller.Games!.Current == null && !controller.Settings.Scope.Equals(target) && Sends() == 0);
             await Browse(target);
             Require("Second agent has its own global session", controller.PickerChats.Single().BackingSessionId == "physical-b");
-            await controller.SelectAsync("global");
+            await controller.ConnectFromLauncherAsync(false, "global");
             Require("Confirmed change verifies the agent and detaches the game", controller.HandshakeStatus == "Verified · Fixture Claw" &&
                 controller.Settings.OpenClawSessionId == "physical-b" && controller.Games.Current == null && Sends() == 1);
             await controller.AttachAsync(processes.Process);
@@ -149,7 +148,7 @@ internal static class OpenClawChecks
 
             gateway.Mode = "folder-errors-image";
             var crossed = await clock.SendAcrossDeadlineAsync(feed, () => controller.SendTextAsync("Read scoped image failure reasons"));
-            if (clock.Supported) Require("Confirmed media can finish after the generation deadline", crossed && feed.History.Last().Failure == null);
+            Require("Confirmed media can finish after the generation deadline", crossed && feed.History.Last().Failure == null);
             var gallery = feed.History.Last();
             string?[] reasons = ["Image unavailable · OpenClaw HTTP 404 · Outside allowed folders",
                 "Image unavailable · OpenClaw HTTP 404 · File not found in this session", "Image unavailable · OpenClaw HTTP 403 · Access denied for this session",
@@ -162,8 +161,9 @@ internal static class OpenClawChecks
                 Complete = true, Response = gallery.Response, ResponseImages = gallery.ResponseImages
             };
             await archive.SaveAsync(feed.Buffer, [archived]);
+            using var restored = await ArchivedTurnsFixture.LoadAsync(archive, 1);
             Require("Each OpenClaw explanation survives reopening the saved gallery",
-                (await archive.RestoreAsync(1)).Single().ResponseImages.Select(i => i.UnavailableReason).SequenceEqual(reasons));
+                restored.Turns.Single().ResponseImages.Select(i => i.UnavailableReason).SequenceEqual(reasons));
 
             gateway.Mode = "attachment-errors-image";
             await controller.SendTextAsync("Read structured attachment errors");
@@ -202,14 +202,14 @@ internal static class OpenClawChecks
             await Browse(target with { AgentId = "alpha" });
             int abortCount = gateway.Count("chat.abort");
             gateway.Mode = "late";
-            await controller.SelectAsync("global");
+            await controller.ConnectFromLauncherAsync(false, "global");
             await inFlight;
             Require("Confirming another agent with the same key preserves the interrupted fragment, ignores its late final and detaches",
                 controller.VerifiedAgentName == "Fixture Claw" && controller.Settings.OpenClawSessionId == "physical-a" && controller.Games.Current == null &&
-                interrupted.Response == "Owned" && interrupted.Failure == OrdinaryTurnFailure.ObservationInterrupted &&
+                interrupted.Response == "Owned" &&
                 gateway.Count("chat.abort") == abortCount && gateway.Calls.Count(c => c.Method == "chat.send" && c.Args.Field("message")!.EndsWith("switch during reply")) == 1);
             gateway.Mode = "";
-            await Browse(target); await controller.SelectAsync("global");
+            await Browse(target); await controller.ConnectFromLauncherAsync(false, "global");
             await controller.AttachAsync(processes.Process);
             gateway.Mode = "lost-send"; before = Sends(); await controller.SendTextAsync("once");
             Require("A lost acknowledgement fails once", feed.History.Last().Failure != null && Sends() == before + 1);
@@ -217,7 +217,7 @@ internal static class OpenClawChecks
             Require("Reconnect uses a fresh handshake and never replays an ordinary send", controller.VerifiedAgentName == "Fixture Claw" &&
                 gateway.Calls.Count(c => c.Method == "chat.send" && c.Args.Field("message")?.EndsWith(" once") == true) == 1);
 
-            await Browse(target); await controller.NewChatAsync(reasoningEffort: "high");
+            await Browse(target); await controller.ConnectFromLauncherAsync(true, "", gatewayEffort: "high");
             var creation = gateway.Calls.Single(c => c.Method == "sessions.create").Args;
             Require("Explicit new-chat reasoning sets only the advertised level and inherits the administrator's model",
                 creation.Field("thinkingLevel") == "high" && creation.Member("model").ValueKind == JsonValueKind.Undefined);
@@ -228,7 +228,7 @@ internal static class OpenClawChecks
             Require("Introduction precedes the separate handshake; both remain outside the feed", prompts.Length == 2 &&
                 prompts[0] == "This chat is dedicated to Hoodwin.\nSuggested title: Hoodwin Chat.\nReply only with OK." &&
                 IdentitySelfTest.AsksForAssistantName(prompts[1]));
-            await Browse(target); gateway.Mode = "bad-ack"; await controller.NewChatAsync();
+            await Browse(target); gateway.Mode = "bad-ack"; await controller.ConnectFromLauncherAsync(true, "");
             var second = store.Load();
             Require("A second namesake is distinct and a failed handshake retains its ID", second.OpenClawSessionId != first.OpenClawSessionId &&
                 second.ConversationId != first.ConversationId && !controller.HandshakeStatus.StartsWith("Verified") && gateway.Count("sessions.create") == 2);
@@ -270,26 +270,28 @@ internal static class OpenClawChecks
             gateway.Sessions[("beta",second.ConversationId!)] = "replaced-before-connect";
             await controller.DisconnectAsync(); before = Sends(); await controller.ConnectAsync();
             Require("Rotation before the handshake blocks sending", controller.State == ConnectionState.Unavailable && Sends() == before);
-            await Browse(target); await controller.SelectAsync(second.ConversationId!);
+            await Browse(target); await controller.ConnectFromLauncherAsync(false, second.ConversationId!);
             Require("Reselecting the same key explicitly binds the replacement", controller.Settings.OpenClawSessionId == "replaced-before-connect" && controller.VerifiedAgentName == "Fixture Claw");
             await controller.AttachAsync(processes.Process);
             gateway.Mode = "rotate-on-send"; before = Sends(); await controller.SendTextAsync("trigger reset");
             Require("Rotation on the triggering send fails once and requires reselection", Sends() == before + 1 && feed.History.Last().Failure != null &&
                 feed.History.Last().Response == "" && controller.Settings.OpenClawSessionId == "replaced-before-connect" && controller.State == ConnectionState.Unavailable);
             gateway.Mode = "";
-            await Browse(target); await controller.SelectAsync(second.ConversationId!);
+            await Browse(target); await controller.ConnectFromLauncherAsync(false, second.ConversationId!);
             await controller.DisconnectAsync();
             gateway.Mode = "rotate-first-handshake"; before = Sends(); await controller.ConnectAsync();
             Require("Rotation during the first handshake blocks verification and makes explicit reselection available",
                 controller.State == ConnectionState.Unavailable && controller.CanOpenChatPicker && Sends() == before + 1 &&
                 controller.Settings.OpenClawSessionId == "rotate-on-send" && !controller.HandshakeStatus.StartsWith("Verified"));
             gateway.Mode = "";
-            await Browse(target); await controller.SelectAsync(second.ConversationId!);
+            await Browse(target); await controller.ConnectFromLauncherAsync(false, second.ConversationId!);
             Require("Reselecting after a first-send rotation retires the old service receipt and starts one fresh handshake",
                 controller.VerifiedAgentName == "Fixture Claw" && controller.Settings.OpenClawSessionId == "rotate-first-handshake" && Sends() == before + 2);
-            gateway.Mode = "lost-create"; await Browse(target); var created = gateway.Count("sessions.create"); await controller.NewChatAsync();
+            gateway.Mode = "lost-create"; await Browse(target); var created = gateway.Count("sessions.create"); await controller.ConnectFromLauncherAsync(true, "");
             gateway.Mode = ""; await controller.ConnectAsync();
-            Require("Uncertain creation never creates a second session on reconnect", gateway.Count("sessions.create") == created + 1 && !controller.HandshakeStatus.StartsWith("Verified"));
+            Require("Reconnect after uncertain creation uses the last confirmed physical session without creating another",
+                gateway.Count("sessions.create") == created + 1 && controller.Settings.ConversationId == second.ConversationId &&
+                controller.Settings.OpenClawSessionId == "rotate-first-handshake" && controller.VerifiedAgentName == "Fixture Claw");
             Require("Browsing and subscription request metadata only; no history API or initial snapshot", gateway.Calls.All(c => c.Method != "chat.history" && c.Method != "sessions.get" &&
                 c.Args.Member("initialHistory").ValueKind == JsonValueKind.Undefined && !c.Args.Flag("includeLastMessage") && !c.Args.Flag("includeDerivedTitles")));
             Require("OpenClaw discovery, selection and creation never request a model catalog or submit a model", gateway.Count("models.list") == 0 &&

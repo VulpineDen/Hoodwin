@@ -77,9 +77,9 @@ internal static class ChatGptReplyImageChecks
             ");setTimeout(()=>document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(reply[later..]) + "),900)}");
         var server = new MediaServer(media);
         using var client = new HttpClient(server);
-        var journal = Path.Combine(directory, "reply-image-history", "journal.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
-        using (var feed = new UserConversation(host, journal, imageClient: client))
+        var fixtureDirectory = Path.Combine(directory, "reply-image-history");
+        var profile = TestProfile.Create(fixtureDirectory);
+        using (var feed = new UserConversation(host, profile, imageClient: client))
         {
             await feed.SendAsync(chat, Prompt, token, new HistoryOrigin("ChatGPT Web", Game: "Image check"));
             var turn = feed.History.Single();
@@ -101,7 +101,7 @@ internal static class ChatGptReplyImageChecks
             await CheckChatAndViewer(feed, directory, 1, check, Link);
         }
         var reads = server.Requests.Count;
-        var restoreReport = Path.Combine(Path.GetDirectoryName(journal)!, "restart");
+        var restoreReport = Path.Combine(fixtureDirectory, "restart");
         var launch = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden };
         if (Path.GetFileNameWithoutExtension(launch.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
@@ -144,9 +144,9 @@ internal static class ChatGptReplyImageChecks
 
     internal static async Task RestoreAsync(string directory, Action<string, bool> check)
     {
-        var journal = Path.Combine(Path.GetDirectoryName(directory)!, "journal.json");
+        var profile = TestProfile.Create(Path.GetDirectoryName(directory)!);
         var fake = new Stage3SelfTest.FakeBrowser();
-        using var feed = new UserConversation(fake, journal);
+        using var feed = new UserConversation(fake, profile);
         await feed.BeginSessionAsync();
         var turn = feed.History.Single();
         await feed.Buffer.LoadTextAsync(turn, CancellationToken.None);

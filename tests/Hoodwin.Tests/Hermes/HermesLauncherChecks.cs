@@ -21,8 +21,9 @@ internal static partial class LauncherChecks
         var providers = new ProviderCatalog(new ChatGptProvider(browser, browser, () => browser), new HermesProvider(access));
         using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
             new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
-            new UserConversation(providers, Path.Combine(root, "feed.json")), manageLifecycle: true);
-        using var window = new LauncherForm(controller, () => { });
+            new UserConversation(providers, TestProfile.Create(root)));
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts);
         window.Show();
         var host = window.Controls.OfType<ElementHost>().Single();
         var view = (LauncherView)host.Child;
@@ -220,7 +221,10 @@ internal static partial class LauncherChecks
                 gateway.BrowserLogins == 1);
             var failed = final!.Images[0];
             var images = new ResponseImagesView(300);
-            images.Present([new ResponseImage(failed.Id, failed.State) { UnavailableReason = failed.UnavailableReason }], provider: "Hermes");
+            var unavailable = new ResponseImage(failed.Id, failed.State) { UnavailableReason = failed.UnavailableReason };
+            using var imageBuffer = new HistoryBuffer(Path.Combine(root, "unavailable-slot"));
+            imageBuffer.Add(new("failed-image", "fixture", "") { ResponseImages = [unavailable], Complete = true });
+            images.Present([unavailable], imageBuffer.Images, "Hermes");
             images.Measure(new System.Windows.Size(120, double.PositiveInfinity));
             images.Arrange(new System.Windows.Rect(images.DesiredSize));
             var slot = images.Children.OfType<HistoryImageSlot>().Single();
@@ -229,6 +233,7 @@ internal static partial class LauncherChecks
             check("a narrow chat slot wraps and displays the full server detail",
                 caption.Text == "Image unavailable · Hermes HTTP 403 · Path outside media roots" &&
                 caption.ActualHeight > 34 && slot.ActualHeight >= caption.ActualHeight);
+            images.Clear();
         }
 
         check("Hermes reads public model capabilities without sending the dashboard credentials",
@@ -342,7 +347,7 @@ internal static partial class LauncherChecks
         check("The new Hermes chat shows its own handshake name", view.CardState.Text == "Assistant · Nova");
         check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
             gateway.Level("beta", "gui") == "high" && gateway.Level("beta", "cli") == "low" &&
-            store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
+            store.Load().ConversationId == "gui" && !controller.CanEditDestination);
         Logout();
         await SignedOut();
         check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&

@@ -60,9 +60,7 @@ internal sealed class HermesTurn(HermesChannel channel, HermesAccess access, Ser
             if (request.Kind == "user" && update != null)
                 await HermesResponseImages.PublishAsync(answer, access, new Uri(request.Scope.AccountOrEndpoint), update, token);
             if (request.Kind is "user" or "introduction") return new(Sid, id);
-            var lines = answer.Trim().Replace("\r\n", "\n").Split('\n');
-            const int HandshakeLines = 2;
-            if (lines.Length != HandshakeLines || lines[0] != "HOODWIN_OK " + request.Id || AgentIdentity.Parse(lines[1]) is not { } agent)
+            if (AgentIdentity.ParseAcknowledgement(answer, request.Id) is not { } agent)
                 throw UiMessage.Resource("HermesAckMissing").AsException(text => new ServiceResponseException(text));
             return new(Sid, id, agent);
         }

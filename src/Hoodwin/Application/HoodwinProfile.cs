@@ -25,6 +25,7 @@ internal sealed class HoodwinProfile
     public string Browser => Path.Combine(Root, "browser-profile");
     public string Providers => Path.Combine(Root, "providers");
     public string Recovery => Path.Combine(Root, "recovery");
+    public string UserJournal => Path.Combine(Recovery, "user-journal.json");
     public string Diagnostics => Path.Combine(Root, "diagnostics");
     public string Temporary => Path.Combine(Root, "temp");
     public string HistorySpill => Path.Combine(Temporary, "history");

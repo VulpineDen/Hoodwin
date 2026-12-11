@@ -34,20 +34,18 @@ internal static class RecoveryChecks
     static async Task ControllerChecks(string folder, Action<string, bool> check)
     {
         var fake = new FakeBrowser();
-        var conversation = new UserConversation(fake, Path.Combine(folder, "user.json"));
+        var conversation = new UserConversation(fake, TestProfile.Create(folder));
         var services = new ServiceCoordinator(fake, Path.Combine(folder, "service.json"));
         using var controller = ControllerFixture.Create(fake, Store(folder), services: services, conversation: conversation);
-        int recoveryNotifications = 0;
-        controller.BrowserRecoveryStarted += () => recoveryNotifications++;
         await controller.StartAsync();
-        check("startup checks selection without a service send", controller.CanContinue && fake.ServiceCalls == 0);
+        check("startup verifies the saved selection once without an ordinary send", controller.CanContinue && fake.ServiceCalls == 1 && fake.UserSends == 0);
         conversation.Draft = "Retained draft";
         fake.Fail();
         await controller.MonitorAsync();
         check("idle failure waits for explicit Reconnect", controller.State == ConnectionState.Error && fake.Recreated == 0 && controller.CanReconnect);
         await controller.ReconnectAsync();
-        check("explicit reconnect recreates once and retains selected chat and draft without sending", controller.CanContinue &&
-            fake.Recreated == 1 && recoveryNotifications == 1 && controller.Settings.ConversationId == Chat && conversation.Draft == "Retained draft" && fake.ServiceCalls == 0);
+        check("explicit reconnect recreates once, verifies the same chat and retains its draft without ordinary sends", controller.CanContinue &&
+            fake.Recreated == 1 && controller.Settings.ConversationId == Chat && conversation.Draft == "Retained draft" && fake.ServiceCalls == 2 && fake.UserSends == 0);
 
         // Crash after the uncertain-send checkpoint but before receiving the message ID.
         fake.InterruptUser = true;
@@ -62,28 +60,28 @@ internal static class RecoveryChecks
             conversation.Pending?.Id == identity && !conversation.History.Single().Complete && fake.UserSends == 1);
         await controller.ReconnectAsync();
         check("reconnect retires interrupted local ownership without reading its old response", controller.CanContinue &&
-            conversation.Pending == null && controller.LastRecoveryRecord != null && fake.UserSends == 1 && fake.ServiceCalls == 0);
+            conversation.Pending == null && controller.LastRecoveryRecord != null && fake.UserSends == 1 && fake.ServiceCalls == 3 && fake.RecoveredService == null);
 
         fake.Fail();
         await controller.MonitorAsync();
         await controller.MonitorAsync();
-        check("repeated monitoring never starts automatic recovery", fake.Recreated == 2 && recoveryNotifications == 2 && !controller.Busy && controller.State == ConnectionState.Error);
+        check("repeated monitoring never starts automatic recovery", fake.Recreated == 2 && fake.ServiceCalls == 3 && !controller.Busy && controller.State == ConnectionState.Error);
         fake.FailRecreate = true;
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
         await controller.MonitorAsync();
         check("failed explicit reconnect stays actionable without an automatic loop", fake.Recreated == 3 && !controller.Busy && controller.State == ConnectionState.Error && controller.CanReconnect);
         fake.FailRecreate = false;
-        await controller.RefreshAsync();
-        check("explicit reconnect restores availability after failed initialization without exchanges", fake.Recreated == 4 && controller.CanContinue && fake.ServiceCalls == 0);
+        await controller.ReconnectAsync();
+        check("explicit reconnect verifies availability after failed initialization without an ordinary send", fake.Recreated == 4 && controller.CanContinue && fake.ServiceCalls == 4 && fake.UserSends == 1);
 
         fake.Fail(); controller.Cancel();
         await controller.MonitorAsync();
         check("Cancel prevents automatic recovery", fake.Recreated == 4 && !controller.Busy);
         fake.State = "signIn";
-        await controller.RefreshAsync();
-        check("expired authentication requires manual sign-in", controller.State == ConnectionState.SignInRequired && controller.CanSignIn);
+        await controller.ReconnectAsync();
+        check("expired authentication requires manual sign-in", controller.State == ConnectionState.SignInRequired && fake.ServiceCalls == 4);
         fake.State = "signedIn";
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
 
         fake.InterruptUser = true; fake.BeforeSend = true;
         var unsent = conversation.SendAsync(Chat, "Preserve unsent", CancellationToken.None, new(Game: "fixture-game"));
@@ -91,10 +89,10 @@ internal static class RecoveryChecks
         fake.Fail();
         try { await unsent; } catch (BrowserFailureException) { }
         fake.InterruptUser = false;
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
         check("reconnect retires definitely unsent text without dispatch", conversation.Pending == null &&
             controller.CanContinue && fake.UserSends == 1 && !controller.Busy && controller.LastRecoveryRecord != null);
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
         check("another reconnect cannot dispatch the retired text", conversation.Pending == null && fake.UserSends == 1 && controller.CanContinue);
 
         fake.InterruptUser = true;
@@ -104,14 +102,16 @@ internal static class RecoveryChecks
         fake.Fail();
         try { await upload; } catch (BrowserFailureException) { }
         fake.InterruptUser = false;
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
         check("reconnect preserves unsent image evidence locally without upload", conversation.Pending == null &&
             controller.LastRecoveryRecord != null && Directory.GetFiles(Path.GetDirectoryName(controller.LastRecoveryRecord)!, "image-*.bin").Length == 1 &&
             controller.CanContinue && fake.UserSends == 1);
 
+        services.Invalidate();
+        int beforeService = fake.ServiceCalls;
         fake.InterruptService = true;
         using var serviceCancellation = new CancellationTokenSource();
-        var recover = services.VerifyAsync(Chat, null, serviceCancellation.Token);
+        var recover = services.VerifyAsync(Chat, serviceCancellation.Token);
         await Until(() => services.Pending?.MayHaveSent == true);
         var serviceId = services.Pending!.Id;
         fake.Fail(); serviceCancellation.Cancel();
@@ -119,14 +119,14 @@ internal static class RecoveryChecks
         check("interrupted service retains local identity until reconnect", !controller.Busy &&
             controller.State == ConnectionState.Error && services.Pending?.Id == serviceId);
         fake.InterruptService = false;
-        await controller.RefreshAsync();
-        check("reconnect drops interrupted service ownership without another exchange", controller.CanContinue && services.Pending == null && fake.ServiceCalls == 1 && fake.RecoveredService == null);
+        await controller.ReconnectAsync();
+        check("reconnect drops the interrupted service request and verifies with a fresh ID", controller.CanContinue && services.Pending == null && fake.ServiceCalls == beforeService + 2 && fake.LastService != serviceId && fake.RecoveredService == null);
     }
 
     static async Task NativeChecks(string folder, Action<string, bool> check)
     {
         string main = "<div data-message-author-role='user' data-message-id='fixture-existing-user'></div>";
-        int sends = 0, generations = 0, failures = 0;
+        int sends = 0, handshakes = 0, generations = 0, failures = 0;
         bool hold = false;
         const string script = """
             <script>
@@ -139,11 +139,11 @@ internal static class RecoveryChecks
               const answer=document.createElement('div');answer.dataset.messageAuthorRole='assistant';answer.dataset.messageId='a'+key;
               const content=document.createElement('div');content.className='markdown';
               const service=text.match(/\[Hoodwin service ([a-f0-9]+)\]/);
-              content.innerText=service?'HOODWIN_OK '+service[1]:'Recovered\nanswer';answer.append(content);turn.append(answer);
+              content.innerText=service?'HOODWIN_OK '+service[1]+'\nHOODWIN_NAME "Fixture"':'Recovered\nanswer';answer.append(content);turn.append(answer);
               const copy=document.createElement('button');copy.dataset.testid='copy-turn-action-button';copy.innerText='Copy';turn.append(copy);
               document.querySelector('main').append(turn);
               if(window.hold&&!service){const stop=document.createElement('button');stop.dataset.testid='stop-button';stop.innerText='Stop';document.body.append(stop);}
-              window.chrome.webview.postMessage(document.querySelector('main').innerHTML);
+              window.chrome.webview.postMessage({html:document.querySelector('main').innerHTML, service:!!service});
             };
             </script>
             """;
@@ -156,15 +156,20 @@ internal static class RecoveryChecks
                     "<script>window.hold=" + (hold ? "true" : "false") + "</script>" + script;
                 e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)), 200, "OK", "Content-Type: text/html");
             };
-            core.WebMessageReceived += (_, e) => { main = e.TryGetWebMessageAsString(); sends++; };
+            core.WebMessageReceived += (_, e) => {
+                using var message = JsonDocument.Parse(e.WebMessageAsJson);
+                main = message.RootElement.GetProperty("html").GetString()!;
+                if (message.RootElement.GetProperty("service").GetBoolean()) handshakes++;
+                else sends++;
+            };
         });
         host.Failed += () => failures++;
         var local = Path.Combine(folder, "native");
-        var user = new UserConversation(host, Path.Combine(local, "user.json"));
+        var user = new UserConversation(host, TestProfile.Create(local));
         var services = new ServiceCoordinator(host, Path.Combine(local, "service.json"));
         using var controller = ControllerFixture.Create(host, Store(local), services: services, conversation: user);
         await controller.StartAsync();
-        check("native fixture checks selection in a hidden host without a send", controller.CanContinue && !host.Visible && sends == 0);
+        check("native fixture verifies the saved chat in a hidden host without an ordinary send", controller.CanContinue && !host.Visible && sends == 0 && handshakes == 1);
         async Task Crash() {
             // PID is obtained directly from this isolated owned control, never by name.
             using var process = Process.GetProcessById((int)host.BrowserControl.CoreWebView2.BrowserProcessId);
@@ -176,8 +181,8 @@ internal static class RecoveryChecks
         await controller.MonitorAsync();
         check("browser process termination waits for explicit reconnect", controller.State == ConnectionState.Error && generations == 1 && sends == 0);
         await controller.ReconnectAsync();
-        check("explicit reconnect replaces the dead control without sending", controller.CanContinue &&
-            generations == 2 && failures == 1 && old.IsDisposed && host.Controls.Count == 1 && sends == 0);
+        check("explicit reconnect replaces the dead control and verifies the chat without an ordinary send", controller.CanContinue &&
+            generations == 2 && failures == 1 && old.IsDisposed && host.Controls.Count == 1 && sends == 0 && handshakes == 2);
 
         hold = true;
         await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.hold=true");
@@ -227,7 +232,7 @@ internal static class RecoveryChecks
         public event Action? Failed;
         public int Recreated, UserSends, ServiceCalls;
         public bool FailRecreate, InterruptUser, BeforeSend, InterruptService;
-        public string? RecoveredService;
+        public string? RecoveredService, LastService;
         public string State = "signedIn";
         TaskCompletionSource? interrupted;
         public void Fail() { NeedsRecovery = true; Failed?.Invoke(); interrupted?.TrySetResult(); }
@@ -244,12 +249,13 @@ internal static class RecoveryChecks
         public void Dispose() { }
         public async Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null) {
             ServiceCalls++;
+            LastService = request.Id;
             if (request.MayHaveSent) RecoveredService = request.Id;
             if (InterruptService) {
                 checkpoint(request with { MayHaveSent = true });
                 await Task.Delay(Timeout.Infinite, token);
             }
-            return new(Chat, "service");
+            return new(Chat, "service", "Fixture");
         }
         public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token) {
             interrupted = new(TaskCreationOptions.RunContinuationsAsynchronously);

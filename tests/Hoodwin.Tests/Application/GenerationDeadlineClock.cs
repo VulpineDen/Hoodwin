@@ -1,14 +1,7 @@
 // Only the ordinary conversation's generation timer uses this fixture clock.
 internal sealed class GenerationDeadlineClock : TimeProvider
 {
-    // The external runner can also target a revision that used the system timer directly.
-    static readonly System.Reflection.ConstructorInfo? Constructor = typeof(UserConversation).GetConstructor(
-        [typeof(IUserBrowser), typeof(string), typeof(HistoryLimits), typeof(Func<string, Task<byte[]>>),
-            typeof(System.Net.Http.HttpClient), typeof(TimeProvider)]);
-    public bool Supported => Constructor != null;
-    public UserConversation Open(IUserBrowser browser, string path) => Constructor == null
-        ? new(browser, path)
-        : (UserConversation)Constructor.Invoke([browser, path, null, null, null, this]);
+    public UserConversation Open(IUserBrowser browser, HoodwinProfile profile) => new(browser, profile, clock: this);
 
     sealed class Deadline(TimerCallback callback, object? state, TimeSpan due) : ITimer
     {
@@ -37,7 +30,6 @@ internal sealed class GenerationDeadlineClock : TimeProvider
 
     public async Task<bool> SendAcrossDeadlineAsync(UserConversation feed, Func<Task> send)
     {
-        if (!Supported) { await send(); return false; }
         bool nearDeadline = false, downloading = false;
         void Advance()
         {

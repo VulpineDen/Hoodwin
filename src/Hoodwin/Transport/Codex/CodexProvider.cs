@@ -163,6 +163,20 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
     public bool NeedsRecovery => rpc?.Closed == true;
     public event Action? Failed;
     public bool ShowSignIn() => throw UiMessage.Resource("CodexLoginRefresh").AsException(text => new DestinationUnavailableException(text));
+    public async Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token)
+    {
+        try
+        {
+            await cli.LoginAsync(token);
+            token.ThrowIfCancellationRequested();
+            await ReleaseAsync(token);
+            return new(PickerSignInState.Recheck, UiMessage.Resource("CodexLoggedOut"));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new(PickerSignInState.Cancelled, UiMessage.Resource("CodexLoginCancelled"));
+        }
+    }
     public void HideSignIn() { }
 
     public async Task InitializeAsync(CancellationToken token)
@@ -242,13 +256,6 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
         CurrentModel = result.Field("model");
         CurrentEffort = result.Field("reasoningEffort");
         return ThreadId!;
-    }
-
-    internal async Task UpdateModelAsync(CodexModelChoice choice, CancellationToken token)
-    {
-        await Rpc.CallAsync("thread/settings/update", new { threadId = ThreadId, model = choice.Model, effort = choice.Effort }, token);
-        CurrentModel = choice.Model;
-        CurrentEffort = choice.Effort;
     }
 
     void Bind(JsonElement thread, string? expected)

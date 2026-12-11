@@ -42,9 +42,7 @@ internal sealed class CodexTurn(CodexRpc rpc, ServiceRequest request, Action<Ser
             }
             if (request.Kind is not ("user" or "introduction"))
             {
-                var lines = answer.Trim().Replace("\r\n", "\n").Split('\n');
-                const int HandshakeLines = 2;
-                if (lines.Length != HandshakeLines || lines[0] != "HOODWIN_OK " + request.Id || AgentIdentity.Parse(lines[1]) is not { } agent)
+                if (AgentIdentity.ParseAcknowledgement(answer, request.Id) is not { } agent)
                     throw UiMessage.Resource("CodexAckMissing").AsException(text => new ServiceResponseException(text));
                 return new(ThreadId, inputId!, agent);
             }

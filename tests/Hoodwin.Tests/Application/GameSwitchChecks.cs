@@ -23,10 +23,10 @@ internal static class GameSwitchChecks
         var root = Path.Combine(directory, "game-switch");
         var settings = new SettingsStore(Path.Combine(root, "settings.json"));
         settings.Save(new() { ConversationId = Chat });
-        using var feed = new UserConversation(gameplay, Path.Combine(root, "user.json"));
+        using var feed = new UserConversation(gameplay, TestProfile.Create(root));
         var games = new GameSessions(processes, Path.Combine(root, "games.json"));
         using var controller = ControllerFixture.Create(connection, settings, services: new ServiceCoordinator(connection, Path.Combine(root, "service.json")),
-            games: games, conversation: feed, manageLifecycle: true, gameplayBrowser: gameplay);
+            games: games, conversation: feed, gameplayBrowser: gameplay);
         var captures = new System.Collections.Concurrent.ConcurrentQueue<(nint Window, Rectangle Bounds)>();
         var captureStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCapture = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,7 +50,7 @@ internal static class GameSwitchChecks
         var shield = Field<GameInputShield>("inputShield");
         var toast = Field<StatusToast>("toast");
         var response = Field<ResponseToast>("response");
-        ScreenshotPreview Preview() => Field<ScreenshotPreview>("preview");
+        ScreenshotPreview Preview() => owner.ImageField<ScreenshotPreview>("preview");
         string ToastText() => string.Join(" ", MemorySelfTest.Visuals(toast).OfType<C.TextBlock>().Select(block => block.Text));
         bool AlreadyAttached() => toast.IsVisible && ToastText() == "Already attached";
         bool Attached(GameWindow window) => games.Current?.ProcessKey == window.Identity.Key &&
@@ -72,8 +72,8 @@ internal static class GameSwitchChecks
         {
             await FocusAsync(window.Handle);
             Hotkey(window.Handle, Keys.S);
-            await UntilAsync(() => Preview().IsVisible && Field<ScreenshotDraft?>("screenshot") != null, $"capture on {window.Identity.Executable}");
-            return Field<ScreenshotDraft>("screenshot");
+            await UntilAsync(() => Preview().IsVisible && owner.ImageField<ScreenshotDraft?>("screenshot") != null, $"capture on {window.Identity.Executable}");
+            return owner.ImageField<ScreenshotDraft>("screenshot");
         }
 
         await controller.StartAsync();
@@ -87,7 +87,7 @@ internal static class GameSwitchChecks
         var freshBytes = freshCapture.Image.Bytes;
         Check("fresh full capture uses B's client bounds", freshCapture.Target.Handle == b.Handle &&
             captures.Last() == (b.Handle, Native.ClientBounds(b.Handle)!.Value));
-        Call("CancelScreenshot");
+        owner.ImageCommand("CancelDraft");
         await UntilAsync(() => !toast.IsVisible && PanelsClosed(), "all B overlays closed");
         await AttachAsync(a, Keys.H);
         Check("the regular Attach shortcut switches with every overlay closed", Attached(a) && b.Alive && PanelsClosed());
@@ -111,7 +111,7 @@ internal static class GameSwitchChecks
             ReferenceEquals(Field<AttachedWindow>("target"), targetA) && chat.IsVisible && feed.Draft == "Unsent shared text" &&
             typeof(ChatOverlay).GetField("attachment", Fields)!.GetValue(chat) != null && gameplay.Releases == releasesBeforeRepeat);
 
-        var reassigned = HotkeySpec.Parse("Alt+F21");
+        var reassigned = new HotkeySpec(1, (int)Keys.F21);
         controller.SetHotkeys(reassigned, controller.Settings.ChatHotkey, controller.Settings.SendEscapeToGame);
         await FocusAsync(b.Handle);
         Hotkey(b.Handle, Keys.H);
@@ -150,20 +150,20 @@ internal static class GameSwitchChecks
         Volatile.Write(ref holdA, true);
         var oldCaptureFinished = (Task)Call("OpenCaptureAsync", a.Handle, false)!;
         await captureStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var oldCapture = Field<CaptureOperation>("activeCapture");
+        var oldCapture = owner.ImageField<CaptureOperation>("activeCapture");
         try {
             await AttachAsync(b, Keys.F21);
-            Check("switching cancels an A capture that is still acquiring pixels", oldCapture.Canceled && Field<CaptureOperation?>("activeCapture") == null && PanelsClosed());
+            Check("switching cancels an A capture that is still acquiring pixels", oldCapture.Canceled && owner.ImageField<CaptureOperation?>("activeCapture") == null && PanelsClosed());
             Hotkey(b.Handle, Keys.T);
-            await UntilAsync(() => Field<CaptureOperation?>("activeCapture")?.Selector != null, "B's native region selector");
-            var newCapture = Field<CaptureOperation>("activeCapture");
+            await UntilAsync(() => owner.ImageField<CaptureOperation?>("activeCapture")?.Selector != null, "B's native region selector");
+            var newCapture = owner.ImageField<CaptureOperation>("activeCapture");
             var selector = newCapture.Selector!;
             releaseCapture.TrySetResult();
             await oldCaptureFinished.WaitAsync(TimeSpan.FromSeconds(5));
-            Check("late A capture leaves B's region selector and operation in place", ReferenceEquals(Field<CaptureOperation>("activeCapture"), newCapture) &&
+            Check("late A capture leaves B's region selector and operation in place", ReferenceEquals(owner.ImageField<CaptureOperation>("activeCapture"), newCapture) &&
                 selector.IsVisible && selector.CaptureBounds == Native.ClientBounds(b.Handle) && captures.Last().Window == b.Handle);
             selector.Cancel();
-            await UntilAsync(() => Field<CaptureOperation?>("activeCapture") == null, "B's region selector closes");
+            await UntilAsync(() => owner.ImageField<CaptureOperation?>("activeCapture") == null, "B's region selector closes");
         } finally { releaseCapture.TrySetResult(); }
 
         await AttachAsync(a, Keys.F21);
@@ -208,7 +208,7 @@ internal static class GameSwitchChecks
             var captureWhileReceiving = await CaptureAsync(b);
             Check("B can capture while late reply text stays in the feed without opening a popup", !receiving.IsCompleted &&
                 captureWhileReceiving.Target.Handle == b.Handle && !response.IsVisible);
-            Call("CancelScreenshot");
+            owner.ImageCommand("CancelDraft");
 
             gameplay.User.Release.TrySetResult(true);
             await receiving.WaitAsync(TimeSpan.FromSeconds(5));

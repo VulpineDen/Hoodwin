@@ -38,7 +38,7 @@ internal static class CaptionDragChecks
             var processes = new Stage3SelfTest.FakeProcesses { Process = new(process.Id, 1, "caption-drag-fixture") };
             var settings = new SettingsStore(Path.Combine(directory, "drag-settings.json"));
             settings.Save(new() { ConversationId = chatId });
-            using var conversation = new UserConversation(browser, Path.Combine(directory, "drag-conversation.json"));
+            using var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "drag-conversation")));
             using var controller = ControllerFixture.Create(browser, settings, conversation: conversation,
                 services: new ServiceCoordinator(browser, Path.Combine(directory, "drag-service.json")),
                 games: new GameSessions(processes, Path.Combine(directory, "drag-games.json")));
@@ -85,12 +85,12 @@ internal static class CaptionDragChecks
                 if (chat.IsVisible) owner.CloseChat();
 
                 Hotkey(game, Keys.F20);
-                var preview = Field<ScreenshotPreview>("preview");
+                var preview = owner.ImageField<ScreenshotPreview>("preview");
                 await Require(() => preview.IsVisible && Native.GetForegroundWindow() == preview.Handle, "focused capture preview");
-                var capture = Field<ScreenshotDraft>("screenshot");
+                var capture = owner.ImageField<ScreenshotDraft>("screenshot");
                 await Drag("capture preview", preview.Handle);
-                Record("the capture draft is retained", preview.IsVisible && ReferenceEquals(capture, Field<ScreenshotDraft>("screenshot")));
-                Invoke("CancelScreenshot");
+                Record("the capture draft is retained", preview.IsVisible && ReferenceEquals(capture, owner.ImageField<ScreenshotDraft>("screenshot")));
+                owner.ImageCommand("CancelDraft");
 
                 Hotkey(game, Keys.F19);
                 await Require(() => chat.IsVisible && Native.GetForegroundWindow() == chat.Handle, "reopened chat");
@@ -99,7 +99,7 @@ internal static class CaptionDragChecks
                 conversation.Buffer.Add(turn);
                 conversation.Buffer.Images.Observe(turn);
                 Invoke("OpenHistoryImage", turn, image);
-                preview = Field<ScreenshotPreview>("preview");
+                preview = owner.ImageField<ScreenshotPreview>("preview");
                 await Require(() => preview.IsVisible && preview.ViewingHistory && Native.GetForegroundWindow() == preview.Handle, "focused history viewer");
                 await Drag("history preview", preview.Handle);
                 Record("history remains open over the chat with the original draft", preview.IsVisible && preview.ViewingHistory && chat.IsVisible &&

@@ -15,8 +15,8 @@ internal sealed partial class LauncherForm : HoodwinForm
     bool captionClose;
     bool hiddenForHandshake;
 
-    internal LauncherForm(SetupController controller, Action exit,
-        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null,
+    internal LauncherForm(SetupController controller, Action exit, OverlayHotkeys hotkeys,
+        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null,
         Action<Uri>? openProjectPage = null)
     {
         this.controller = controller;
@@ -218,7 +218,7 @@ internal sealed partial class LauncherForm : HoodwinForm
         {
             if (e.CloseReason != CloseReason.UserClosing || !controller.SigningIn) return;
             e.Cancel = true;
-            controller.CancelCodexLogin();
+            controller.CancelPickerSignIn();
         };
         codexLogin.FormClosed += (_, _) => codexLogin = null;
         codexLogin.Show(this);

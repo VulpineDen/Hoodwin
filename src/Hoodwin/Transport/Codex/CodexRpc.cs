@@ -12,13 +12,6 @@ internal sealed class CodexRpcException(string method, string description) : Loc
     public bool WriterConflict { get; } = description.Contains("active writer", StringComparison.OrdinalIgnoreCase);
 }
 
-internal static class CodexJson
-{
-    public static string? Field(this JsonElement value, string key) =>
-        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var field) &&
-        field.ValueKind == JsonValueKind.String ? field.GetString() : null;
-}
-
 // The pump and observers run on the controller's dispatcher, in wire order.
 internal sealed class CodexRpc : IDisposable
 {

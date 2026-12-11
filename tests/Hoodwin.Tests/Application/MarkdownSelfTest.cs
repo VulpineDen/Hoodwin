@@ -75,18 +75,20 @@ internal static class MarkdownSelfTest
             }
             Check("all oversized source remains reachable by explicit paging", text.Text.Contains("LAST_PAGE"));
         } finally { text.ReleaseText(); window.Close(); }
+        using var popupBuffer = new HistoryBuffer(Path.Combine(directory, "popup-buffer"));
         var toast = new ResponseToast();
         try {
             var turn = new ChatTurn("rich-toast", Chat, "Question") { Response = Sample, ResponseMarkdown = true };
-            toast.Show(); toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080);
+            popupBuffer.Add(turn);
+            toast.Show(); toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, popupBuffer);
             var body = MemorySelfTest.Visuals(toast).OfType<RichResponseText>().Single(); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Check("real toast renders light emphasis and an explicit table placeholder", Runs(body.Document).Any(r => r.FontWeight == W.FontWeights.Bold) &&
                 body.Text.Contains("Table · open full chat") && !body.Document.Blocks.OfType<D.Table>().Any() && !toast.IsHitTestVisible && toast.Height > 160);
             turn.Response = "**Use cover** and *flank*.\n\n- Reload safely\n- Check ammunition";
-            toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
+            toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, popupBuffer); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Render(toast, Path.Combine(directory, "markdown-toast.png"));
             turn.Response += "\n\n" + string.Join("\n\n", Enumerable.Repeat("**More** *streamed* text", 50));
-            toast.Present(turn, true, "Ctrl+Alt+F9", 640, 480); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
+            toast.Present(turn, true, "Ctrl+Alt+F9", 640, 480, AgentIdentity.Fallback, popupBuffer); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Check("formatted toast grows within bounds and follows its streamed tail", toast.Height <= 264 && toast.ShowingTail);
         } finally { toast.Close(); }
         await Storage(directory, Check);
@@ -118,7 +120,8 @@ internal static class MarkdownSelfTest
         await buffer.LoadTextAsync(first, CancellationToken.None);
         check("paged-in source preserves exact Markdown and format", first.Response == Sample && first.ResponseMarkdown);
         var archive = new DurableHistory(Path.Combine(directory, "rich-archive")); await archive.SaveAsync(buffer, [first]);
-        var restored = (await archive.RestoreAsync(10)).Single();
+        using var restoredBuffer = await ArchivedTurnsFixture.LoadAsync(archive, 10);
+        var restored = restoredBuffer.Turns.Single();
         check("durable restore preserves new formatted content without image loading", restored.Response == Sample && restored.ResponseMarkdown && restored.ResponseImages.Length == 0);
     }
     static async Task Dom(string directory, Action<string, bool> check)

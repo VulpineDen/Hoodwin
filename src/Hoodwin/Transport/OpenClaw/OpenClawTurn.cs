@@ -69,9 +69,7 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
                     update(content);
                 }, token);
             if (request.Kind is "user" or "introduction") return new(Key, request.Id);
-            const int AckLineCount = 2;
-            var lines = result.Trim().Replace("\r\n", "\n").Split('\n');
-            if (lines.Length != AckLineCount || lines[0] != "HOODWIN_OK " + request.Id || AgentIdentity.Parse(lines[1]) is not { } name)
+            if (AgentIdentity.ParseAcknowledgement(result, request.Id) is not { } name)
                 throw UiMessage.Resource("ClawAckMissing").AsException(text => new ServiceResponseException(text));
             return new(Key, request.Id, name);
         }

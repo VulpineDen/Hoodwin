@@ -216,9 +216,9 @@ internal sealed class ChatHistoryView : ListBox
         if (HoldingTextPresentation) return;
         if (ItemsSource == null && controller.Conversation != null)
             ItemsSource = controller.Conversation.Buffer.VisibleTurns;
-        var restored = controller.Conversation?.RestoredHistoryTail;
-        int revision = controller.Conversation?.HistoryWindowRevision ?? 0;
-        if (IsVisible) controller.Conversation?.MarkHistoryOpened();
+        var restored = controller.Conversation?.SessionHistory.RestoredHistoryTail;
+        int revision = controller.Conversation?.SessionHistory.HistoryWindowRevision ?? 0;
+        if (IsVisible) controller.Conversation?.SessionHistory.MarkHistoryOpened();
         if (windowRevision != revision || !ReferenceEquals(restoredTail, restored)) {
             windowRevision = revision;
             restoredTail = restored;
@@ -397,13 +397,6 @@ internal sealed class ChatHistoryView : ListBox
         captureReadingAnchor = readingAnchor == null;
         buffer.ShowOlderPage();
         layoutChanged = true;
-    }
-    internal void ReadTurn(ChatTurn turn)
-    {
-        StopFollowing();
-        if (controller.Conversation?.Buffer is { } buffer && buffer.Turns.Contains(turn))
-            while (buffer.HasOlderTurns && !buffer.VisibleTurns.Contains(turn)) buffer.ShowOlderPage();
-        ScrollIntoView(turn);
     }
     static ScrollViewer? FindScroll(DependencyObject root)
     {
@@ -601,7 +594,7 @@ internal sealed class TurnView : StackPanel, IDisposable
         loading?.Cancel(); loading = null;
         Children.Clear(); question.ReleaseText(); answer.ReleaseText();
         displayedUserText = null;
-        sent.Present([]); received.Present([]);
+        sent.Clear(); received.Clear();
         pin?.Dispose(); pin = null;
     }
     public void Dispose() { disposed = true; Release(); }

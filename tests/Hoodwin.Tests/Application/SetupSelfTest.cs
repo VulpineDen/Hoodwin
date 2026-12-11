@@ -18,16 +18,17 @@ internal static class SetupSelfTest
                 "https://user@chatgpt.com/c/" + ChatId, "https://chatgpt.com/c/" + ChatId + "?x=1", "garbage" }
                 .All(x => HoodwinSettings.ParseConversation(x) == null));
         await CheckSidebarRecoveryAsync(store, check);
+        await CheckRetiredPickerLoginAsync(Path.Combine(directory, "retired-login"), check);
 
         File.WriteAllText(file, "{broken");
-        using (var invalid = ControllerFixture.Create(new FakeBrowser(), store, manageLifecycle: true)) {
+        using (var invalid = ControllerFixture.Create(new FakeBrowser(), store)) {
             await invalid.StartAsync(browseOnly: true);
             check("corrupt settings are reported and preserved", invalid.State == ConnectionState.Error && File.ReadAllText(file) == "{broken");
         }
         File.Delete(file);
         var closingBrowser = new FakeBrowser();
         var closingPicker = new FakeBrowser();
-        var closing = ControllerFixture.Create(closingBrowser, store, picker: () => closingPicker, manageLifecycle: true);
+        var closing = ControllerFixture.Create(closingBrowser, store, picker: () => closingPicker);
         var active = closing.StartAsync(browseOnly: true);
         bool pickerWasBusy = closing.PickerBusy && !active.IsCompleted;
         closing.Dispose();
@@ -43,13 +44,36 @@ internal static class SetupSelfTest
         await LauncherChecks.RunAsync(directory, check);
     }
 
+    static async Task CheckRetiredPickerLoginAsync(string directory, Action<string, bool> check)
+    {
+        using var gateway = new OpenClawFixture();
+        var login = new FakeBrowser { State = "signIn", SignInGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var web = new LifecycleSelfTest.FakeBrowser();
+        var catalog = new ProviderCatalog(new ChatGptProvider(web, web, () => login, TimeSpan.Zero),
+            new OpenClawProvider(new(directory)));
+        using var controller = new SetupController(catalog, new SettingsStore(Path.Combine(directory, "settings.json")));
+        await controller.StartAsync(browseOnly: true);
+        var signingIn = controller.SignInToPickerAsync();
+        await OpenClawChecks.Until(() => login.Visible);
+        var closing = controller.CloseChatPickerAsync();
+        var target = new ProviderScope(OpenClawProvider.Id, gateway.Url.AbsoluteUri, "beta");
+        var switching = controller.BrowseAsync(target);
+        login.SignInGate.SetResult();
+        await Task.WhenAll(signingIn, closing, switching);
+        check("late sign-in completion on a retired picker cannot authorize or overwrite the newly selected endpoint",
+            login.Disposed && !controller.SigningIn && !controller.PickerSignInCancelled && controller.PickerReady &&
+            controller.PickerScope == target && controller.PickerChats.Any(row => row.BackingSessionId == "physical-b") &&
+            gateway.Count("chat.send") == 0);
+    }
+
     static async Task CheckSidebarRecoveryAsync(SettingsStore store, Action<string, bool> check)
     {
         var connection = new LifecycleSelfTest.FakeBrowser();
         FakeBrowser? picker = null;
-        using var controller = ControllerFixture.Create(connection, store, TimeSpan.Zero, manageLifecycle: true,
+        using var controller = ControllerFixture.Create(connection, store, TimeSpan.Zero,
             picker: () => picker = new FakeBrowser());
-        using var launcher = new LauncherForm(controller, () => { });
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts);
         var view = LauncherChecks.Content(launcher);
         await launcher.StartAsync();
         check("An unrecognized initial page offers manual sign-in with conversation selection locked",
@@ -101,7 +125,7 @@ internal static class SetupSelfTest
         SetupController CreateController()
         {
             var catalog = new ProviderCatalog(new OpenClawProvider(new(root)), new HermesProvider(new HermesAccess(root, hermes.Handler())));
-            return new(catalog, store, new ServiceCoordinator(catalog, Path.Combine(root, "service.json")), manageLifecycle: true);
+            return new(catalog, store, new ServiceCoordinator(catalog, Path.Combine(root, "service.json")));
         }
         static void Switch(LauncherView view, string id) => view.Provider.SelectedItem =
             view.Provider.Items.Cast<ProviderRow>().Single(row => row.Transport.DefaultScope.ProviderId == id);
@@ -111,7 +135,8 @@ internal static class SetupSelfTest
             LauncherChecks.Invoke(view.TestGateway);
         }
         using (var first = CreateController())
-        using (var launcher = new LauncherForm(first, () => { }))
+        using (var launcherShortcuts = new OverlayHotkeys())
+        using (var launcher = new LauncherForm(first, () => { }, hotkeys: launcherShortcuts))
         {
             await launcher.StartAsync();
             var view = LauncherChecks.Content(launcher);
@@ -138,7 +163,8 @@ internal static class SetupSelfTest
             await first.PrepareExitAsync();
         }
         using var restarted = CreateController();
-        using var window = new LauncherForm(restarted, () => { });
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(restarted, () => { }, hotkeys: windowShortcuts);
         await window.StartAsync();
         var restored = LauncherChecks.Content(window);
         check("Restart restores the last visible provider with its working URL and awaits an explicit chat choice",
@@ -165,6 +191,8 @@ internal static class SetupSelfTest
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
         public Task NavigateAsync(string url, CancellationToken token) => Task.CompletedTask;
         public Task<PageSnapshot> ReadAsync(CancellationToken token) => Task.FromResult(new PageSnapshot(State, Chats, "/"));
+        public TaskCompletionSource? SignInGate;
+        public Task ShowSignInFormAsync() { ShowSignIn(); return SignInGate?.Task ?? Task.CompletedTask; }
         public void ShowSignIn() => Visible = true;
         public void HideSignIn() => Visible = false;
         public void Dispose() { Visible = false; Disposed = true; }

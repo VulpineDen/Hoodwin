@@ -12,15 +12,13 @@ public partial class PreferencesView
     sealed record Swap(Shortcut Source, HotkeySpec Original, Shortcut Other, HotkeySpec Requested);
 
     Shortcut[] shortcuts = [];
-    OverlayHotkeys? overlayHotkeys, localHotkeys;
-    OverlayHotkeys Recorder => overlayHotkeys ?? (localHotkeys ??= new());
+    readonly OverlayHotkeys recorder;
     Shortcut? recording;
     HotkeySpec? chord;
     Swap? proposedSwap;
 
-    void ConnectShortcutButtons(OverlayHotkeys? hotkeys)
+    void ConnectShortcutButtons()
     {
-        overlayHotkeys = hotkeys;
         shortcuts = [
             new(AttachKey, s => s.AttachHotkey, (s, key) => s with { AttachHotkey = key }),
             new(ChatKey, s => s.ChatHotkey, (s, key) => s with { ChatHotkey = key }),
@@ -64,7 +62,7 @@ public partial class PreferencesView
         const int AfterControlAndHint = 2;
         var row = (W.DockPanel)shortcut.Button.Parent;
         group.Children.Insert(group.Children.IndexOf(row) + AfterControlAndHint, ShortcutFeedback);
-        Recorder.BeginRecording();
+        recorder.BeginRecording();
         recording = shortcut;
         shortcut.Button.Tag = "Recording";
         shortcut.Button.Content = UiLanguage.Get("PressShortcut");
@@ -95,7 +93,7 @@ public partial class PreferencesView
         chord = null;
         button.Tag = null;
         RenderShortcuts(controller.Settings);
-        return Recorder.EndRecording();
+        return recorder.EndRecording();
     }
 
     void ReadShortcutKey(System.Windows.Input.KeyEventArgs e, bool down)
@@ -175,7 +173,7 @@ public partial class PreferencesView
             SetShortcutMessage(UiLanguage.Get("ShortcutChanged"));
             return;
         }
-        Recorder.BeginRecording();
+        recorder.BeginRecording();
         recording = swap.Source;
         SaveShortcut(swap.Other.Assign(swap.Source.Assign(settings, swap.Requested), swap.Original));
     }
@@ -185,7 +183,7 @@ public partial class PreferencesView
         string? error = null;
         try
         {
-            if (next != controller.Settings && (error = Recorder.Reserve(next)) == null)
+            if (next != controller.Settings && (error = recorder.Reserve(next)) == null)
                 controller.SetHotkeys(next.AttachHotkey, next.ChatHotkey, next.SendEscapeToGame,
                     screenshot: next.ScreenshotHotkey, region: next.RegionHotkey);
         }

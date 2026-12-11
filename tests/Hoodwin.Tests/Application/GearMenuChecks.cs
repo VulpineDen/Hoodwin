@@ -73,7 +73,7 @@ internal static partial class LauncherChecks
         await run.Window.StartAsync();
         var feed = controller.Conversation!;
         feed.Buffer.Add(new("fixture-history", Saved, "synthetic history") { Complete = true, Response = "fixture answer" });
-        await feed.SaveHistoryAsync();
+        await feed.SessionHistory.SaveHistoryAsync();
 
         void MenuKey(string keys)
         {
@@ -390,7 +390,7 @@ internal static partial class LauncherChecks
         controller.Changed -= Watch;
         check("Silent Disconnect failure ends at Sign in with retained history and no tray error", errors.Count == 0 &&
             run.Attention.Count == 0 && !controller.CanAttach && !controller.LauncherConnected && !view.SignOutItem.IsEnabled &&
-            !view.Conversation.IsEnabled && view.Provider.IsEnabled && (await feed.Archive.RestoreAsync(5)).Any(t => t.Id == "fixture-history") &&
+            !view.Conversation.IsEnabled && view.Provider.IsEnabled && (await feed.Archive.RestoreAsync(5, 0)).Any(t => t.Id == "fixture-history") &&
             gameplay.UserCalls == 1);
 
         await LoginAsync();
@@ -439,7 +439,7 @@ internal static partial class LauncherChecks
         gameplay.DelayedUser = new();
         var interrupted = controller.SendTextAsync("Synthetic interrupted receipt");
         await Until(() => gameplay.UserCalls == 2 && feed.Pending != null);
-        using (var held = File.Open(Path.Combine(root, "user.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var held = File.Open(TestProfile.Create(root).UserJournal, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
             Choose(view.SignOutItem);
             gameplay.DelayedUser.SetException(new IOException("Interrupted test transport"));

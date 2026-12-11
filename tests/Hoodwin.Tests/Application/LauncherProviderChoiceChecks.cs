@@ -28,9 +28,9 @@ internal static partial class LauncherChecks
         try
         {
             var providers = CreateProviders();
-            using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
-                manageLifecycle: true);
-            using var window = new LauncherForm(controller, () => { }, (dialog, _) =>
+            using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")));
+            using var windowShortcuts = new OverlayHotkeys();
+            using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts, showDialog: (dialog, _) =>
             {
                 ((FolderBrowserDialog)dialog).SelectedPath = folder;
                 return DialogResult.OK;
@@ -239,8 +239,9 @@ internal static partial class LauncherChecks
                     else if (id == CodexProvider.Id) File.Delete(threadFile);
                     else web.Chats = [new(Saved, "Same title")];
                 }
-                using var restarted = new SetupController(createProviders(), new SettingsStore(path), manageLifecycle: true);
-                using var form = new LauncherForm(restarted, () => { });
+                using var restarted = new SetupController(createProviders(), new SettingsStore(path));
+                using var formShortcuts = new OverlayHotkeys();
+                using var form = new LauncherForm(restarted, () => { }, hotkeys: formShortcuts);
                 form.Show();
                 var view = (LauncherView)form.Controls.OfType<ElementHost>().Single().Child;
                 await restarted.StartAsync(browseOnly: true);

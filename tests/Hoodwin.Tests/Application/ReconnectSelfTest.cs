@@ -19,11 +19,12 @@ internal static class ReconnectSelfTest
             await f.Controller.StartAsync();
             f.Controller.SetHandshakeTimeoutSeconds(37);
             await f.Controller.ReconnectAsync();
+            await f.Controller.DisconnectAsync();
             await f.Controller.OpenChatPickerAsync();
-            await f.Controller.SelectAsync(Chat);
+            await f.Controller.ConnectFromLauncherAsync(false, Chat);
             await f.Controller.CloseChatPickerAsync();
             Check("configured timeout persists through reconnect and conversation selection",
-                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 2);
+                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 3);
             bool rejected = false;
             try { f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
             Check("out-of-range timeout edits leave the saved preference unchanged",
@@ -76,7 +77,7 @@ internal static class ReconnectSelfTest
         var unsentFolder = NewFolder(directory);
         var unsentImage = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Unsent image comment", Chat,
             ImageName: "unsent.png", ImageMime: "image/png");
-        File.WriteAllText(Path.Combine(unsentFolder, "user.json"), JsonSerializer.Serialize(unsentImage));
+        File.WriteAllText(TestProfile.Create(unsentFolder).UserJournal, JsonSerializer.Serialize(unsentImage));
         using (var f = new Fixture(unsentFolder))
         {
             await f.Controller.StartAsync();
@@ -149,7 +150,8 @@ internal static class ReconnectSelfTest
             f.Conversation.Draft = "Next draft survives reconnect";
             await f.Controller.ReconnectAsync();
             await send;
-            var saved = await f.Conversation.Archive.RestoreAsync(20);
+            using var savedBuffer = await ArchivedTurnsFixture.LoadAsync(f.Conversation.Archive, 20);
+            var saved = savedBuffer.Turns;
             Check("reconnect drains the ordinary receiver and does not inspect or resend its old receipt",
                 f.Browser.UserCancellations == 1 && f.Browser.UserCalls == 1 && f.Browser.UserSends == 1 &&
                 f.Conversation.Pending == null && f.Browser.Exchanges == 2 && f.Controller.State == ConnectionState.Idle);
@@ -268,13 +270,13 @@ internal static class ReconnectSelfTest
             Pending = service, GameChat = Chat, GameContext = service.ContextKey,
             Endings = [new(service.ContextKey, "old-fixture-session", "old-fixture-game", Chat)]
         }));
-        File.WriteAllText(Path.Combine(folder, "user.json"), JsonSerializer.Serialize(user));
+        File.WriteAllText(TestProfile.Create(folder).UserJournal, JsonSerializer.Serialize(user));
         return (service, user);
     }
     static bool PendingOnDisk(string folder)
     {
         var serviceFile = Path.Combine(folder, "service.json");
-        var userFile = Path.Combine(folder, "user.json");
+        var userFile = TestProfile.Create(folder).UserJournal;
         return (File.Exists(serviceFile) && JsonSerializer.Deserialize<ServiceJournal>(File.ReadAllText(serviceFile)) is { Pending: not null }) ||
             (File.Exists(userFile) && JsonSerializer.Deserialize<ServiceRequest>(File.ReadAllText(userFile)) != null);
     }
@@ -298,9 +300,9 @@ internal static class ReconnectSelfTest
             var store = new SettingsStore(Path.Combine(folder, "settings.json"));
             if (!File.Exists(Path.Combine(folder, "settings.json"))) store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = saveHistory });
             Services = new(Browser, Path.Combine(folder, "service.json"));
-            Conversation = new(Browser, Path.Combine(folder, "user.json"));
+            Conversation = new(Browser, TestProfile.Create(folder));
             var games = new GameSessions(Processes, Path.Combine(folder, "games.json"));
-            Controller = ControllerFixture.Create(Browser, store, picker: () => new FakeBrowser(), services: Services, games: games, conversation: Conversation, manageLifecycle: true,
+            Controller = ControllerFixture.Create(Browser, store, picker: () => new FakeBrowser(), services: Services, games: games, conversation: Conversation,
                 handshakeTimeout: handshakeTimeout);
             Controller.SessionResourcesReleased += () => ResourceReleases++;
         }

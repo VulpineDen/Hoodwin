@@ -13,7 +13,7 @@ public partial class PreferencesView : W.UserControl
     bool archiveActionPending, measuring, measureAgain;
     int? measuredRevision;
 
-    internal PreferencesView(SetupController controller, Action close, OverlayHotkeys? hotkeys = null)
+    internal PreferencesView(SetupController controller, Action close, OverlayHotkeys hotkeys)
     {
         this.controller = controller;
         InitializeComponent();
@@ -28,7 +28,8 @@ public partial class PreferencesView : W.UserControl
         OpenDataFolder.CommandParameter = controller.DataDirectory;
         Fox.Source = LauncherView.Artwork("fox-header-preferences");
         ConnectEditors();
-        ConnectShortcutButtons(hotkeys);
+        recorder = hotkeys;
+        ConnectShortcutButtons();
         CloseButton.Click += (_, _) => close();
         Tabs.SelectionChanged += (_, e) =>
         {
@@ -155,7 +156,6 @@ public partial class PreferencesView : W.UserControl
     internal void Release()
     {
         CancelShortcut();
-        localHotkeys?.Dispose();
         released = true;
         UiLanguage.Current.Changed -= Localize;
         controller.Changed -= Render;
@@ -212,8 +212,8 @@ public partial class PreferencesView : W.UserControl
             do
             {
                 measureAgain = false;
-                measuredRevision = conversation.ArchiveRevision;
-                var size = await conversation.SavedHistorySizeAsync();
+                measuredRevision = conversation.SessionHistory.ArchiveRevision;
+                var size = await conversation.SessionHistory.SavedHistorySizeAsync();
                 if (!released) ShowArchiveSize(size);
             } while (measureAgain && !released && MemoryTab.IsSelected);
         }
@@ -250,13 +250,13 @@ public partial class PreferencesView : W.UserControl
         TimingStatus.Text = Timing.IsChecked == true ? UiLanguage.Get("TimingEnabled") : UiLanguage.Get("TimingDisabled");
         SaveHistory.IsChecked = settings.SaveHistoryEnabled;
         var conversation = controller.Conversation;
-        bool archiveAvailable = conversation != null && !conversation.HistoryBusy && !archiveActionPending;
+        bool archiveAvailable = conversation != null && !conversation.SessionHistory.HistoryBusy && !archiveActionPending;
         SaveHistory.IsEnabled = ClearHistory.IsEnabled = ConfirmClear.IsEnabled = RetryHistory.IsEnabled = archiveAvailable;
         OpenFolder.IsEnabled = RefreshSize.IsEnabled = conversation != null;
-        ArchiveNotice.Text = conversation?.ArchiveNotice ?? "";
-        RetryHistory.Visibility = conversation?.ArchiveNotice == null ? Visibility.Collapsed : Visibility.Visible;
+        ArchiveNotice.Text = conversation?.SessionHistory.ArchiveNotice ?? "";
+        RetryHistory.Visibility = conversation?.SessionHistory.ArchiveNotice == null ? Visibility.Collapsed : Visibility.Visible;
         rendering = false;
-        if (MemoryTab.IsSelected && archiveAvailable && measuredRevision != conversation!.ArchiveRevision)
+        if (MemoryTab.IsSelected && archiveAvailable && measuredRevision != conversation!.SessionHistory.ArchiveRevision)
             _ = MeasureArchiveAsync();
     }
 }

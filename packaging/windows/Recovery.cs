@@ -9,7 +9,6 @@ namespace Hoodwin.Setup
 {
     internal static class Recovery
     {
-        const int CancelColumn = 5, ActionColumn = 9, RecheckColumn = 21, EvergreenDownloadColumn = 23;
         internal static Version MinimumVcVersion()
         {
             using (var reader = new StreamReader(typeof(Recovery).Assembly.GetManifestResourceStream("vc-minimum")))
@@ -40,7 +39,7 @@ namespace Hoodwin.Setup
 
         internal static int Show(string tag, int code)
         {
-            string[] row = Language.ForTag(tag);
+            var row = Language.ForTag(tag);
             string url = Download(code);
             const int contentWidthDip = 440, marginDip = 12;
             Application.EnableVisualStyles();
@@ -51,9 +50,9 @@ namespace Hoodwin.Setup
             {
                 var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Padding = new Padding(marginDip) };
                 layout.Controls.Add(new Label { Text = Component(code), Font = title, AutoSize = true });
-                layout.Controls.Add(new Label { Text = row[ActionColumn], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
+                layout.Controls.Add(new Label { Text = row["Prerequisite"], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
                 if (code == Package.WebViewError)
-                    layout.Controls.Add(new Label { Text = row[EvergreenDownloadColumn], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
+                    layout.Controls.Add(new Label { Text = row["EvergreenDownload"], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
                 var link = new LinkLabel { Text = url, AutoSize = true, MaximumSize = new Size(contentWidthDip, 0) };
                 link.LinkClicked += delegate {
                     try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
@@ -61,8 +60,8 @@ namespace Hoodwin.Setup
                 };
                 layout.Controls.Add(link);
                 var buttons = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right };
-                var retry = new Button { Text = row[RecheckColumn], AutoSize = true, DialogResult = DialogResult.Retry };
-                var cancel = new Button { Text = row[CancelColumn], AutoSize = true, DialogResult = DialogResult.Cancel };
+                var retry = new Button { Text = row["CheckAgain"], AutoSize = true, DialogResult = DialogResult.Retry };
+                var cancel = new Button { Text = row["Cancel"], AutoSize = true, DialogResult = DialogResult.Cancel };
                 buttons.Controls.Add(retry); buttons.Controls.Add(cancel);
                 layout.Controls.Add(buttons); dialog.Controls.Add(layout);
                 dialog.AcceptButton = retry; dialog.CancelButton = cancel;

@@ -56,7 +56,7 @@ internal sealed partial class SetupBrowser
             {
                 throw new OrdinaryTurnException(_current.MessageId == null ? OrdinaryTurnFailure.ReplyUnconfirmed : OrdinaryTurnFailure.ReplyInterrupted);
             }
-            catch (Exception error) when (_current.Kind is "connection" or "game" or "introduction")
+            catch (Exception error) when (_current.Kind is "connection" or "introduction")
             {
                 var failure = error is OperationCanceledException && deadline?.Expired == true
                     ? new HandshakeTimeoutException(deadline.Duration) : error;
@@ -249,7 +249,7 @@ internal sealed partial class SetupBrowser
                 SaveCheckpoint(anchored);
                 _current = anchored;
             }
-            if (_current.Kind is ("game_end" or "introduction") && _adapterState == "submitted")
+            if (_current.Kind == "introduction" && _adapterState == "submitted")
             {
                 host._timing.Mark("notice_submitted", _current.Kind);
                 return new(_current.ConversationId!, _current.MessageId!);

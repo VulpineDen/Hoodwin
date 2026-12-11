@@ -30,7 +30,7 @@ internal static class HiddenTranscriptChecks
     {
         using var fixture = new Fixture(Path.Combine(folder, "receipts"));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var service = new ServiceRequest(ServiceId, "game", "fixture:0", ServiceText, Chat);
+        var service = new ServiceRequest(ServiceId, "connection", "connection", ServiceText, Chat);
         await fixture.Open(Turn("old-user", "Old user history", "Old assistant history"), deadline.Token);
         await fixture.PoisonHistory();
         await fixture.SetSubmission(Turn("service-user", WebUtility.HtmlEncode(ServiceText).Replace("\n", "<br>"),
@@ -196,11 +196,12 @@ internal static class HiddenTranscriptChecks
         var store = new SettingsStore(Path.Combine(local, "settings.json"));
         var providers = new ProviderCatalog(new ChatGptProvider(fixture.Host, gameplay.Host, fixture.Host.CreateSibling));
         var services = new ServiceCoordinator(providers, Path.Combine(local, "service.json"));
-        var conversation = new UserConversation(providers, Path.Combine(local, "user.json"));
+        var conversation = new UserConversation(providers, TestProfile.Create(local));
         var processes = new FixtureGame();
         var games = new GameSessions(processes, Path.Combine(local, "games.json"));
-        using var controller = new SetupController(providers, store, services: services, games: games, conversation: conversation, manageLifecycle: true);
-        using var launcher = new LauncherForm(controller, () => { });
+        using var controller = new SetupController(providers, store, services: services, games: games, conversation: conversation);
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts);
         await launcher.StartAsync();
         var view = LauncherChecks.Content(launcher);
         view.Conversation.SelectedItem = view.Conversation.Items.OfType<ChatChoice>().Single(row => row.Id == Chat);
@@ -227,7 +228,8 @@ internal static class HiddenTranscriptChecks
                 conversation.History.Single().Text == "Immediate fixture message" && fixture.Sends.Count == 1 && gameplay.Sends.Count == 1 &&
                 gameplay.Sends[0] == "[Hoodwin | game=Fixture game] Immediate fixture message" &&
                 conversation.Draft == "Independent next draft" && !fixture.Host.Visible);
-            var saved = await conversation.Archive.RestoreAsync(50);
+            using var savedBuffer = await ArchivedTurnsFixture.LoadAsync(conversation.Archive, 50);
+            var saved = savedBuffer.Turns;
             check("unified feed persists only the ordinary local WebView exchange with its source",
                 saved.Count == 1 && saved[0].Id == conversation.History.Single().Id && saved[0].Text == "Immediate fixture message" &&
                 saved[0].Response == conversation.History.Single().Response && saved[0].Origin == new HistoryOrigin("ChatGPT Web", Game: processes.Process.Executable));
@@ -256,7 +258,7 @@ internal static class HiddenTranscriptChecks
                     conversation.History.Count == count + 1 && turn.Complete && turn.Failure == null &&
                     turn.Text == caption && turn.Response == "Queued response" && turn.DisplayText(true) == caption && turn.DisplayText(false) == expected);
             }
-            var reconnect = controller.RefreshAsync();
+            var reconnect = controller.ReconnectAsync();
             await Until(() => fixture.Sends.Count == 2);
             await fixture.Eval("window.finishHandshake()");
             await reconnect;
@@ -302,7 +304,8 @@ internal static class HiddenTranscriptChecks
             failed.Failure == OrdinaryTurnFailure.ReplyUnconfirmed && failed.Response == "" && !failed.Submitted &&
             controller.CanSend && !controller.CanConnect && conversation.Pending == null &&
             conversation.Draft == "Independent next draft" && await page.SendCount() == initial + 2);
-        var archived = (await conversation.Archive.RestoreAsync(50)).Single(t => t.Id == failed.Id);
+        using var archivedBuffer = await ArchivedTurnsFixture.LoadAsync(conversation.Archive, 50);
+        var archived = archivedBuffer.Turns.Single(t => t.Id == failed.Id);
         var paged = (await conversation.Archive.RestoreAsync(50, 1)).Single(t => t.Id == failed.Id);
         check("failed row survives archive restore without claiming a delivered reply",
             archived.Text == question && archived.Failure == failed.Failure && !archived.Submitted && !archived.GenerationComplete &&

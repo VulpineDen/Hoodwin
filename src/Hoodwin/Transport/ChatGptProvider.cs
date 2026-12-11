@@ -48,7 +48,7 @@ internal sealed class ChatGptProvider : ITransportProvider
     {
         var check = UiMessage.Resource(progress.Kind switch
         {
-            "introduction" => "IntroCheck", "game_end" => "EndReport", "game" => "GameCheck", _ => "ConnectionCheckName"
+            "introduction" => "IntroCheck", _ => "ConnectionCheckName"
         });
         return UiMessage.Resource(progress.Phase switch
         {
@@ -127,10 +127,11 @@ internal sealed class ChatGptProvider : ITransportProvider
             return false; // The browser stays open while the existing monitor observes sign-in.
         }
         public bool SignInVisible => host.SignInVisible;
-        public async Task<bool> ShowSignInAsync()
+        public bool CanSignInAfterFailedRead => true;
+        public async Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token)
         {
             await host.ShowSignInFormAsync();
-            return false; // The picker monitor observes the result of the user's sign-in.
+            return new(PickerSignInState.Observe);
         }
         public void HideSignIn() => host.HideSignIn();
         public Task ReleaseAsync(CancellationToken token)

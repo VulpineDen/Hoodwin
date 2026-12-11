@@ -144,13 +144,12 @@ internal sealed class DurableHistory(string root, string? legacyRoot = null)
     }
     static long Cost(Turn turn) => HistoryLimits.TurnBytes(
         turn.Question.Length + (turn.GeneratedPrefix?.Length ?? 0), turn.Answer.Length, turn.Received.Length + (turn.Sent == null ? 0 : 1));
-    public Task<List<ChatTurn>> RestoreAsync(int maximumTurns, int? preload = null) => Task.Run(() => {
+    public Task<List<ChatTurn>> RestoreAsync(int maximumTurns, int preload) => Task.Run(() => {
         var entries = ReadIndex().Turns.TakeLast(maximumTurns).ToArray();
         var result = new List<ChatTurn>(entries.Length);
         foreach (var entry in entries) {
-            if (preload == null) { result.Add(ReadTurn(entry)); continue; }
             int fromTail = entries.Length - result.Count - 1;
-            int page = fromTail < preload.Value ? 0 : 1 + (fromTail - preload.Value) / PageSize;
+            int page = fromTail < preload ? 0 : 1 + (fromTail - preload) / PageSize;
             var turn = new ChatTurn(entry.Id, entry.Chat, "") { Complete = true, Failure = entry.Failure,
                 Submitted = entry.Failure is null or OrdinaryTurnFailure.ObservationInterrupted or OrdinaryTurnFailure.ReplyInterrupted, GenerationComplete = entry.Failure == null };
             turn.SetArchivePage(new(this, entry, page), loaded: false);

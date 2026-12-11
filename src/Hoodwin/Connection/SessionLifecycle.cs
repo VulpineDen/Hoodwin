@@ -2,13 +2,12 @@ internal sealed partial class SetupController
 {
     bool _releasingBrowser;
     bool _cleanupRequested;
-    public bool SessionLifecycleEnabled => manageLifecycle;
-    public bool CanDiscardIdleImage => manageLifecycle && !Busy && games?.Current == null && !GameplayNeedsRecovery && conversation?.Pending is { ImageName: not null, MayHaveSent: false };
+    public bool CanDiscardIdleImage => !Busy && games?.Current == null && !GameplayNeedsRecovery && conversation?.Pending is { ImageName: not null, MayHaveSent: false };
     public event Action? SessionResourcesReleased;
 
     void ReleaseGameAttachment()
     {
-        games?.Detach(notifyLegacy: false);
+        games?.Detach();
         _attachmentId = null;
         _gamePageReady = false;
         _gameError = null;
@@ -32,16 +31,14 @@ internal sealed partial class SetupController
     internal Task CheckLostWindowAsync(GameProcess? lostTarget = null)
     {
         if (lostTarget != null && games?.Current?.ProcessKey != lostTarget.Key) return Task.CompletedTask;
-        if (manageLifecycle) return PollGameAsync(detachCurrent: true);
-        if (!_preparingExit && !_reconnecting) games?.Detach();
-        return Task.CompletedTask;
+        return PollGameAsync(detachCurrent: true);
     }
 
     async Task PollGameAsync(bool detachCurrent = false)
     {
         if (_preparingExit || _reconnecting) return;
-        var ended = detachCurrent ? games?.Detach(notifyLegacy: false) : games?.Poll();
-        if (ended == null || !manageLifecycle) return;
+        var ended = detachCurrent ? games?.Detach() : games?.Poll();
+        if (ended == null) return;
         _cleanupRequested = true;
         _attachmentId = null;
         _gameSetup?.Cancel();
@@ -67,13 +64,11 @@ internal sealed partial class SetupController
         }
     }
 
-    void LegacySessionDetached() => _ = EndHistorySessionAsync();
-
     async Task ContinueLifecycleAsync()
     {
-        if (!manageLifecycle || _reconnecting || _preparingExit || _lifetime.IsCancellationRequested || games?.Current != null) return;
-        if ((_operation != null && !_connecting) || _gameSetup != null || _drainingQueued || _resettingHistory || conversation?.HistoryBusy == true || !_cleanupRequested) return;
-        if (conversation?.ArchiveMessage is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
+        if (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested || games?.Current != null) return;
+        if ((_operation != null && !_connecting) || _gameSetup != null || _drainingQueued || _resettingHistory || conversation?.SessionHistory.HistoryBusy == true || !_cleanupRequested) return;
+        if (conversation?.SessionHistory.ArchiveMessage is { } notice) { Set(ConnectionState.ServiceError, notice); return; }
         if (conversation?.Pending != null)
         {
             if (_operation == null) ConnectionFailed(ConnectionState.ServiceError, UiMessage.Resource("GameEndedInterrupted"));
@@ -97,7 +92,7 @@ internal sealed partial class SetupController
     async Task ReleaseConnectionIfIdleAsync()
     {
         if (provider.RetainsConnectionForGameplay && _connectionActive) return;
-        if (!manageLifecycle || !_browserTouched || services?.Pending != null ||
+        if (!_browserTouched || services?.Pending != null ||
             (Settings.ConversationTitlePending && services?.IsVerified(Settings.ConversationId) == true) ||
             State is ConnectionState.SignInRequired or ConnectionState.SessionUnknown) return;
         _releasingBrowser = true;

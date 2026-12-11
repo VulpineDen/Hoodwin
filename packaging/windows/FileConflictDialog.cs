@@ -6,7 +6,6 @@ namespace Hoodwin.Setup
 {
     internal static class FileConflictDialog
     {
-        const int CancelColumn = 5, PromptColumn = 24, RememberColumn = 25, ReplaceColumn = 26, ReplaceAllColumn = 27;
         const int TextWidthDip = 440, MarginDip = 12;
 
         sealed class WizardWindow : IWin32Window
@@ -24,15 +23,15 @@ namespace Hoodwin.Setup
                 MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.Dpi })
             {
                 var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Padding = new Padding(MarginDip) };
-                layout.Controls.Add(new Label { Text = row[PromptColumn], MaximumSize = new Size(TextWidthDip, 0), AutoSize = true });
+                layout.Controls.Add(new Label { Text = row["ConflictPrompt"], MaximumSize = new Size(TextWidthDip, 0), AutoSize = true });
                 layout.Controls.Add(new TextBox { Text = path, ReadOnly = true, Width = TextWidthDip, TabStop = true,
-                    AccessibleName = row[PromptColumn] });
-                layout.Controls.Add(new Label { Text = row[RememberColumn], MaximumSize = new Size(TextWidthDip, 0), AutoSize = true });
+                    AccessibleName = row["ConflictPrompt"] });
+                layout.Controls.Add(new Label { Text = row["RememberReplaceAll"], MaximumSize = new Size(TextWidthDip, 0), AutoSize = true });
 
                 var buttons = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right };
-                var replace = new Button { Text = row[ReplaceColumn], AutoSize = true, DialogResult = DialogResult.OK };
-                var all = new Button { Text = row[ReplaceAllColumn], AutoSize = true, DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = row[CancelColumn], AutoSize = true, DialogResult = DialogResult.Cancel };
+                var replace = new Button { Text = row["ReplaceOnce"], AutoSize = true, DialogResult = DialogResult.OK };
+                var all = new Button { Text = row["ReplaceAll"], AutoSize = true, DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = row["Cancel"], AutoSize = true, DialogResult = DialogResult.Cancel };
                 var choice = ConflictDecision.Cancel;
                 replace.Click += delegate { choice = ConflictDecision.Replace; };
                 all.Click += delegate { choice = ConflictDecision.ReplaceAll; };

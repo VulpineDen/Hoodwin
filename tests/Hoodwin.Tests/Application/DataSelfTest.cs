@@ -19,9 +19,9 @@ internal static class DataSelfTest
     {
         void Check(string name, bool pass) => check("saved history: " + name, pass);
         var root = Path.Combine(directory, "data"); Directory.CreateDirectory(root);
-        var path = Path.Combine(root, "user.json"); var browser = new Stage3SelfTest.FakeBrowser();
+        var profile = TestProfile.Create(root); var browser = new Stage3SelfTest.FakeBrowser();
         var limits = new HistoryLimits(160000, 1000, 4_000_000);
-        using var user = new UserConversation(browser, path, limits);
+        using var user = new UserConversation(browser, profile, limits);
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         Check("new installations save by default with independent depth and preload",
             store.Load() is { SaveHistoryEnabled: true, HistoryDepth: 50, HistoryPreload: 10 });
@@ -32,7 +32,7 @@ internal static class DataSelfTest
             store.Save(new() { SaveHistoryEnabled = preference });
             Check($"explicit saving preference {preference} survives upgrade", store.Load().SaveHistoryEnabled == preference);
         }
-        var legacy = Path.Combine(root, "saved-history", Chat);
+        var legacy = Path.Combine(profile.Root, "saved-history", Chat);
         Directory.CreateDirectory(legacy);
         File.WriteAllText(Path.Combine(legacy, "index.json"), "legacy fixture; do not read");
         File.WriteAllBytes(Path.Combine(legacy, "legacy-image.png"), Png());
@@ -60,7 +60,7 @@ internal static class DataSelfTest
             !Directory.Exists(firstDirectory) && Directory.GetFiles(user.Archive.Root, "*.png", SearchOption.AllDirectories).Single() is { } retainedImage &&
             File.ReadAllBytes(retainedImage).SequenceEqual(png));
         await user.EndSessionAsync();
-        using var restarted = new UserConversation(browser, path, limits);
+        using var restarted = new UserConversation(browser, profile, limits);
         restarted.Load();
         Check("startup reads no completed messages", restarted.History.Count == 0);
         await restarted.BeginSessionAsync();
@@ -73,7 +73,8 @@ internal static class DataSelfTest
         Check("lazy history uses the original game of each restored turn",
             restarted.History[^1].DisplayText(false) == "[Hoodwin | game=A] Exchange 51" &&
             restarted.History[^2].DisplayText(false) == "[Hoodwin | game=B] Exchange 50");
-        var restored = await restarted.Archive.RestoreAsync(50);
+        using var restoredBuffer = await ArchivedTurnsFixture.LoadAsync(restarted.Archive, 50);
+        var restored = restoredBuffer.Turns;
         Check("restart retains source labels, ordinary replies and sent image descriptors",
             restored.Select(t => t.Text).SequenceEqual(texts.Skip(1)) && restored.All(t => t.Response.Contains("second increment")) &&
             restored[0] is { Chat: Other, AgentName: "Fox", SentImage.Bytes: null } && restored[0].Origin == origins[1] &&
@@ -81,23 +82,24 @@ internal static class DataSelfTest
         await restarted.BeginSessionAsync();
         Check("repeated attachment never duplicates history", Index().Turns.Count == 50 && restarted.History.Count == 50);
 
-        await restarted.ConfigureHistoryAsync(50, 5);
+        await restarted.SessionHistory.ConfigureHistoryAsync(50, 5);
         Check("changing preload alone preserves all fifty entries on disk", restarted.Buffer.VisibleTurns.Count == 5 && Index().Turns.Count == 50);
-        restarted.SaveHistoryEnabled = false;
-        await restarted.ConfigureHistoryAsync(3, 5);
+        restarted.SessionHistory.SaveHistoryEnabled = false;
+        await restarted.SessionHistory.ConfigureHistoryAsync(3, 5);
         Check("lowering depth with saving off trims even unloaded files", Index().Turns.Count == 3 && restarted.History.Count == 3 &&
             !Directory.EnumerateFiles(user.Archive.Root, "*.png", SearchOption.AllDirectories).Any());
-        await restarted.ConfigureHistoryAsync(50, 10);
+        await restarted.SessionHistory.ConfigureHistoryAsync(50, 10);
         await restarted.SendAsync(Other, "temporary", CancellationToken.None, new(Game: "fixture-game"));
         await restarted.EndSessionAsync(); await restarted.BeginSessionAsync();
         Check("off-mode exchanges survive context changes without becoming durable",
             restarted.History.Last().Text == "temporary" && Index().Turns.Count == 3);
-        restarted.SaveHistoryEnabled = true;
-        await restarted.RestoreAfterEnablingAsync();
+        restarted.SessionHistory.SaveHistoryEnabled = true;
+        await restarted.SessionHistory.RestoreAfterEnablingAsync();
         await restarted.SendAsync(Chat, "durable again", CancellationToken.None, new(Game: "fixture-game"));
-        using (var after = new UserConversation(browser, path)) {
+        using (var after = new UserConversation(browser, profile)) {
             await after.BeginSessionAsync();
-            var saved = await after.Archive.RestoreAsync(100);
+            using var savedBuffer = await ArchivedTurnsFixture.LoadAsync(after.Archive, 100);
+            var saved = savedBuffer.Turns;
             Check("growth after trim or re-enabling cannot revive removed or temporary turns",
                 saved.Select(t => t.Text).SequenceEqual(texts.TakeLast(3).Append("durable again")));
         }
@@ -107,11 +109,11 @@ internal static class DataSelfTest
         var sendsBefore = browser.Sends;
         await restarted.SendAsync(Chat, "already delivered", CancellationToken.None, new(Game: "fixture-game"));
         Check("local save failure preserves a completed response and leaves no send to recover",
-            restarted.History.Last().Complete && restarted.Pending == null && restarted.ArchiveNotice != null && File.ReadAllText(indexPath) == "{broken");
+            restarted.History.Last().Complete && restarted.Pending == null && restarted.SessionHistory.ArchiveNotice != null && File.ReadAllText(indexPath) == "{broken");
         File.WriteAllText(indexPath, valid);
-        await restarted.SaveHistoryAsync(); await restarted.SaveHistoryAsync();
+        await restarted.SessionHistory.SaveHistoryAsync(); await restarted.SessionHistory.SaveHistoryAsync();
         Check("retry writes the completed response once without resending", Index().Turns.Count == 5 &&
-            browser.Sends == sendsBefore + 1 && restarted.ArchiveNotice == null);
+            browser.Sends == sendsBefore + 1 && restarted.SessionHistory.ArchiveNotice == null);
         File.WriteAllText(indexPath + ".tmp", "{partial");
         await restarted.BeginSessionAsync();
         Check("interrupted replacement preserves the committed index", Index().Turns.Count == 5 && restarted.History.Count == 6);
@@ -121,10 +123,10 @@ internal static class DataSelfTest
         try { await restarted.BeginSessionAsync(); } catch (InvalidDataException) { failed = true; }
         Check("archive traversal is rejected before clearing current history", failed && restarted.History.Count == 6);
         File.WriteAllText(indexPath, valid);
-        restarted.SaveHistoryEnabled = false;
+        restarted.SessionHistory.SaveHistoryEnabled = false;
         await restarted.ClearSavedHistoryAsync();
         Check("clear with saving off removes the global feed, cached material and legacy images",
-            restarted.History.Count == 0 && restarted.Buffer.Images.Count == 0 && !Directory.Exists(legacy) && await restarted.SavedHistorySizeAsync() == 0);
+            restarted.History.Count == 0 && restarted.Buffer.Images.Count == 0 && !Directory.Exists(legacy) && await restarted.SessionHistory.SavedHistorySizeAsync() == 0);
 
         await CrossChatImageAsync(Path.Combine(root, "viewer"), Check);
         await MediaRetentionAsync(Path.Combine(root, "retention"), Check);
@@ -134,14 +136,14 @@ internal static class DataSelfTest
     static async Task CrossChatImageAsync(string directory, Action<string, bool> check)
     {
         var browser = new Stage3SelfTest.FakeBrowser();
-        var path = Path.Combine(directory, "user.json");
+        var profile = TestProfile.Create(directory);
         var png = Png();
-        using (var previous = new UserConversation(browser, path))
+        using (var previous = new UserConversation(browser, profile))
             await previous.SendAsync(Chat, "Old chat image", CancellationToken.None, new(Game: "fixture-game"), new(png, "capture.png", "image/png", "fixture"));
 
         var store = new SettingsStore(Path.Combine(directory, "settings.json"));
         store.Save(new() { ConversationId = Other });
-        var user = new UserConversation(browser, path);
+        var user = new UserConversation(browser, profile);
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync(); await user.BeginSessionAsync();
         var chat = new ChatOverlay(controller) { ShowActivated = false, Left = -2000 };
@@ -168,8 +170,8 @@ internal static class DataSelfTest
     }
     static async Task MediaRetentionAsync(string directory, Action<string, bool> check)
     {
-        var path = Path.Combine(directory, "user.json");
-        using var user = new UserConversation(new Stage3SelfTest.FakeBrowser(), path, new(5000, 1));
+        var profile = TestProfile.Create(directory);
+        using var user = new UserConversation(new Stage3SelfTest.FakeBrowser(), profile, new(5000, 1));
         var png = Png();
         var first = Turn(1, 4000); var second = Turn(2, 4000);
         second.Origin = new(Game: "legacy-game");
@@ -179,17 +181,18 @@ internal static class DataSelfTest
             user.Buffer.Add(turn);
         }
         await user.Buffer.TrimAsync();
-        string[] TempFiles() => Directory.GetFiles(path + ".history", "*", SearchOption.AllDirectories)
+        string[] TempFiles() => Directory.GetFiles(profile.HistorySpill, "*", SearchOption.AllDirectories)
             .Where(file => Path.GetFileName(file) != "lease").ToArray();
         var firstTextFile = first.TextFile;
         var before = TempFiles().Length;
-        await user.SaveHistoryAsync();
-        await user.ConfigureHistoryAsync(1, 10);
+        await user.SessionHistory.SaveHistoryAsync();
+        await user.SessionHistory.ConfigureHistoryAsync(1, 10);
         var retainedFile = Directory.GetFiles(user.Archive.Root, "turn.json", SearchOption.AllDirectories).Single();
         var legacyRecord = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(retainedFile))!.AsObject();
         legacyRecord.Remove("GeneratedPrefix");
         File.WriteAllText(retainedFile, legacyRecord.ToJsonString());
-        var saved = (await user.Archive.RestoreAsync(10)).Single();
+        using var savedBuffer = await ArchivedTurnsFixture.LoadAsync(user.Archive, 10);
+        var saved = savedBuffer.Turns.Single();
         check("archived turns predating prefixes display their literal question with either preference",
             saved.Origin?.Game == "legacy-game" && saved.DisplayText(true) == second.Text && saved.DisplayText(false) == second.Text);
         check("eviction physically releases spilled text and both sent and received image copies",
@@ -207,14 +210,14 @@ internal static class DataSelfTest
             !Directory.Exists(orphan) && retained.Id == second.Id && retained.Text == saved.Text && retained.Response == saved.Response);
         await user.ClearSavedHistoryAsync();
         check("clear with saving on releases all saved and temporary attachments",
-            await user.SavedHistorySizeAsync() == 0 && TempFiles().Length == 0 && user.Buffer.Images.Count == 0);
+            await user.SessionHistory.SavedHistorySizeAsync() == 0 && TempFiles().Length == 0 && user.Buffer.Images.Count == 0);
     }
     static async Task ControllerCases(string directory, Action<string, bool> check)
     {
         Directory.CreateDirectory(directory);
         var browser = new Stage3SelfTest.FakeBrowser(); var processes = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "settings.json")); store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = true });
-        var user = new UserConversation(browser, Path.Combine(directory, "user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(directory));
         var games = new GameSessions(processes, Path.Combine(directory, "games.json"));
         using var controller = ControllerFixture.Create(browser, store, conversation: user, games: games,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "services.json")));
@@ -225,42 +228,42 @@ internal static class DataSelfTest
         await controller.AttachAsync(processes.Process);
         check("changing games restores the selected conversation", user.History.Count == 1 && games.Current!.Name == "another-game");
         user.Buffer.Add(Turn(101)); processes.Alive = false; games.Poll();
-        for (int i = 0; i < 100 && user.HistoryBusy; i++) await Task.Delay(20);
-        check("game termination awaits save before clearing local history", user.History.Count == 0 && (await user.Archive.RestoreAsync(100)).Count == 2);
+        for (int i = 0; i < 100 && user.SessionHistory.HistoryBusy; i++) await Task.Delay(20);
+        check("game termination awaits save before clearing local history", user.History.Count == 0 && (await user.Archive.RestoreAsync(100, 0)).Count == 2);
         processes.Alive = true; await controller.AttachAsync(processes.Process);
         user.Buffer.Add(Turn(102));
         await controller.PrepareExitAsync();
-        check("normal Exit awaits all completed history before disposal", (await user.Archive.RestoreAsync(100)).Count == 3 && controller.Busy);
+        check("normal Exit awaits all completed history before disposal", (await user.Archive.RestoreAsync(100, 0)).Count == 3 && controller.Busy);
     }
     static async Task PendingCases(string directory, Action<string, bool> check)
     {
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "user.json");
+        var profile = TestProfile.Create(directory);
         var browser = new Stage3SelfTest.FakeBrowser { Pause = true };
-        using (var user = new UserConversation(browser, path) { SaveHistoryEnabled = true }) {
+        using (var user = new UserConversation(browser, profile) { SessionHistory = { SaveHistoryEnabled = true } }) {
             user.Buffer.Add(Turn(200));
             var sending = user.SendAsync(Chat, "Response at game exit", CancellationToken.None, new(Game: "fixture-game"));
             var id = user.Pending!.Id; await user.EndSessionAsync();
-            check("game exit preserves a pending receipt without archiving partial text", user.Pending?.Id == id && user.History.Count == 1 && (await user.Archive.RestoreAsync(100)).Count == 1);
+            check("game exit preserves a pending receipt without archiving partial text", user.Pending?.Id == id && user.History.Count == 1 && (await user.Archive.RestoreAsync(100, 0)).Count == 1);
             browser.Release.TrySetResult(true); await sending;
-            check("late completed response is saved once then removed from ended session", user.History.Count == 0 && user.Pending == null && (await user.Archive.RestoreAsync(100)).Count == 2);
+            check("late completed response is saved once then removed from ended session", user.History.Count == 0 && user.Pending == null && (await user.Archive.RestoreAsync(100, 0)).Count == 2);
             browser.Pause = true; browser.Release = new();
             using var cancel = new CancellationTokenSource();
             sending = user.SendAsync(Chat, "Clear while response is pending", cancel.Token, new(Game: "fixture-game"));
             await user.ClearSavedHistoryAsync();
-            check("clear retains receipt identity and persists its exclusion", user.Pending?.ExcludeFromHistory == true && File.Exists(path) && await user.SavedHistorySizeAsync() == 0);
+            check("clear retains receipt identity and persists its exclusion", user.Pending?.ExcludeFromHistory == true && File.Exists(profile.UserJournal) && await user.SessionHistory.SavedHistorySizeAsync() == 0);
             cancel.Cancel(); try { await sending; } catch (OperationCanceledException) { }
         }
         browser.Pause = false;
-        using (var restarted = new UserConversation(browser, path) { SaveHistoryEnabled = true }) {
+        using (var restarted = new UserConversation(browser, profile) { SessionHistory = { SaveHistoryEnabled = true } }) {
             restarted.Load(); var sends = browser.Sends; var reads = browser.UserCalls;
             bool refused = false;
             try { await restarted.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); } catch (IOException) { refused = true; }
-            await restarted.SaveHistoryAsync();
+            await restarted.SessionHistory.SaveHistoryAsync();
             check("an excluded interrupted receipt cannot be read resent or rearchived after restart", refused && restarted.Pending != null &&
-                restarted.History.Single().ArchiveExcluded && !restarted.History.Single().Complete && browser.Sends == sends && browser.UserCalls == reads && await restarted.SavedHistorySizeAsync() == 0);
+                restarted.History.Single().ArchiveExcluded && !restarted.History.Single().Complete && browser.Sends == sends && browser.UserCalls == reads && await restarted.SessionHistory.SavedHistorySizeAsync() == 0);
         }
-        using (var activeUser = new UserConversation(browser, Path.Combine(directory, "completed-after-clear", "user.json"))) {
+        using (var activeUser = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "completed-after-clear")))) {
             browser.Pause = true; browser.Release = new();
             var sending = activeUser.SendAsync(Chat, "Active at clear", CancellationToken.None, new(Game: "fixture-game"));
             activeUser.Draft = "Independent next draft";
@@ -268,14 +271,14 @@ internal static class DataSelfTest
             browser.Release.TrySetResult(true); await sending;
             check("completion after Clear releases the excluded turn and preserves the independent draft",
                 activeUser.History.Count == 0 && activeUser.Pending == null && activeUser.Draft == "Independent next draft" &&
-                await activeUser.SavedHistorySizeAsync() == 0);
+                await activeUser.SessionHistory.SavedHistorySizeAsync() == 0);
             browser.Pause = false;
         }
         // A failed normal Exit must leave the buffer usable for a later retry.
         var exitDirectory = Path.Combine(directory, "exit"); Directory.CreateDirectory(exitDirectory);
         var exitBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
         var store = new SettingsStore(Path.Combine(exitDirectory, "settings.json")); store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = true });
-        var exiting = new UserConversation(exitBrowser, Path.Combine(exitDirectory, "user.json"));
+        var exiting = new UserConversation(exitBrowser, TestProfile.Create(exitDirectory));
         using var controller = ControllerFixture.Create(exitBrowser, store, conversation: exiting,
             games: new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(exitDirectory, "games.json")),
             services: new ServiceCoordinator(exitBrowser, Path.Combine(exitDirectory, "service.json")));
@@ -286,20 +289,20 @@ internal static class DataSelfTest
         File.WriteAllText(exiting.Archive.Root, "block archive directory creation"); bool failed = false;
         try { await controller.PrepareExitAsync(); } catch (IOException) { failed = true; }
         await active;
-        check("failed Exit retains completed data and pending journal and releases closing gate", failed && !controller.Busy && exiting.History.Count == 2 && exiting.Pending != null && exiting.ArchiveNotice != null);
+        check("failed Exit retains completed data and pending journal and releases closing gate", failed && !controller.Busy && exiting.History.Count == 2 && exiting.Pending != null && exiting.SessionHistory.ArchiveNotice != null);
         File.Delete(exiting.Archive.Root); await controller.PrepareExitAsync();
-        check("Exit retry saves completed turns while the interrupted receipt remains locally preserved", (await exiting.Archive.RestoreAsync(100)).Count == 1 && File.Exists(Path.Combine(exitDirectory, "user.json")));
+        check("Exit retry saves completed turns while the interrupted receipt remains locally preserved", (await exiting.Archive.RestoreAsync(100, 0)).Count == 1 && File.Exists(TestProfile.Create(exitDirectory).UserJournal));
         bool rejected = false; try { await exiting.BeginSessionAsync(); } catch (InvalidOperationException) { rejected = true; }
         check("new attachment cannot abandon an unresolved receipt", rejected && exiting.Pending != null);
         // A missing saved image should settle as an error without breaking text restoration.
-        using var mediaUser = new UserConversation(browser, Path.Combine(directory, "media", "user.json")) { SaveHistoryEnabled = true };
+        using var mediaUser = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "media"))) { SessionHistory = { SaveHistoryEnabled = true } };
         mediaUser.Buffer.Add(new("media-missing", Chat, "Readable text") { Complete = true, SentImage = new("sent", "ready", Png()) });
-        await mediaUser.SaveHistoryAsync(); await mediaUser.BeginSessionAsync();
+        await mediaUser.SessionHistory.SaveHistoryAsync(); await mediaUser.BeginSessionAsync();
         await mediaUser.Buffer.LoadTextAsync(mediaUser.History.Last(), CancellationToken.None);
         var image = mediaUser.History.Last().SentImage!; File.Delete(image.ArchiveFile!);
         using var lease = mediaUser.Buffer.Images.Acquire(image, () => { }); await lease.Ready;
         check("missing image settles locally while restored text stays readable", lease.Error != null && mediaUser.History.Last().Text == "Readable text");
         await mediaUser.ClearSavedHistoryAsync();
-        check("missing image does not prevent clearing the archive", await mediaUser.SavedHistorySizeAsync() == 0);
+        check("missing image does not prevent clearing the archive", await mediaUser.SessionHistory.SavedHistorySizeAsync() == 0);
     }
 }

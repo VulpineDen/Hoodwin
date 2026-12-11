@@ -84,7 +84,7 @@ foreach ($case in @(@('155.0.0.1',$null,$true),@($null,'155.0.0.1',$true),@('0.0
 
 $stream = $worker.GetManifestResourceStream('languages')
 $reader = New-Object IO.StreamReader($stream)
-try { $rows = $reader.ReadToEnd().TrimEnd() -split '\r?\n' } finally { $reader.Dispose() }
+try { $rows = @($reader.ReadToEnd().TrimEnd() -split '\r?\n' | Where-Object { $_ -and !($_.StartsWith('#')) }) } finally { $reader.Dispose() }
 foreach ($line in $rows) {
     $row = $line.Split('|')
     foreach ($code in 23,24,25) {

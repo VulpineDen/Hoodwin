@@ -14,37 +14,20 @@ internal sealed record HotkeySpec(int Modifiers, int Key)
         ((modifiers & Shift) != 0 ? "Shift+" : "") + ((modifiers & Windows) != 0 ? "Win+" : "");
     public override string ToString() => ModifierPrefix(Modifiers) + (Keys)Key;
     internal string DisplayName => ModifierPrefix(Modifiers) + (Key is >= (int)Keys.D0 and <= (int)Keys.D9 ? ((char)Key).ToString() : ((Keys)Key).ToString());
-    public static HotkeySpec Parse(string value)
-    {
-        int modifiers = 0, key = 0;
-        foreach (var part in value.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) {
-            switch (part.ToLowerInvariant()) {
-                case "ctrl": modifiers |= Control; break;
-                case "alt": modifiers |= Alt; break;
-                case "shift": modifiers |= Shift; break;
-                case "win": modifiers |= Windows; break;
-                default:
-                    if (key != 0 || !Enum.TryParse<Keys>(part, true, out var parsed)) throw new ArgumentException(UiLanguage.Format("HotkeyInvalid", value));
-                    key = (int)parsed; break;
-            }
-        }
-        var result = new HotkeySpec(modifiers, key);
-        if (!result.Valid) throw UiMessage.Resource("KeyModifiers").AsException(text => new ArgumentException(text));
-        return result;
-    }
+
 }
 
 internal sealed class OverlayHotkeys : NativeWindow, IDisposable
 {
     internal const int AttachId = 1, ChatId = 2, ScreenshotId = 3, RegionId = 4;
     static readonly IntPtr MessageOnlyWindow = new(-3);
-    sealed record Bindings(HotkeySpec Attach, HotkeySpec Chat, HotkeySpec? Screenshot, HotkeySpec? Region);
+    sealed record Bindings(HotkeySpec Attach, HotkeySpec Chat, HotkeySpec Screenshot, HotkeySpec Region);
     Bindings? desired, registered;
     bool recording;
 
     public event Action<int, IntPtr>? Pressed;
     public OverlayHotkeys() => CreateHandle(new CreateParams { Parent = MessageOnlyWindow });
-    public string? Configure(bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec? screenshot = null, HotkeySpec? region = null)
+    public string? Configure(bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec screenshot, HotkeySpec region)
     {
         desired = enabled ? new(attach, chat, screenshot, region) : null;
         return recording ? null : Register(desired);
@@ -73,12 +56,12 @@ internal sealed class OverlayHotkeys : NativeWindow, IDisposable
         UnregisterAll();
         registered = null;
         if (next == null) return null;
-        (int Id, string Name, HotkeySpec? Binding)[] bindings =
+        (int Id, string Name, HotkeySpec Binding)[] bindings =
             [(AttachId, "HotkeyAttach", next.Attach), (ChatId, "HotkeyChat", next.Chat),
              (ScreenshotId, "HotkeyScreenshot", next.Screenshot), (RegionId, "HotkeyRegion", next.Region)];
         foreach (var (id, name, binding) in bindings)
         {
-            if (binding is null || Native.RegisterHotKey(Handle, id, (uint)binding.Modifiers | noRepeat, (uint)binding.Key)) continue;
+            if (Native.RegisterHotKey(Handle, id, (uint)binding.Modifiers | noRepeat, (uint)binding.Key)) continue;
             var error = new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             UnregisterAll();
             return UiLanguage.Format("RegisterKey", UiLanguage.Get(name), binding.DisplayName, error.Message);

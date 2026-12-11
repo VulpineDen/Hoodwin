@@ -320,7 +320,7 @@ internal sealed partial class ChatOverlay : W.Window
                 (controller.Settings.UseCtrlEnterToSend ? UiLanguage.Format("Newline", "Enter") : UiLanguage.Format("Newline", "Shift+Enter")) :
                 UiLanguage.Get("ChatOpenAttach");
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
-        if (conversation?.ArchiveNotice is { } archiveNotice) status.Text += "\n" + UiLanguage.Format("MessageDetail", archiveNotice, UiLanguage.Get("ArchiveRetry"));
+        if (conversation?.SessionHistory.ArchiveNotice is { } archiveNotice) status.Text += "\n" + UiLanguage.Format("MessageDetail", archiveNotice, UiLanguage.Get("ArchiveRetry"));
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;
         if (conversation?.RestartNotice is { } notice) status.Text += "\n" + notice;
         RenderAttachment();
@@ -546,20 +546,20 @@ internal sealed class ResponseToast : PassiveOverlay
             contentRefreshQueued = false; refreshContent?.Invoke();
         }));
     }
-    void ReleaseContent() { refreshContent = null; text.ReleaseText(); media.Present([]); historyPin?.Dispose(); historyPin = null; pinnedTurn = null; }
+    void ReleaseContent() { refreshContent = null; text.ReleaseText(); media.Clear(); historyPin?.Dispose(); historyPin = null; pinnedTurn = null; }
     void UpdateMotion() => motion.Update(animate && IsVisible && pinnedTurn != null && pinnedTurn.Failure == null &&
         (pinnedTurn.Complete || receivingResponse), pinnedTurn?.Complete == true, pinnedTurn?.Response.Length > 0);
-    public void Present(ChatTurn turn, bool receiving, string hotkey, double availableWidth, double availableHeight, string agentName = AgentIdentity.Fallback, HistoryBuffer? buffer = null, bool experimentalTextRender = false)
+    public void Present(ChatTurn turn, bool receiving, string hotkey, double availableWidth, double availableHeight, string agentName, HistoryBuffer buffer, bool experimentalTextRender = false)
     {
         bool firstPresentation = pinnedTurn != turn;
-        if (firstPresentation) { ReleaseContent(); historyPin = buffer?.Pin(turn); pinnedTurn = turn; }
+        if (firstPresentation) { ReleaseContent(); historyPin = buffer.Pin(turn); pinnedTurn = turn; }
         receivingResponse = receiving;
         refreshContent = null;
         text.SetExperimentalRender(experimentalTextRender);
         text.UpdateText(turn.Response.Length > 0 ? turn.Response : turn.FailureText ?? "", turn.ResponseMarkdown && turn.Response.Length > 0);
         if (firstPresentation) text.RestoreBeforePaint();
         refreshContent = () => Present(turn, receiving, hotkey, availableWidth, availableHeight, agentName, buffer, experimentalTextRender);
-        media.Present(turn.ResponseImages, buffer?.Images, turn.ProviderDisplayName);
+        media.Present(turn.ResponseImages, buffer.Images, turn.ProviderDisplayName);
         var name = turn.AgentName ?? agentName;
         heading.Text = turn.Failure != null ? "Hoodwin · " + UiLanguage.Get("Failed") : turn.Complete ? UiLanguage.Format("ResponseComplete", name) :
             !receiving ? UiLanguage.Format("ResponseInterrupted", name) : turn.GenerationComplete ? UiLanguage.Format("ResponseReceiving", name) : turn.ProgressText(name);

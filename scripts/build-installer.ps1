@@ -100,7 +100,7 @@ function Build-Version($version, $fixture) {
     $runtime = Join-Path $work 'publish'
     $out = [IO.Directory]::CreateDirectory((Join-Path $retained $version)).FullName
     Invoke-Tool dotnet @('publish',$project,'-c','Release','--no-restore','--no-self-contained','-o',$runtime,
-        "-p:Version=$version","-p:Company=$publisher","-p:HoodwinCaptureToolset=$($captureTools.Path)",'-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
+        "-p:Version=$version","-p:Company=$publisher","-p:HoodwinCaptureToolset=$($captureTools.Path)",'-p:HoodwinX64Package=true','-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
     Copy-Item -LiteralPath (Join-Path $packaging 'WINDOWS-SETUP.txt') -Destination $runtime
     $inventory = Join-Path $work 'inventory.txt'
     $names = @(Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object { [IO.Path]::GetRelativePath($runtime,$_.FullName) })
@@ -201,20 +201,26 @@ foreach ($extension in 'nlf','nsh') {
     [IO.File]::WriteAllText((Join-Path $klingon $name),[IO.File]::ReadAllText((Join-Path $packaging $name)),[Text.UTF8Encoding]::new($true))
 }
 $nsisLines = [Collections.Generic.List[string]]::new()
-$pickerRows = foreach ($line in Get-Content -Encoding utf8 -LiteralPath (Join-Path $packaging 'languages.txt')) {
-    if ($line.StartsWith('#') -or !$line) { continue }
-    $fields = $line.Split('|')
-    if ($fields.Count -ne 40) { throw "Invalid language row $($fields[0])" }
-    $name = $fields[2]
-    if ($name -eq 'Klingon') {
+$catalogSource = Join-Path $packaging 'languages.txt'
+$lines = [IO.File]::ReadAllLines($catalogSource)
+$columns = $lines[0].TrimStart('#').Split('|')
+$nsisKeys = 'LanguageTag','Keep','DeleteData','SharedData','Prerequisite','Failure','CloseApp','Repair','UpdateApp',
+    'LaunchHoodwin','DesktopShortcut','LaunchFailed','StartAsPlayer','RemovalSession','FileBusy','ManualExit','WindowsRequired','ProfileCleanupPending'
+foreach ($line in $lines | Select-Object -Skip 1) {
+    if (!$line -or $line.StartsWith('#')) { continue }
+    $values = $line.Split('|')
+    if ($values.Count -ne $columns.Count) { throw "Invalid language row $line" }
+    $row = @{}
+    for ($i = 0; $i -lt $columns.Count; $i++) { $row.Add($columns[$i], $values[$i]) }
+    if ($row.NsisName -eq 'Klingon') {
         $nsisLines.Add("!insertmacro MUI_LANGUAGEEX `"$klingon`" Klingon")
-    } else { $nsisLines.Add("!insertmacro MUI_LANGUAGE $name") }
-    $keys = @{LanguageTag=0;Keep=6;DeleteData=7;SharedData=8;Prerequisite=9;Failure=10;CloseApp=11;Repair=12;UpdateApp=13;LaunchHoodwin=14;DesktopShortcut=15;LaunchFailed=16;StartAsPlayer=17;RemovalSession=18;FileBusy=19;ManualExit=20;WindowsRequired=22;ProfileCleanupPending=28}
-    foreach ($key in $keys.Keys) { $nsisLines.Add(('LangString {0} {1} "{2}"' -f $key,$fields[1],$fields[$keys[$key]])) }
-    $ok = @{en='OK';es='Aceptar';de='OK';fr='OK';'zh-Hans'='确定';ru='ОК';uk='Гаразд';ko='확인';ja='OK';el='Εντάξει';tlh="lu'"}
-    "$line|$($ok[$fields[0]])"
+    } else { $nsisLines.Add("!insertmacro MUI_LANGUAGE $($row.NsisName)") }
+    foreach ($key in $nsisKeys) {
+        if (!$row[$key]) { throw "Missing $key in $($row.LanguageTag)" }
+        $nsisLines.Add(('LangString {0} {1} "{2}"' -f $key,$row.LangId,$row[$key]))
+    }
 }
-[IO.File]::WriteAllLines($langFile,[string[]]$pickerRows)
+[IO.File]::Copy($catalogSource, $langFile)
 [IO.File]::WriteAllLines($catalog,$nsisLines,[Text.UTF8Encoding]::new($true))
 if ($IncludeUpgradeFixture) { Build-Version '0.9.99' $true }
 Build-Version $productVersion $false
