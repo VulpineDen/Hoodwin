@@ -10,18 +10,32 @@ internal static class RuntimeAssets
             ("ChatAdapter.js", BrowserScripts.Chat),
             ("InspectPage.js", BrowserScripts.InspectPage),
             ("SetupAdapter.js", BrowserScripts.Setup),
-            ("SignOut.js", BrowserScripts.SignOut),
-            ("ServiceAdapter.js", BrowserScripts.Service)
+            ("SignOut.js", BrowserScripts.SignOut)
         ];
         var projectDirectory = Path.Combine(sourceRoot, "src", "Hoodwin");
         var scriptDirectory = Path.Combine(projectDirectory, "Transport", "Scripts");
-        // Older target checkouts keep all four scripts in the project root.
+        // Older target checkouts keep the scripts in the project root.
         if (!Directory.Exists(scriptDirectory)) scriptDirectory = projectDirectory;
         foreach (var script in scripts) {
             var source = Path.Combine(scriptDirectory, script.File);
             report.Check($"{script.File} loads verbatim from Hoodwin.dll", File.Exists(source) && script.Text == File.ReadAllText(source));
         }
-        var bundle = Path.GetDirectoryName(typeof(BrowserScripts).Assembly.Location)!;
+        var assembly = typeof(BrowserScripts).Assembly;
+        var adapter = File.ReadAllText(Path.Combine(scriptDirectory, "ServiceAdapter.js"));
+        var projectionPath = Path.Combine(scriptDirectory, "MessageProjection.js");
+        if (File.Exists(projectionPath)) {
+            var projection = File.ReadAllText(projectionPath);
+            foreach (var (file, source) in new[] { ("ServiceAdapter.js", adapter), ("MessageProjection.js", projection) }) {
+                using var stream = assembly.GetManifestResourceStream("Hoodwin." + file);
+                using var reader = stream == null ? null : new StreamReader(stream);
+                report.Check($"{file} is embedded verbatim in Hoodwin.dll", reader?.ReadToEnd() == source);
+            }
+            report.Check("The WebView receives the service adapter bound to the embedded message projection",
+                BrowserScripts.Service == adapter + "(" + projection + ")");
+        } else {
+            report.Check("The original single-file service adapter loads verbatim", BrowserScripts.Service == adapter);
+        }
+        var bundle = Path.GetDirectoryName(assembly.Location)!;
         report.Check("The bundle contains no loose browser scripts", !Directory.EnumerateFiles(bundle, "*.js").Any());
 #if HOODWIN_SHARED_PROFILE
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);

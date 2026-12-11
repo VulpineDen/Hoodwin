@@ -252,7 +252,7 @@ internal sealed class OpenClawFixture : IDisposable
                     if (Mode == "running") { lastRunningSubmission = submission; break; }
                     if (Mode == "late") await Event("chat", new { runId = lastRunningSubmission, sessionKey = key, agentId = "beta", state = "final", message = new { role = "assistant", content = "Late reply" } });
                     if (Mode == "mixed") { await User(execution, "other-client"); break; }
-                    string answer = service ? Mode == "bad-ack" ? "wrong" : $"HOODWIN_OK {submission}\nHOODWIN_NAME \"Fixture Claw\"" : intro ? "OK" : "Owned answer";
+                    string answer = service ? HandshakeFixture.Reply(Mode, submission, "Fixture Claw") : intro ? "OK" : "Owned answer";
                     var assistant = new { role = "assistant", content = new[] { new { type = "text", text = answer } }, __openclaw = new { runId = execution } };
                     await Event("session.message", new { runId = execution, sessionKey = key, agentId = agent, session = Row(key), message = assistant });
                     await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "final", message = new { role = "assistant", content = Array.Empty<string>() } });

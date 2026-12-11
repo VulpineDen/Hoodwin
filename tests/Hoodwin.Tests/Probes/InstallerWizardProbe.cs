@@ -61,6 +61,38 @@ namespace Hoodwin.Tests
             IntPtr env, string directory, ref Startup startup, out Handles handles);
         [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr process, out int exitCode);
+        [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr handle, uint timeout);
+        [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+        public static int RunOnPrivateDesktop(string executable, string arguments, string directory, uint timeout)
+        {
+            string name = "HoodwinRuntime" + Guid.NewGuid().ToString("N");
+            IntPtr desktop = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
+            if (desktop == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                var startup = new Startup { size = Marshal.SizeOf(typeof(Startup)), desktop = name };
+                Handles handles;
+                const int createNoWindow = 0x08000000;
+                if (!CreateProcess(executable, "\"" + executable + "\" " + arguments, IntPtr.Zero, IntPtr.Zero,
+                    false, createNoWindow, IntPtr.Zero, directory, ref startup, out handles))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                CloseHandle(handles.thread);
+                try
+                {
+                    if (WaitForSingleObject(handles.process, timeout) != 0)
+                    {
+                        TerminateProcess(handles.process, 1);
+                        throw new TimeoutException("The private-desktop package probe did not exit.");
+                    }
+                    int code;
+                    if (!GetExitCodeProcess(handles.process, out code)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    return code;
+                }
+                finally { CloseHandle(handles.process); }
+            }
+            finally { CloseDesktop(desktop); }
+        }
 
         static List<IntPtr> Windows(IntPtr handle, bool desktop)
         {

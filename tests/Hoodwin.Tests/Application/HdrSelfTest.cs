@@ -91,7 +91,6 @@ internal static class HdrSelfTest
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
         using var game = new Form { Text = "Hoodwin local HDR capture fixture", FormBorderStyle = FormBorderStyle.None, ClientSize = new(640, 360), BackColor = Color.CornflowerBlue };
         using var owner = new OverlayController(controller, processes, _ => { }, diagnosticsPath: Path.Combine(directory, "hdr-native-capture.jsonl"));
-        T? Field<T>(string name) => (T?)typeof(OverlayController).GetField(name, flags)!.GetValue(owner);
         Task Open(bool region) => (Task)typeof(OverlayController).GetMethod("OpenCaptureAsync", flags)!.Invoke(owner, [game.Handle, region])!;
         void Cancel() => owner.ImageCommand("CancelDraft");
         await FixtureForeground.ShowAndActivateAsync(game);

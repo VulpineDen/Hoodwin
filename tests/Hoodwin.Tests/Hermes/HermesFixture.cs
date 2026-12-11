@@ -322,7 +322,7 @@ internal sealed class HermesFixture : IDisposable
                         await Write(new { jsonrpc = "2.0", method = "event", @params = new { type = "message.delta", session_id = sid,
                             admission_id = admission, authority_epoch = 19, execution_generation = 4, payload = new { text = "unsequenced" } } });
                     var name = AssistantNames.GetValueOrDefault((profile, sid), "Fixture Hermes");
-                    var answer = service && Mode != "bad-handshake" ? $"HOODWIN_OK {submission}\nHOODWIN_NAME {JsonSerializer.Serialize(name)}" :
+                    var answer = service ? HandshakeFixture.Reply(Mode, submission, name) :
                         intro ? "OK" : Mode == "stream-only" ? "" : MediaAnswer ?? "Owned answer";
                     await Event("message.complete", new { text = answer, status = "complete", outcome = "completed", admission_id = admission,
                         persisted_turn = new { submission_id = submission } }, sid, admission, 4); break;

@@ -198,15 +198,18 @@ internal static class OpenClawChecks
             gateway.Mode = "running";
             var inFlight = controller.SendTextAsync("switch during reply");
             await Until(() => feed.History.Last().Response == "Owned");
-            var interrupted = feed.History.Last();
-            await Browse(target with { AgentId = "alpha" });
+            var interruptedId = feed.Pending!.Id;
             int abortCount = gateway.Count("chat.abort");
+            await Browse(target with { AgentId = "alpha" });
             gateway.Mode = "late";
             await controller.ConnectFromLauncherAsync(false, "global");
             await inFlight;
-            Require("Confirming another agent with the same key preserves the interrupted fragment, ignores its late final and detaches",
+            using var interruptedRecord = JsonDocument.Parse(File.ReadAllText(controller.LastRecoveryRecord!));
+            var savedFragment = interruptedRecord.RootElement.GetProperty("Turns").EnumerateArray().Single();
+            Require("Disconnect archives the owned fragment and switching to the same key on another agent ignores its late final",
                 controller.VerifiedAgentName == "Fixture Claw" && controller.Settings.OpenClawSessionId == "physical-a" && controller.Games.Current == null &&
-                interrupted.Response == "Owned" &&
+                interruptedRecord.RootElement.GetProperty("UserRequest").Field("OpenClawSessionId") == "physical-b" &&
+                savedFragment.Field("Id") == interruptedId && savedFragment.Field("Response") == "Owned" && !pieces.Contains("Late reply") &&
                 gateway.Count("chat.abort") == abortCount && gateway.Calls.Count(c => c.Method == "chat.send" && c.Args.Field("message")!.EndsWith("switch during reply")) == 1);
             gateway.Mode = "";
             await Browse(target); await controller.ConnectFromLauncherAsync(false, "global");
@@ -228,10 +231,11 @@ internal static class OpenClawChecks
             Require("Introduction precedes the separate handshake; both remain outside the feed", prompts.Length == 2 &&
                 prompts[0] == "This chat is dedicated to Hoodwin.\nSuggested title: Hoodwin Chat.\nReply only with OK." &&
                 IdentitySelfTest.AsksForAssistantName(prompts[1]));
-            await Browse(target); gateway.Mode = "bad-ack"; await controller.ConnectFromLauncherAsync(true, "");
+            await Browse(target); gateway.Mode = HandshakeFixture.WrongId; await controller.ConnectFromLauncherAsync(true, "");
             var second = store.Load();
-            Require("A second namesake is distinct and a failed handshake retains its ID", second.OpenClawSessionId != first.OpenClawSessionId &&
+            Require("A second namesake retains its distinct ID after a handshake reply with the wrong request ID", second.OpenClawSessionId != first.OpenClawSessionId &&
                 second.ConversationId != first.ConversationId && !controller.HandshakeStatus.StartsWith("Verified") && gateway.Count("sessions.create") == 2);
+            await HandshakeFixture.CheckRejectedRetries(controller, mode => gateway.Mode = mode, Sends, Require);
             gateway.Mode = "";
             await controller.PrepareExitAsync(); controller.Dispose();
             controller = Make(out feed);

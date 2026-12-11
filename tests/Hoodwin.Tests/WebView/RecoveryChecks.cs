@@ -18,7 +18,8 @@ internal static class RecoveryChecks
     static SettingsStore Store(string folder)
     {
         var store = new SettingsStore(Path.Combine(folder, "settings.json"));
-        store.Save(new() { ConversationId = Chat });
+        // A newly created chat awaiting its title keeps the verified connection host live.
+        store.Save(new() { ConversationId = Chat, ConversationTitlePending = true });
         return store;
     }
 
@@ -42,7 +43,7 @@ internal static class RecoveryChecks
         conversation.Draft = "Retained draft";
         fake.Fail();
         await controller.MonitorAsync();
-        check("idle failure waits for explicit Reconnect", controller.State == ConnectionState.Error && fake.Recreated == 0 && controller.CanReconnect);
+        check("failure while awaiting the chat title waits for explicit Reconnect", controller.State == ConnectionState.Error && fake.Recreated == 0 && controller.CanReconnect);
         await controller.ReconnectAsync();
         check("explicit reconnect recreates once, verifies the same chat and retains its draft without ordinary sends", controller.CanContinue &&
             fake.Recreated == 1 && controller.Settings.ConversationId == Chat && conversation.Draft == "Retained draft" && fake.ServiceCalls == 2 && fake.UserSends == 0);
@@ -169,10 +170,13 @@ internal static class RecoveryChecks
         var services = new ServiceCoordinator(host, Path.Combine(local, "service.json"));
         using var controller = ControllerFixture.Create(host, Store(local), services: services, conversation: user);
         await controller.StartAsync();
-        check("native fixture verifies the saved chat in a hidden host without an ordinary send", controller.CanContinue && !host.Visible && sends == 0 && handshakes == 1);
+        check("native fixture verifies the saved chat in a hidden host without an ordinary send", controller.CanContinue && controller.Settings.ConversationTitlePending && !host.Visible &&
+            host.BrowserControl.CoreWebView2 != null && sends == 0 && handshakes == 1);
+        CoreWebView2 ActiveCore() => host.BrowserControl.CoreWebView2
+            ?? throw new InvalidOperationException("The selected conversation has no active WebView.");
         async Task Crash() {
             // PID is obtained directly from this isolated owned control, never by name.
-            using var process = Process.GetProcessById((int)host.BrowserControl.CoreWebView2.BrowserProcessId);
+            using var process = Process.GetProcessById((int)ActiveCore().BrowserProcessId);
             process.Kill();
             await Until(() => host.NeedsRecovery);
         }
@@ -185,7 +189,7 @@ internal static class RecoveryChecks
             generations == 2 && failures == 1 && old.IsDisposed && host.Controls.Count == 1 && sends == 0 && handshakes == 2);
 
         hold = true;
-        await host.BrowserControl.CoreWebView2.ExecuteScriptAsync("window.hold=true");
+        await ActiveCore().ExecuteScriptAsync("window.hold=true");
         var receive = user.SendAsync(Chat, "Same text\nsecond line", CancellationToken.None, new(Game: "fixture-game"));
         await Until(() => user.Pending?.MessageId != null && user.History.Last().Response.Length > 0);
         var request = user.Pending!;

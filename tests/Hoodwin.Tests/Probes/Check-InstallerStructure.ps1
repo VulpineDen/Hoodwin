@@ -78,6 +78,7 @@ $refs = foreach ($pack in 'Microsoft.NETCore.App.Ref','Microsoft.WindowsDesktop.
     $ref = (Get-ChildItem (Join-Path $packs $pack) -Directory | Where-Object Name -like '10.*' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).FullName
     (Get-ChildItem (Join-Path $ref 'ref/net10.0') -File -Filter '*.dll').FullName
 }
+$refs = @($refs | Group-Object { [IO.Path]::GetFileName($_) } | ForEach-Object { $_.Group[-1] })
 $entry = Join-Path $app 'InstallerX64Probe.dll'
 $csc = @((Join-Path $env:ProgramFiles "dotnet/sdk/$sdk/Roslyn/bincore/csc.dll"),'/nologo','/nostdlib+','/target:exe',"/out:$entry") +
     @($refs | ForEach-Object { "/reference:$_" }) + @("/reference:$(Join-Path $app 'Microsoft.Web.WebView2.Core.dll')",
@@ -85,9 +86,10 @@ $csc = @((Join-Path $env:ProgramFiles "dotnet/sdk/$sdk/Roslyn/bincore/csc.dll"),
 & dotnet @csc
 if ($LASTEXITCODE -ne 0) { throw 'Could not compile the external x64 WebView probe.' }
 $argsForHost = 'exec --runtimeconfig "{0}" --depsfile "{1}" "{2}" "{3}"' -f (Join-Path $app 'Hoodwin.runtimeconfig.json'),$deps,$entry,(Join-Path $evidence 'webview-profile')
-$process = Start-Process dotnet -ArgumentList $argsForHost -WindowStyle Hidden -PassThru
-if (!$process.WaitForExit(60000)) { $process.Kill(); throw 'The packaged WebView did not load the local page in time.' }
-Check ($process.ExitCode -eq 0) 'Actual installed x64 WebView2 loads and reads a local page'
+$wpf = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'WPF'
+Add-Type -Path (Join-Path $PSScriptRoot 'InstallerWizardProbe.cs') -ReferencedAssemblies System.Drawing,System.Core,System.Management,"$wpf/UIAutomationClient.dll","$wpf/UIAutomationTypes.dll","$wpf/WindowsBase.dll"
+$code = [Hoodwin.Tests.InstallerWizardProbe]::RunOnPrivateDesktop((Get-Command dotnet.exe).Path,$argsForHost,$app,60000)
+Check ($code -eq 0) 'Actual installed x64 WebView2 loads and reads a local page'
 [ordered]@{completed=$checks.Count; passed=$checks.ToArray(); workerSha256=(Get-FileHash $Worker).Hash} |
     ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $evidence 'checks.json')
 Write-Output "Passed $($checks.Count) installer structure checks. Evidence: $evidence"

@@ -159,11 +159,13 @@ internal static class NoticePlacementChecks
                     Aligned() && Native.WindowBounds(response.Handle)?.Top < start.Top);
                 turn.Response = "Image reply";
                 turn.ResponseImages = [new("delayed", "loading")];
+                popupBuffer.Images.Observe(turn);
                 previousFit = default;
                 PlaceNotices();
                 await Task.Delay(40);
                 var loaded = new ResponseImage("delayed", "ready", bytes);
                 turn.ResponseImages = [loaded];
+                popupBuffer.Images.Observe(turn);
                 previousFit = default;
                 PlaceNotices();
                 await WaitFor(() => loaded.CachedBitmap != null);

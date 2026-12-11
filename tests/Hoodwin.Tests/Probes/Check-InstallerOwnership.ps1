@@ -93,8 +93,9 @@ function Maintain([string]$worker, [string]$root, [string]$operation, [string[]]
             }
         }
         $busyFile = if ($reply -ceq 'file-in-use') { $reader.ReadString() }
+        if ($reply -ceq 'setup-rejected') { $reason = $reader.ReadString(); $argument = $reader.ReadString() }
         if (!$child.WaitForExit(15000)) { throw "Worker $operation did not exit." }
-        return [pscustomobject]@{ Reply = $reply; Code = $child.ExitCode; Prompts = $prompts.ToArray(); BusyFile = $busyFile }
+        return [pscustomobject]@{ Reply = $reply; Code = $child.ExitCode; Prompts = $prompts.ToArray(); BusyFile = $busyFile; Reason = $reason; Argument = $argument }
     } finally {
         $server.Dispose()
         if ($child) {
@@ -192,7 +193,8 @@ try {
     Write-FixtureFile $fresh 'Hoodwin.exe' 'foreign executable'
     $beforeFresh = Snapshot $fresh
     $result = Maintain $first $fresh install-interactive
-    Check ($result.Code -ne 0 -and (Snapshot $fresh) -ceq $beforeFresh) 'An unmarked folder always refuses an occupied runtime path'
+    Check ($result.Code -eq 26 -and $result.Reason -ceq 'OccupiedFile' -and $result.Argument -ceq (Join-Path $fresh 'Hoodwin.exe') -and
+        (Snapshot $fresh) -ceq $beforeFresh) 'An unmarked folder always refuses an occupied runtime path'
 
     $legacy = Join-Path $evidence 'unknown legacy runtime'
     $legacyMarker = "Hoodwin.ClassicInstallerTest`n$sid"

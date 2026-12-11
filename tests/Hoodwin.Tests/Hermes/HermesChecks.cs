@@ -215,10 +215,10 @@ internal static class HermesChecks
                     gateway.Requests.Count(r => r.Method == "prompt.submit" && r.Args.Field("text")?.EndsWith(" once") == true) == 1);
                 if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
-                gateway.Mode = "bad-handshake";
+                gateway.Mode = HandshakeFixture.WrongId;
                 await controller.ConnectFromLauncherAsync(true, "", gatewayEffort: "low");
                 var first = settings.Load().ConversationId;
-                Expect("creation persists the ID and chosen effort even when handshake fails with history off",
+                Expect("creation retains the ID and chosen effort when the handshake reply names the wrong request",
                     first?.StartsWith("local-") == true && gateway.Level("beta", first) == "low" && !settings.Load().SaveHistoryEnabled && !controller.HandshakeStatus.StartsWith("Verified"));
                 string[] Prompts(string? chat) => gateway.Requests.Where(r => r.Method == "prompt.submit" &&
                     r.Args.Field("profile") == "beta" && r.Args.Field("session_id") == chat).Select(r => r.Args.Field("text")!).ToArray();
@@ -227,6 +227,7 @@ internal static class HermesChecks
                     !Prompts("cli").Contains(HermesFixture.ExpectedIntroduction));
                 Expect("new and existing Hermes chats both receive the question about the assistant's own name",
                     Prompts(first).Any(IdentitySelfTest.AsksForAssistantName) && Prompts("cli").Any(IdentitySelfTest.AsksForAssistantName));
+                await HandshakeFixture.CheckRejectedRetries(controller, mode => gateway.Mode = mode, () => gateway.Count("prompt.submit"), Expect);
                 if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
                 gateway.Mode = "lost-introduction";

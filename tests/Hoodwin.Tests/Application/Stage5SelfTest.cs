@@ -123,7 +123,13 @@ internal static class Stage5SelfTest
                 evidence.RootElement.GetProperty("UserRequest").GetProperty("ImageName").GetString() == image.Name && browser.UserCalls == preparationCalls);
         }
         Check("Cancel removes only the unsent turn through the shared controller", await controller.DiscardImageAsync() && browser.Discards == 1 && conversation.History.Count == 3);
+        // The failed transport invalidated its verified connection. Re-establish
+        // the attachment before creating the next independent unsent receipt.
+        await controller.ReconnectAsync();
+        if (!await controller.AttachAsync(processes.Process)) throw new InvalidOperationException(controller.Message);
         await controller.SendImageAsync(Chat, "Retire this unsent image", Image());
+        Check("the second preparation failure leaves its own unsent receipt",
+            conversation.Pending is { MayHaveSent: false, Text: "Retire this unsent image" });
         int sends = browser.Sends, calls = browser.UserCalls, services = connection.Services;
         await controller.ReconnectAsync();
         Check("Reconnect retires the unsent screenshot locally without upload or send", browser.Sends == sends && browser.UserCalls == calls && browser.Services == 0 && connection.Services == services + 1 &&

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -25,7 +26,7 @@ internal static class InstallerX64Probe
                 core.NavigateToString("<title>Hoodwin local x64 probe</title>");
                 if (await loaded.Task && await core.ExecuteScriptAsync("document.title") == "\"Hoodwin local x64 probe\"") result = 0;
             }
-            catch (Exception ex) { Console.Error.WriteLine(ex); }
+            catch (Exception ex) { File.WriteAllText(Path.Combine(Path.GetDirectoryName(args[0]), "webview-error.txt"), ex.ToString()); }
             finally { form.Close(); }
         };
         Application.Run(form);

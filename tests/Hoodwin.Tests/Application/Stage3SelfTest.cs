@@ -4,7 +4,7 @@ using System.Windows.Media.Imaging;
 
 internal static class Stage3SelfTest
 {
-    const string Chat = "12345678-1234-1234-1234-123456789abc";
+    internal const string Chat = "12345678-1234-1234-1234-123456789abc";
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("stage 3: " + name, pass);

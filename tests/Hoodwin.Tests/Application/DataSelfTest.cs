@@ -227,8 +227,8 @@ internal static class DataSelfTest
         processes.Process = processes.Process with { Executable = "another-game" };
         await controller.AttachAsync(processes.Process);
         check("changing games restores the selected conversation", user.History.Count == 1 && games.Current!.Name == "another-game");
-        user.Buffer.Add(Turn(101)); processes.Alive = false; games.Poll();
-        for (int i = 0; i < 100 && user.SessionHistory.HistoryBusy; i++) await Task.Delay(20);
+        user.Buffer.Add(Turn(101)); processes.Alive = false;
+        await controller.MonitorAsync();
         check("game termination awaits save before clearing local history", user.History.Count == 0 && (await user.Archive.RestoreAsync(100, 0)).Count == 2);
         processes.Alive = true; await controller.AttachAsync(processes.Process);
         user.Buffer.Add(Turn(102));

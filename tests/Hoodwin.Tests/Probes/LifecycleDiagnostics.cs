@@ -27,7 +27,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
         report = Path.Combine(root, "evidence", handshakeOnly ? (localOnly ? "handshake-local.json" : "handshake-measurement.json") : localOnly ? "lifecycle-local.json" : "lifecycle-measurement.json");
         Directory.CreateDirectory(Path.GetDirectoryName(report)!);
         var timing = new StartupTiming();
-            using var singleton = Hoodwin.Tests.ManualProbes.AcquireApplicationMutex(out bool exclusive);
+        using var singleton = Hoodwin.Tests.ManualProbes.AcquireApplicationMutex(out bool exclusive);
         try {
             if (!exclusive) throw new IOException("Close the main Hoodwin before measuring its browser profile.");
             if (Environment.GetCommandLineArgs().Contains("--lifecycle-release-local")) { await CheckLocalRelease(work); return; }
@@ -41,13 +41,13 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             }
             // Settings and synthetic history are isolated. User settings/archives are untouched.
             var store = new SettingsStore(Path.Combine(work, "settings.json"));
-            store.Save(saved with { OverlayEnabled = false, SaveHistoryEnabled = false, DebugStartupTimingEnabled = handshakeOnly });
+            store.Save(saved with { OverlayEnabled = !handshakeOnly, SaveHistoryEnabled = !handshakeOnly, DebugStartupTimingEnabled = handshakeOnly });
             using var browser = new ProbeBrowser(Path.Combine(privateDir, "browser-profile"), localOnly, timing);
             var services = new ServiceCoordinator(browser, Path.Combine(work, "service-journal.json"));
             var processes = new Stage3SelfTest.FakeProcesses();
             var games = new GameSessions(processes, Path.Combine(work, "games.json"));
             var user = new UserConversation(browser, TestProfile.Create(work));
-            using var controller = ControllerFixture.Create(browser, store, services: services, games: games, conversation: user, startupTiming: timing);
+            using var controller = ControllerFixture.Create(browser, store, services: services, games: games, conversation: user, startupTiming: timing, gameplayBrowser: new Stage3SelfTest.FakeBrowser());
             using var overlay = new OverlayController(controller, processes, _ => { });
             using var launcher = new LauncherForm(controller, () => { }, hotkeys: overlay.Shortcuts);
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(6));
@@ -73,20 +73,17 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             }
             await Samples("initial_idle", browser, user, overlay, deadline.Token);
 
-            games.Attach(processes.Process);
+            if (!await controller.AttachAsync(processes.Process)) throw new IOException(controller.Message);
             Seed(user, overlay, saved.ConversationId, processes.Process);
             await user.Buffer.TrimAsync();
             await Samples("synthetic_session_loaded", browser, user, overlay, deadline.Token);
-            processes.Alive = false; games.Poll();
-            while (user.SessionHistory.HistoryBusy) await Task.Delay(20, deadline.Token);
+            processes.Alive = false;
+            await controller.MonitorAsync();
             await Samples("existing_game_exit_cleanup", browser, user, overlay, deadline.Token);
             if (user.History.Count != 0) throw new IOException("Completed history was not released.");
-            // Exercise the existing explicit draft-release method only in this harness.
-            // Production game-exit behavior remains unchanged pending its own implementation.
-            overlay.ImageCommand("CancelDraft");
-            await Samples("draft_released_browser_retained", browser, user, overlay, deadline.Token);
+            if (overlay.ImageField<ScreenshotDraft?>("screenshot") != null) throw new IOException("Game exit retained the image draft.");
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
-            await Samples("diagnostic_gc_browser_retained", browser, user, overlay, deadline.Token);
+            await Samples("diagnostic_gc_after_game_exit", browser, user, overlay, deadline.Token);
 
             for (int i = 0; i < (localOnly ? 1 : 3); i++) {
                 RequireReady(controller, services, user);
@@ -112,7 +109,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
         }
     }
     static void RequireReady(SetupController controller, ServiceCoordinator services, UserConversation user) {
-        if (controller.State != ConnectionState.Ready || controller.Busy || services.Pending != null || user.Pending != null)
+        if (!controller.LauncherConnected || controller.Busy || services.Pending != null || user.Pending != null)
             throw new IOException("Measurement stopped before readiness: " + controller.State + ". " + controller.Message);
     }
     async Task CheckLocalRelease(string work) {
@@ -162,22 +159,24 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
     internal sealed record ProcessMemory(int Pid, string Kind, long PrivateBytes, long WorkingSetBytes);
     // Forwarding is confined to this probe: keep the same controller/UI while disposing
     // its owned browser and recreating it through the existing recovery path.
-    sealed class ProbeBrowser(string profile, bool local, StartupTiming timing) : ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser
+    sealed class ProbeBrowser(string profile, bool local, StartupTiming timing) : ISetupBrowser, IServiceBrowser, IUserBrowser, IRecoverableBrowser, IIdleBrowser
     {
         ISetupBrowser? current;
         readonly Stopwatch cycle = new();
         double allocationMs, pageReadyMs, exchangeStartMs, exchangeEndMs;
         public int Exchanges { get; private set; }
-        public bool NeedsRecovery => current == null || (current as IRecoverableBrowser)?.NeedsRecovery == true;
+        double lastReleaseMs;
+        public bool NeedsRecovery => (current as IRecoverableBrowser)?.NeedsRecovery == true;
         public event Action? Failed;
         public void BeginCycle() { allocationMs = pageReadyMs = exchangeStartMs = exchangeEndMs = 0; cycle.Restart(); }
         public object Timings() => new { allocationMs, pageReadyMs, exchangeStartMs, exchangeEndMs, fullReadyMs = cycle.Elapsed.TotalMilliseconds };
         public async Task InitializeAsync(CancellationToken token) {
+            if (current != null) return;
             current = local ? new Stage3SelfTest.FakeBrowser() : new SetupBrowser(profile, startupTiming: timing);
             if (current is IRecoverableBrowser recovery) recovery.Failed += () => Failed?.Invoke();
             await current.InitializeAsync(token); allocationMs = cycle.Elapsed.TotalMilliseconds;
         }
-        public async Task RecreateAsync(CancellationToken token) { if (current != null) throw new InvalidOperationException("Release first."); await InitializeAsync(token); }
+        public async Task RecreateAsync(CancellationToken token) { await ReleaseAsync(token); await InitializeAsync(token); }
         public Task NavigateAsync(string url, CancellationToken token) => current!.NavigateAsync(url, token);
         public async Task<PageSnapshot> ReadAsync(CancellationToken token) {
             var page = await current!.ReadAsync(token);
@@ -203,7 +202,9 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
             }
             return rows.ToArray();
         }
+        Task IIdleBrowser.ReleaseAsync(CancellationToken token) => ReleaseAsync(token);
         public async Task<double> ReleaseAsync(CancellationToken token) {
+            if (current == null) return lastReleaseMs;
             var watch = Stopwatch.StartNew();
             var owned = new List<Process>();
             foreach (var row in Processes()) {
@@ -216,7 +217,7 @@ internal sealed class LifecycleDiagnostics(bool localOnly) : Form
                 // without delivering BrowserProcessExited to the extra environment wrapper.
                 await Task.WhenAll(owned.Select(p => p.WaitForExitAsync(token))).WaitAsync(TimeSpan.FromSeconds(20), token);
             } finally { foreach (var p in owned) p.Dispose(); }
-            return watch.Elapsed.TotalMilliseconds;
+            return lastReleaseMs = watch.Elapsed.TotalMilliseconds;
         }
         public void Dispose() { current?.Dispose(); current = null; }
     }

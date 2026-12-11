@@ -114,7 +114,9 @@ function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusy
         $write.Flush()
         $response = $read.ReadString()
         if ($ExpectCollision) {
-            Check ($response -ne 'ready' -and $response -ne 'file-conflict' -and $process.WaitForExit(15000) -and $process.ExitCode -ne 0) 'Silent packaged worker rejects an occupied unmarked destination'
+            Check ($response -ceq 'setup-rejected' -and $read.ReadString() -ceq 'OccupiedFile' -and
+                $read.ReadString() -ceq (Join-Path $root 'Hoodwin.exe') -and $process.WaitForExit(15000) -and
+                $process.ExitCode -eq 26) 'Silent packaged worker rejects an occupied unmarked destination'
             return
         }
         if ($expectedBusyFile) {

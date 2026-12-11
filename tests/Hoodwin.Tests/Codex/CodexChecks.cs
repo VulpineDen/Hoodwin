@@ -40,12 +40,10 @@ internal static class CodexChecks
             var sending = controller.SendTextAsync("Previous provider question");
             await Until(() => feed.History.LastOrDefault()?.Response == "Owned fragment");
             check("Connected launcher cannot change the destination while a reply is active", !controller.CanEditDestination);
-            var disconnecting = controller.DisconnectAsync();
-            web.DelayedUser.SetResult(true);
-            await Task.WhenAll(sending, disconnecting);
+            web.Fail();
             await controller.BrowseAsync(local.DefaultScope);
-            check("Missing CLI offers manual selection after disconnect", controller.CliNeedsPath &&
-                controller.CliStatus == "Local Codex was not found." && controller.Games?.Current == null);
+            check("Missing CLI offers manual selection after the active provider fails", controller.CliNeedsPath &&
+                controller.CliStatus == "Local Codex was not found." && !controller.GameReady && controller.Games?.Current != null);
             var observed = new List<string>();
             cli.Changed += () => observed.Add(cli.Status);
             await controller.SelectExecutableAsync(fixtureExe + ".missing", true);
@@ -62,7 +60,9 @@ internal static class CodexChecks
             check("Cancelling Codex browsing preserves the saved ChatGPT selection", settings.Load().ConversationId == WebChat && !controller.GameReady);
             await controller.OpenChatPickerAsync();
             await controller.BrowseAsync(local.DefaultScope);
-            await controller.ConnectFromLauncherAsync(false, CodexFixtureServer.Existing);
+            var switching = controller.ConnectFromLauncherAsync(false, CodexFixtureServer.Existing);
+            web.DelayedUser.SetResult(true);
+            await Task.WhenAll(sending, switching);
             check("Confirmed cross-provider switch detaches and rejects late ChatGPT content", controller.Games?.Current == null &&
                 controller.HandshakeStatus == "Verified · Fixture Codex" && feed.History.All(t => t.Response != "Late reply"));
             check("The Codex turn asks the replying assistant for its own name",
@@ -272,10 +272,11 @@ internal static class CodexChecks
                 controller.Message.Contains("local Codex client") && controller.CliStatus == "Found Codex CLI 0.171.0-fixture" && !controller.CliNeedsPath);
             Mode("normal");
             await controller.ConnectAsync();
-            Mode("bad-ack");
+            Mode(HandshakeFixture.WrongId);
             await Create();
-            check("Persisted first input survives a rejected handshake", settings.Load().ConversationId is { } persisted && persisted != newId &&
+            check("Persisted first input survives a handshake reply with the wrong request ID", settings.Load().ConversationId is { } persisted && persisted != newId &&
                 File.Exists(CodexFixtureServer.Store(root, persisted)) && !controller.CanAttach && controller.Message.Contains("acknowledgement"));
+            await HandshakeFixture.CheckRejectedRetries(controller, Mode, () => Count("turn/start"), check);
             Mode("lost-name");
             await Create();
             var unnamed = settings.Load().ProvisionalCodexThread;
