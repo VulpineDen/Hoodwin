@@ -295,14 +295,19 @@ internal static partial class LauncherChecks
         check("OpenClaw permits default creation with no advertised reasoning levels", !view.GatewayLevels.IsEnabled && view.Primary.IsEnabled);
         Invoke(view.Primary);
         await Connected();
+        // Verification enables Disconnect before the launcher's click handler finishes selecting the new row.
+        await Until(() => view.NewChat.IsChecked == false && view.Conversation.SelectedItem is ChatChoice row &&
+            row.Id == controller.Settings.ConversationId && row.Id != created.ConversationId);
+        var connectedSettings = store.Load();
         var defaultCreation = gateway.Calls.Last(c => c.Method == "sessions.create").Args;
         check("Normal creation selects the new session and sends its introduction followed by its handshake",
-            view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && store.Load().ConversationId != created.ConversationId &&
+            view.Conversation.SelectedItem is ChatChoice selected && selected.Id == connectedSettings.ConversationId &&
+            view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && connectedSettings.ConversationId != created.ConversationId &&
             defaultCreation.Member("thinkingLevel").ValueKind == JsonValueKind.Undefined &&
             defaultCreation.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("models.list") == 0 &&
-            gateway.Calls.Where(c => c.Method == "chat.send").TakeLast(2).Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
+            gateway.Calls.Where(c => c.Method == "chat.send" && c.Args.Field("sessionId") == connectedSettings.OpenClawSessionId)
+                .Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
             intro.StartsWith("This chat is dedicated") && verify.StartsWith("[Hoodwin service"));
-        var connectedSettings = store.Load();
         check("The new physical session replaces the previous launcher choice on disk before disconnect",
             connectedSettings.LauncherChoices[OpenClawProvider.Id] is { NewChat: false } savedChoice &&
             savedChoice.ChatId == connectedSettings.ConversationId && savedChoice.BackingSessionId == connectedSettings.OpenClawSessionId);
