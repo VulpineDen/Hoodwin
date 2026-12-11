@@ -183,19 +183,22 @@ internal static partial class LauncherChecks
             var feedback = HermesSignInDriver.Feedback(dialog);
             await Until(() => feedback.IsVisible && feedback.Message.Text.Contains("503"));
             check("A dashboard load failure offers a reload in the same window", dialog.Visible && feedback.Retry.IsEnabled);
+            Task RetryDashboard()
+            {
+                Invoke(feedback.Retry);
+                return Task.CompletedTask;
+            }
             gateway.Mode = "access-denied";
-            Invoke(feedback.Retry);
-            var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
-            await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
+            var dashboard = await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url, RetryDashboard, token);
+            await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url,
+                () => HermesSignInDriver.SubmitFixtureFormAsync(dashboard), token);
             await Until(() => feedback.Message.Text.Contains("denied access"));
-            await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
             dashboard.CoreWebView2.Navigate(new Uri(gateway.Url, "hoodwin-signin-complete").AbsoluteUri);
             await Until(() => feedback.Message.Text.Contains("could not confirm") && dashboard.Enabled);
             check("A return to the callback without a session stays in the same sign-in window",
                 dialog.Visible && controller.SigningIn && gateway.BrowserLogins == 0);
             gateway.Mode = "normal";
-            Invoke(feedback.Retry);
-            dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            dashboard = await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url, RetryDashboard, token);
             await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
         });
         await Ready();
