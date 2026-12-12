@@ -11,9 +11,10 @@ and a 64-bit operating system. Check **Settings → System → About → System 
 Setup and the ZIP require the x64 .NET Desktop Runtime 10, Microsoft Edge
 WebView2 Evergreen Runtime and the x64 Microsoft Visual C++ v14 Redistributable.
 
-For the installer, download `Hoodwin-X.Y.Z-win-x64-setup.exe` from the GitHub
-release, where `X.Y.Z` is the release version. On older Windows 10 systems,
-setup may ask for .NET Framework 4.8 before the language picker appears.
+For a GitHub release tagged `vX.Y.Z`, the download names use `X.Y.Z` without
+the initial `v`. Choose `Hoodwin-X.Y.Z-win-x64-setup.exe` for the installer.
+On older Windows 10 systems, setup may ask for .NET Framework 4.8 before
+the language picker appears.
 If prompted, install it and reopen setup. Setup checks the three application
 runtimes before closing Hoodwin or changing program files. If it finds a
 missing component or an older VC++ runtime, open the Microsoft link,
@@ -25,6 +26,10 @@ the whole archive and run **Hoodwin.exe** once the required components are
 installed. The included plain-text guide opens in Windows Notepad even when
 you are offline or Hoodwin cannot start. For Microsoft download addresses
 and offline WebView2 instructions, see [WINDOWS-SETUP.txt](../packaging/windows/WINDOWS-SETUP.txt).
+
+Hoodwin and its installer are unsigned. Windows may identify the publisher
+as unknown. In Task Manager, WebView2 can appear in a separate group while
+Hoodwin is running.
 
 ## Providers and conversations
 
@@ -54,6 +59,10 @@ active connection, the provider and destination controls are locked.
 **Cancel** and **Disconnect** preserve sign-in. To change destinations,
 disconnect, edit the selection and press **FOX IT!** again.
 
+Before connecting to ChatGPT Web, save any unsent work in the selected
+website chat. The connection check replaces text in that chat's composer
+and clears pending attachments. This also applies to automatic connections.
+
 **FOX IT! automatically on startup** defaults off. When enabled, Hoodwin opens
 the launcher, verifies the restored selection and connects to it. A failure
 returns to the launcher with the reason. **Automatically minimize to tray**
@@ -66,7 +75,9 @@ longer than configured and keeps waiting. If the launcher is hidden, the tray
 shows the warning once. A late valid reply completes the connection, and **Cancel**
 ends the attempt while it is waiting. An edit takes effect on the next handshake.
 
-The gear menu contains **Preferences**, **Sign Out**, **About**, **Check for updates** and **Exit**.
+The gear menu contains **Preferences**, **About**, **Check for updates**,
+**Sign Out** and **Exit**. About shows the running version, author and
+license, with links to GitHub and Ko-fi. The launcher also links to Ko-fi.
 Use **Check for updates** to check the latest stable release on GitHub. Hoodwin
 also checks at startup when a check is due and about every 24 hours while running.
 If the release is newer and includes the matching Windows installer, a **View release**
@@ -96,9 +107,11 @@ selectors tested and a limited structure of the associated controls. Image
 attachment attempts also record why upload fields were excluded. Share the
 relevant file before repeating that kind of exchange.
 
-Setup uses the language you confirm in the wizard. A ZIP copy starts in English
-on a fresh profile. Change the interface language in **Preferences → General → Application**.
-The change takes effect immediately and is saved for the next launch.
+Setup suggests your saved language or, on a fresh profile, a language based
+on your Windows preferences. Confirm or change it in the wizard. ZIP and
+source builds start in English on a fresh profile. Choose any of the eleven
+languages in **Preferences → General → Application**. Open windows switch
+immediately and Hoodwin saves the choice for the next launch.
 Choose **Open data folder** at the bottom of **General** to open your Hoodwin
 profile in `%LOCALAPPDATA%\Hoodwin`. Installed, ZIP and source copies share
 settings, sign-ins and local history for your Windows account. The uninstaller
@@ -113,6 +126,13 @@ explicitly submitted message can wait for both the handshake and gameplay
 transport, while the next draft remains editable. Losing the attached game
 cancels the queued send.
 Attaching, detaching and exiting a game send no service notices.
+
+To switch games, bring the second game to the foreground and press **Alt+H**
+or your configured Attach shortcut. Hoodwin closes its windows in the first
+game and attaches to the second. Alt+Tab alone keeps the original attachment.
+If a reply is streaming, it finishes in shared history. You can open chat and
+capture the new game while you wait. Pressing Attach in the current game
+shows **Already attached** and keeps your session and reply active.
 
 An ordinary Send includes the attached process name followed by the user's
 text, for example `[Hoodwin | game=<process_name>] Hello`. An image sent without
@@ -169,8 +189,9 @@ notice opens the passive popup. Its default position is the bottom right of
 the visible game client. Choose bottom left or bottom center in Preferences
 to move it, including while it is visible. The popup and in-game system
 notices follow the game window. Popup animation can be switched off.
-The default dismissal delay is 12 seconds after completion, adjustable from
-3 to 120 seconds. Hidden time counts. Viewing a completed answer consumes
+New profiles dismiss the popup seven seconds after completion. Adjust the
+delay from 3 to 120 seconds in Preferences. Existing profiles keep their
+saved delay. Hidden time counts. Viewing a completed answer consumes
 its notification. Service exchanges stay outside the feed and popup.
 
 Auto-scroll defaults on, shared by Preferences → Overlay and the chat pill switch, saved

@@ -8,6 +8,8 @@ When you open the launcher, Hoodwin checks access to the restored provider so it
 
 **FOX IT!** sends a connection check to the selected conversation. It includes a request ID, explains the game prefix and asks the assistant to confirm its name. Creating a chat can also send a short introduction. These service messages can appear in the provider's chat. **FOX IT! automatically on startup** makes the same connection at startup if you enable it. It is off by default.
 
+When connecting to ChatGPT Web, Hoodwin replaces any unsent text and removes pending attachments from the selected website composer before sending its connection check. Save anything you want to keep there before connecting, including when you enable automatic connection at startup.
+
 | Provider | What it receives and what Hoodwin reads |
 | --- | --- |
 | **ChatGPT Web** | You sign in to the official website in Hoodwin's own browser window. The site receives your sign-in and maintains cookies and site data in a dedicated profile. Hoodwin reads sign-in status, page and sidebar titles, chat IDs and whether the selected composer has a draft. During a send, the page uses IDs of messages already on screen to identify the new turn. Hoodwin keeps that list only in the open page's memory. It follows the submitted message and its reply. OpenAI's terms and data controls apply to the chat. [OpenAI Privacy Policy](https://openai.com/policies/privacy-policy/) |
@@ -21,7 +23,7 @@ Your provider or gateway operator determines which model services and tools the 
 
 **Attach** selects the foreground game window. Hoodwin uses its window handle, process ID, start time, executable name and screen position to recognize the game and place the overlay. It registers your chosen Windows hotkeys. Attaching or detaching alone sends no game announcement.
 
-**Capture** reads the visible pixels inside the game's client area, including third-party overlays that appear there. For a region capture, Hoodwin takes a local frame and crops it to your selection. **Attach to chat** puts the previewed image in your draft. **Cancel** discards the preview. An explicit paste reads the text or image you paste. Hoodwin does not monitor the clipboard in the background.
+**Capture** reads the visible part of the game's client area by default. This can include third-party overlays. If you enable **Use Windows Graphics Capture**, Hoodwin requests the game window directly from Windows, which can include parts of the client beyond the visible screen. For a region capture, Hoodwin takes a local frame and crops it to your selection. **Attach to chat** puts the previewed image in your draft. **Cancel** discards the preview. An explicit paste reads the text or image you paste. Hoodwin does not monitor the clipboard in the background.
 
 **Send** submits the text and any attached image to the selected chat. If the connection is still preparing, one submission you have already confirmed can wait. Every ordinary submission includes the game's process name, for example `[Hoodwin | game=Cyberpunk2077]`. An image sent without a caption carries the prefix alone. **Hide game prefix in chat** hides the prefix on your screen. Your provider still receives it.
 
@@ -29,7 +31,9 @@ Your provider or gateway operator determines which model services and tools the 
 
 Hoodwin displays the reply and any supported activity indicators in the overlay. Images can arrive with the reply, through the gateway's media service, from a generated image file identified by Codex, or from a website linked in the reply.
 
-Displaying a public image can automatically request its HTTPS URL and follow redirects. An image host sees the requested path and query and the connecting IP address. Hoodwin's public-image downloader sends no cookies or provider credentials. Provider-managed media can use the selected gateway's authorization or the embedded browser's copy of the resource. Ordinary text links in the overlay are visible and copyable. If you open a link in your own browser, that browser and the destination handle the visit.
+Displaying a public image can automatically request its HTTPS URL and follow redirects. The image host and redirect destinations see the connecting IP address and the path and query requested from each host. The request identifies Hoodwin by name, version and public project URL. Hoodwin's public-image downloader sends no cookies or provider credentials. Provider-managed media can use the selected gateway's authorization or the embedded browser's copy of the resource.
+
+Ordinary text links in the overlay are visible and copyable. Choosing Ko-fi or GitHub in Hoodwin opens the destination in your default browser. That browser and the destination handle the visit.
 
 ## Local history and your controls
 
@@ -49,6 +53,7 @@ Open **Preferences → General → Open data folder** to see the profile shared 
 - **Temporary files.** Session text and images can spill to disk, even with history saving off. A normal exit cleans up session files. A later session reclaims abandoned files. Codex input images are staged for the operation and deleted when the file is closed. Startup also reclaims unused staged images.
 - **Recovery.** While a send is pending, a local receipt can contain submitted text, the game prefix, attachment metadata and delivery identifiers. Active receipts omit image bytes. If an operation is interrupted, Hoodwin can retain a separate recovery record with available text and media, even with history saving off. Restart retires the receipt without replaying the send. Completed recovery records stay under `recovery\recovery-records\` until you delete them. The game-session file lets Hoodwin recognize a still-running game after reattachment. It prunes confirmed expired process entries when it checks them.
 - **Diagnostics.** Size-limited local logs record connection errors and capture attempts. Capture logs can include process names and IDs, window classes and screen geometry for the game, foreground window, blocking windows and Hoodwin itself. They omit window titles, clipboard contents and screenshot pixels. Startup timing logs are opt-in under **Preferences → Debug**. Hoodwin does not upload these logs.
+- **Optional ChatGPT Web diagnostics.** In **Preferences → Debug** you can record connection stages, timing, app version and check results. A separate option records a limited description of the web page controls used to detect replies and select image upload fields. Each new recording replaces the previous report of that type in the local `diagnostics` folder. Turning the option off leaves the last report in place. [Diagnostic file names](docs/PRODUCT.md#connection-and-game-sessions)
 - **Manual transport mode.** If you explicitly start Hoodwin with `--transport-poc`, it shares the ChatGPT sign-in profile. You can select an image file, paste an image, inspect the open page or recover a specific reply. The mode keeps command results, diagnostic events and the last reply in `manual-transport\`. These can include page structure, conversation and message IDs, and reply text. It keeps up to two event logs of 256 KiB each. You can remove these records from the data folder after closing Hoodwin.
 
 ## GitHub update checks
