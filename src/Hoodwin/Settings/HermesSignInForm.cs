@@ -29,11 +29,12 @@ internal sealed class HermesSignInForm : WebSignInForm
         login = new Uri(endpoint, "login?next=" + Uri.EscapeDataString(finish.AbsolutePath));
         authPage = new Uri(endpoint, "auth/");
         authApi = new Uri(endpoint, "api/auth/");
-        Text = "Sign in to Hermes · " + endpoint.Authority;
+        Localize(() => Text = UiLanguage.Format("LoginTo", "Hermes") + " · " + endpoint.Authority);
         BackColor = LauncherBackground;
         browser.DefaultBackgroundColor = LauncherBackground;
         Controls.Add(browser);
         feedback.InitializeComponent();
+        Localize(() => feedback.Message.Text = notice.ToString());
         feedbackHost = new ElementHost { Dock = DockStyle.Bottom, Child = feedback, Visible = false };
         Controls.Add(feedbackHost);
         feedback.Retry.Click += async (_, _) => await OpenDashboardAsync();
@@ -61,7 +62,7 @@ internal sealed class HermesSignInForm : WebSignInForm
     {
         token.ThrowIfCancellationRequested();
         var owner = Form.ActiveForm ?? Application.OpenForms.OfType<LauncherForm>().FirstOrDefault(f => f.Visible);
-        PrepareSignInWindow("Hermes sign in", owner, PreferredSizeDip);
+        PrepareSignInWindow("Hermes", owner, PreferredSizeDip);
         SetSignInSite(endpoint.AbsoluteUri.TrimEnd('/'));
         feedbackHost.Height = LogicalToDeviceUnits(FeedbackHeightDip);
         if (linkHost != null) linkHost.Height = LogicalToDeviceUnits(LinkPanelHeightDip);
@@ -97,7 +98,8 @@ internal sealed class HermesSignInForm : WebSignInForm
             core.Navigate(login.AbsoluteUri);
             if (ContainsFocus && linkHost?.ContainsFocus != true) browser.Focus();
         }
-        catch (Exception) { ShowFeedback("Could not open the Hermes sign-in page. Try reloading it."); }
+        catch (WebView2RuntimeNotFoundException ex) { ShowFeedback(UiMessage.From(ex)); }
+        catch (Exception) { ShowFeedback(UiMessage.Resource("ReloadHermes")); }
     }
 
     void OnAuthResponse(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs args)
@@ -124,15 +126,15 @@ internal sealed class HermesSignInForm : WebSignInForm
                 dashboard!.Navigate(login.AbsoluteUri);
             }
         }
-        else if (!args.IsSuccess) ShowFeedback("Could not load the Hermes sign-in page. " + args.WebErrorStatus);
+        else if (!args.IsSuccess) ShowFeedback(UiMessage.Resource("MessageDetail", UiMessage.Resource("HermesPageFailed"), args.WebErrorStatus));
     }
 
-    static string HttpFeedback(HttpStatusCode status) => status switch
+    static UiMessage HttpFeedback(HttpStatusCode status) => status switch
     {
-        HttpStatusCode.Unauthorized => "Sign-in failed. Check your username and password and try again.",
-        HttpStatusCode.Forbidden => "Hermes denied access. Check your sign-in details and permissions.",
-        HttpStatusCode.TooManyRequests => "Too many sign-in attempts. Wait before trying again.",
-        _ => $"Hermes returned HTTP {(int)status}. Try again when the Webapp is available."
+        HttpStatusCode.Unauthorized => UiMessage.Resource("BadPassword"),
+        HttpStatusCode.Forbidden => UiMessage.Resource("HermesDenied"),
+        HttpStatusCode.TooManyRequests => UiMessage.Resource("TooManyLogins"),
+        _ => UiMessage.Resource("HermesHttp", (int)status)
     };
 
     async void OnNavigating(object? sender, CoreWebView2NavigationStartingEventArgs args)
@@ -144,7 +146,7 @@ internal sealed class HermesSignInForm : WebSignInForm
         if (sameSite && System.Web.HttpUtility.ParseQueryString(uri.Query)["error"] is { Length: > 0 })
         {
             args.Cancel = true;
-            ShowFeedback("Hermes could not complete sign-in. Please try again.");
+            ShowFeedback(UiMessage.Resource("HermesRetryLogin"));
             return;
         }
         var path = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
@@ -183,12 +185,12 @@ internal sealed class HermesSignInForm : WebSignInForm
         }
         catch (HermesSignInRequired) when (link == null)
         {
-            ShowFeedback("Hermes could not confirm your sign-in. Please try again.");
+            ShowFeedback(UiMessage.Resource("HermesUnconfirmed"));
         }
         catch (Exception)
         {
-            ShowFeedback(link == null ? "Could not confirm access to this Hermes Webapp. Please try again."
-                : "Could not redeem the link. Request a fresh one for this Webapp.");
+            ShowFeedback(link == null ? UiLanguage.Get("HermesWebCheck")
+                : UiLanguage.Get("FreshHermesLink"));
         }
         finally
         {
@@ -201,10 +203,12 @@ internal sealed class HermesSignInForm : WebSignInForm
         }
     }
 
-    void ShowFeedback(string message)
+    UiMessage notice;
+    void ShowFeedback(UiMessage message)
     {
         if (lifetime.IsCancellationRequested || completed) return;
-        feedback.Message.Text = message;
+        notice = message;
+        feedback.Message.Text = notice.ToString();
         feedbackHost.Show();
     }
 

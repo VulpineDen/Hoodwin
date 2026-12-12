@@ -10,7 +10,7 @@ internal static class MemorySelfTest
     {
         void Check(string name, bool pass) => check("memory: " + name, pass);
         var browser = new Stage3SelfTest.FakeBrowser();
-        using var user = new UserConversation(browser, Path.Combine(directory, "memory-user.json"), new(30_000, 20_000, 4_000_000));
+        using var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "memory-user")), new(30_000, 20_000, 4_000_000));
         for (int i = 0; i < 12; i++) user.Buffer.Add(Turn(i, 2000));
         await user.Buffer.TrimAsync();
         Check("text spills to low watermark with stable ordered identities", user.Buffer.TextBytes <= 15_000 && user.History.Count == 12 &&
@@ -68,7 +68,7 @@ internal static class MemorySelfTest
             Check("disk quota retains resident content and stops growth", quota.Notice != null && quota.Turns.All(t => t.TextResident));
         }
         await user.EndSessionAsync();
-        Check("session boundary clears RAM and owned spill files", user.History.Count == 0 && !Directory.EnumerateFiles(Path.Combine(directory, "memory-user.json.history"), "*", SearchOption.AllDirectories).Any());
+        Check("session boundary clears RAM and owned spill files", user.History.Count == 0 && !Directory.EnumerateFiles(TestProfile.Create(Path.Combine(directory, "memory-user")).HistorySpill, "*", SearchOption.AllDirectories).Any());
 
         var leaseRoot = Path.Combine(directory, "orphan-history");
         using (var live = new SessionHistoryStore(leaseRoot, 1_000_000)) {
@@ -80,12 +80,12 @@ internal static class MemorySelfTest
         }
 
         var pendingBrowser = new Stage3SelfTest.FakeBrowser { Pause = true };
-        var pendingPath = Path.Combine(directory, "pending-memory.json");
-        using (var pending = new UserConversation(pendingBrowser, pendingPath)) {
+        var pendingProfile = TestProfile.Create(Path.Combine(directory, "pending-memory"));
+        using (var pending = new UserConversation(pendingBrowser, pendingProfile)) {
             var sending = pending.SendAsync(Chat, "Keep receipt", CancellationToken.None, new(Game: "fixture-game"));
             await Task.Delay(30); var id = pending.Pending?.Id;
             await pending.EndSessionAsync();
-            Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingPath));
+            Check("game-exit boundary preserves an in-flight receipt", id != null && pending.Pending?.Id == id && pending.History.Single().DiscardOnComplete && File.Exists(pendingProfile.UserJournal));
             pendingBrowser.Release.TrySetResult(true); await sending;
             Check("late completion is discarded without resending into the next session", pending.Pending == null && pending.History.Count == 0 && pendingBrowser.Sends == 1);
         }
@@ -93,20 +93,88 @@ internal static class MemorySelfTest
         await VerifyWindow(directory, Check);
         await VerifyDeferredImages(directory, Check);
         await VerifyImageEviction(directory, Check);
+        await VerifyPendingSpillQuota(directory, Check);
+        await VerifyOversizedTurnAsync(directory, Check);
+    }
+
+    static async Task VerifyOversizedTurnAsync(string directory, Action<string, bool> check)
+    {
+        const int textBudget = 4096;
+        using var buffer = new HistoryBuffer(Path.Combine(directory, "oversized-turn"), new(TextHigh: textBudget));
+        var older = new ChatTurn("earlier", Chat, "x") { Complete = true };
+        // Two turns and two descriptors cost 2048 bytes. The two strings fill the remainder exactly.
+        var latest = new ChatTurn("large", Chat, new string('x', 1023)) {
+            Complete = true, SentImage = new("sent", "ready", Png()), ResponseImages = [new("received", "ready", Png())]
+        };
+        buffer.Add(older); buffer.Add(latest);
+        using (buffer.Pin(older)) {
+            check("an illustrated turn at the text boundary permits another send", buffer.TextBytes == textBudget && buffer.CanAppend);
+            latest.Response = "x";
+            await buffer.TrimAsync();
+            check("an extra pinned text page still blocks admission over budget", buffer.TextBytes == textBudget + 2 && !buffer.CanAppend);
+        }
+        latest.Response = new string('y', textBudget);
+        await buffer.TrimAsync();
+        check("one oversized illustrated turn admits a successor after earlier text spills", !older.TextResident && buffer.CanAppend);
+        buffer.Add(new("next", Chat, "next question"));
+        await buffer.TrimAsync();
+        check("the formerly protected turn spills intact once a next question is added",
+            !latest.TextResident && (await buffer.ExportTextAsync(latest)).Answer.Length == textBudget);
     }
     static ChatTurn Turn(int i, int length = 100) => new("turn-" + i, Chat, new string((char)('a' + i % 20), length)) { Response = "answer " + i, Complete = true };
-    static byte[] Png(int width = 32, int height = 32)
+    internal static byte[] Png(int width = 32, int height = 32)
     {
         var pixels = Enumerable.Repeat((byte)160, width * height * 4).ToArray();
         var bitmap = B.BitmapSource.Create(width, height, 96, 96, M.PixelFormats.Bgra32, null, pixels, width * 4); bitmap.Freeze();
         var encoder = new B.PngBitmapEncoder(); encoder.Frames.Add(B.BitmapFrame.Create(bitmap));
         using var stream = new MemoryStream(); encoder.Save(stream); return stream.ToArray();
     }
+    static async Task VerifyPendingSpillQuota(string directory, Action<string, bool> check)
+    {
+        var root = Path.Combine(directory, "pending-spill-quota");
+        var firstBytes = Png();
+        var lateBytes = Png(400, 400);
+        // The large text page and late image each fit with the small images, but cannot coexist.
+        var quota = lateBytes.Length + 2 * firstBytes.Length + 64;
+        using var buffer = new HistoryBuffer(root, new(TextHigh: 1, ImageHigh: 1, Disk: quota));
+        var previous = Turn(1, lateBytes.Length);
+        previous.ResponseImages = [new("old-image", "ready", firstBytes)];
+        var pending = new ChatTurn("pending", Chat, "Still receiving");
+        var first = new ResponseImage("first", "ready", firstBytes);
+        pending.ResponseImages = [first];
+        buffer.Add(previous);
+        buffer.Add(pending);
+        await buffer.TrimAsync();
+        int SpillFiles() => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Count(path => Path.GetFileName(path) != "lease");
+        var oldText = previous.TextFile;
+        check("both text and image from the old turn spill beside the pending answer",
+            buffer.Notice == null && oldText != null && File.Exists(oldText) && first.Bytes == null && SpillFiles() == 3);
+
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        check("repeated detach retains only the pending image and its exact bytes",
+            buffer.Turns.SequenceEqual([pending]) && buffer.Images.Count == 1 && !File.Exists(oldText) &&
+            SpillFiles() == 1 && (await buffer.Images.ExportAsync(first))!.SequenceEqual(firstBytes));
+
+        var late = buffer.Images.Receive(pending, new("late", "ready", lateBytes));
+        pending.ResponseImages = [first, late];
+        await buffer.TrimAsync();
+        await buffer.ResetAsync(pending, strictCleanup: true);
+        check("a later image uses reclaimed disk quota without returning earlier images to memory",
+            buffer.Notice == null && first.Bytes == null && late.Bytes == null && SpillFiles() == 2 &&
+            (await buffer.Images.ExportAsync(first))!.SequenceEqual(firstBytes) &&
+            (await buffer.Images.ExportAsync(late))!.SequenceEqual(lateBytes));
+        await buffer.RemoveAsync(pending);
+        check("releasing the last pending row also releases its private spill directory",
+            !Directory.EnumerateFileSystemEntries(root).Any());
+    }
+
     static async Task VerifyWindow(string directory, Action<string, bool> check)
     {
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "memory-window-settings.json")); store.Save(new() { ConversationId = Chat });
-        var user = new UserConversation(browser, Path.Combine(directory, "memory-window-user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "memory-window-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 600; i++) user.Buffer.Add(Turn(i, 50_000));
@@ -162,7 +230,7 @@ internal static class MemorySelfTest
             return await Task.Run(() => SessionHistoryStore.ReadImageBytes(file));
         }
         var browser = new Stage3SelfTest.FakeBrowser();
-        var user = new UserConversation(browser, Path.Combine(directory, "deferred-user.json"), readImage: Read);
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "deferred-user")), readImage: Read);
         using var controller = ControllerFixture.Create(browser, settings, conversation: user);
         await controller.StartAsync();
         await controller.SetHistoryMemoryAsync(500, 1024);

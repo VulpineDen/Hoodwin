@@ -82,7 +82,7 @@ internal static class ComposerSelfTest
         const string chat = "12345678-1234-1234-1234-123456789abc";
         var browser = new Stage3SelfTest.FakeBrowser(); var processes = new Stage3SelfTest.FakeProcesses();
         var store = new SettingsStore(Path.Combine(directory, "composer-settings.json")); store.Save(new() { ConversationId = chat, ExperimentalTextRender = true });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "composer-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "composer-user")));
         using var controller = ControllerFixture.Create(browser, store,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "composer-services.json")),
             games: new GameSessions(processes, Path.Combine(directory, "composer-games.json")), conversation: conversation);
@@ -106,8 +106,8 @@ internal static class ComposerSelfTest
         var readStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var finishRead = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var browser = new Stage3SelfTest.FakeBrowser();
-        var path = Path.Combine(directory, "composer-delayed-user.json");
-        using var user = new UserConversation(browser, path, readImage: file => {
+        var delayedProfile = TestProfile.Create(Path.Combine(directory, "composer-delayed-user"));
+        using var user = new UserConversation(browser, delayedProfile, readImage: file => {
             readStarted.TrySetResult(true);
             return finishRead.Task;
         });
@@ -133,7 +133,7 @@ internal static class ComposerSelfTest
         check("composer: delayed trimming preserves the next draft and the accepted text",
             user.Draft == "New text typed during trimming" && browser.LastRequest?.SubmittedText == "[Hoodwin | game=fixture-game] First text" && browser.Sends == 1);
 
-        Directory.CreateDirectory(path + ".tmp");
+        Directory.CreateDirectory(delayedProfile.UserJournal + ".tmp");
         bool failed = false;
         try { await user.SendAsync(chat, user.Draft, CancellationToken.None, new(Game: "fixture-game")); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failed = true; }

@@ -1,30 +1,31 @@
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Hoodwin.Localization;
 
 internal static class Stage3SelfTest
 {
-    const string Chat = "12345678-1234-1234-1234-123456789abc";
+    internal const string Chat = "12345678-1234-1234-1234-123456789abc";
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
         void Check(string name, bool pass) => check("stage 3: " + name, pass);
         var browser = new FakeBrowser();
         var source = new FakeProcesses();
-        var userPath = Path.Combine(directory, "user.json");
-        var conversation = new UserConversation(browser, userPath);
+        var profile = TestProfile.Create(directory);
+        var conversation = new UserConversation(browser, profile);
         var store = new SettingsStore(Path.Combine(directory, "overlay-settings.json"));
         store.Save(new() { ConversationId = Chat });
         var connection = new FakeBrowser();
         var services = new ServiceCoordinator(connection, Path.Combine(directory, "overlay-services.json"));
         using var controller = ControllerFixture.Create(connection, store, services: services,
             games: new GameSessions(source, Path.Combine(directory, "overlay-games.json")), conversation: conversation,
-            manageLifecycle: true, gameplayBrowser: browser);
+            gameplayBrowser: browser);
         await controller.StartAsync();
         Check("attaching to a verified connection enables ordinary sends with an empty feed",
             await controller.AttachAsync(source.Process) && controller.CanSend && conversation.History.Count == 0 &&
             connection.Services == 1 && browser.Services == 0);
         Check("default hotkeys distinct and ESC disabled", controller.Settings.AttachHotkey != controller.Settings.ChatHotkey && !controller.Settings.SendEscapeToGame);
-        controller.SetHotkeys(HotkeySpec.Parse("Ctrl+Shift+G"), HotkeySpec.Parse("Alt+F9"), false);
+        controller.SetHotkeys(new HotkeySpec(6, (int)Keys.G), new HotkeySpec(1, (int)Keys.F9), false);
         Check("hotkey settings persist", store.Load().AttachHotkey == new HotkeySpec(6, (int)Keys.G));
         bool rejected = false;
         try { controller.SetHotkeys(new(3, 119), new(3, 119), false); } catch (InvalidDataException) { rejected = true; }
@@ -43,7 +44,7 @@ internal static class Stage3SelfTest
             var sending = controller.SendTextAsync("First question\nSecond line");
             Check("ordinary send streams under the shared operation gate", controller.Busy && browser.Sends == 1 && conversation.History.Single().Response == "First increment");
             window.Hide();
-            await controller.SelectAsync("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+            Check("the launcher keeps destination editing locked during a response", !controller.CanEditDestination);
             await controller.AttachAsync(source.Process with { Pid = 42 });
             await controller.SendTextAsync("No overlapping send");
             controller.SetOverlay(false);
@@ -73,30 +74,30 @@ internal static class Stage3SelfTest
         int calls = browser.UserCalls;
         var interruptedId = conversation.Pending!.Id;
         browser.Interrupt = false;
-        using (var restored = new UserConversation(browser, userPath)) {
+        using (var restored = new UserConversation(browser, profile)) {
             restored.Load();
             bool oldReadRejected = false;
             try { await restored.SendAsync(Chat, null, CancellationToken.None, new(Game: "fixture-game")); }
             catch (IOException) { oldReadRejected = true; }
             Check("restored uncertain request cannot start an old response reader", oldReadRejected && browser.UserCalls == calls && browser.Sends == count && restored.Pending?.Id == interruptedId && !restored.History.Single().Complete);
         }
-        await controller.RefreshAsync();
+        await controller.ReconnectAsync();
         Check("reconnect retires the pending response locally and verifies only the connection",
             controller.State == ConnectionState.Idle && controller.Games?.Current == null && !controller.CanSend && conversation.Pending == null &&
             browser.UserCalls == calls && browser.Sends == count && browser.Services == 0 && connection.Services == 2 && controller.LastRecoveryRecord != null);
         await controller.AttachAsync(source.Process);
         await controller.SendTextAsync("Repeat me");
         Check("explicit send after fresh attachment gives repeated text a distinct turn", browser.Sends == count + 1 && conversation.History.Last().Id != interruptedId && conversation.History.Last().Complete && conversation.History.All(t => t.Id != interruptedId));
-        Check("completed replies are not persisted to the recovery journal", File.ReadAllText(userPath) == "null");
+        Check("completed replies are not persisted to the recovery journal", File.ReadAllText(profile.UserJournal) == "null");
         source.Alive = false; await controller.MonitorAsync();
         Check("target exit blocks fresh ordinary sends", !controller.CanSend && controller.Games?.Current == null);
 
         var startupBrowser = new FakeBrowser { PageReady = new() };
-        var startupJournal = Path.Combine(directory, "startup-recovery.json");
-        File.WriteAllText(startupJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message", [])));
+        var startupProfile = TestProfile.Create(Path.Combine(directory, "startup-recovery"));
+        File.WriteAllText(startupProfile.UserJournal, System.Text.Json.JsonSerializer.Serialize(new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Earlier request", Chat, true, "existing-message")));
         using var startup = ControllerFixture.Create(startupBrowser, store,
             services: new ServiceCoordinator(startupBrowser, Path.Combine(directory, "startup-service.json")),
-            conversation: new UserConversation(startupBrowser, startupJournal), manageLifecycle: true);
+            conversation: new UserConversation(startupBrowser, startupProfile));
         var starting = startup.StartAsync();
         var pageDeadline = Environment.TickCount64 + 5000;
         while (startupBrowser.Navigations == 0) {
@@ -113,11 +114,14 @@ internal static class Stage3SelfTest
 
         using var first = new OverlayHotkeys(); using var second = new OverlayHotkeys();
         var one = new HotkeySpec(7, (int)Keys.F23); var two = new HotkeySpec(7, (int)Keys.F24);
-        var registration = first.Configure(true, one, two);
-        Check("two native hotkeys register: " + (registration ?? "success"), registration == null);
-        Check("native hotkey conflict is reported", second.Configure(true, one, two) != null);
-        first.Configure(false, one, two);
-        Check("Overlay Off unregisters both native hotkeys", second.Configure(true, one, two) == null);
+        var three = new HotkeySpec(7, (int)Keys.F21); var four = new HotkeySpec(7, (int)Keys.F22);
+        var registration = first.Configure(true, one, two, three, four);
+        Check("four native hotkeys register: " + (registration ?? "success"), registration == null);
+        Check("native hotkey conflict is reported", second.Configure(true, one, two, three, four) != null);
+        first.Configure(false, one, two, three, four);
+        Check("Overlay Off unregisters all four native hotkeys", second.Configure(true, one, two, three, four) == null);
+        second.Configure(false, one, two, three, four);
+        await GameSwitchChecks.RunAsync(directory, check);
     }
     static void Render(System.Windows.Window window, string path)
     {
@@ -129,8 +133,14 @@ internal static class Stage3SelfTest
     internal sealed class FakeProcesses : IGameProcesses
     {
         public GameProcess Process = new(100, 1, "fixture-game");
+        public GameProcess? Other;
         public bool Alive = true;
-        public GameProcess? Find(int pid) => Alive && pid == Process.Pid ? Process : null;
+        public GameProcess? Find(int pid)
+        {
+            if (!Alive) return null;
+            if (pid == Process.Pid) return Process;
+            return Other?.Pid == pid ? Other : null;
+        }
     }
     internal sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser
     {
@@ -139,13 +149,14 @@ internal static class Stage3SelfTest
         public string? AgentName = "ChatGPT";
         public string? LastServiceText;
         public bool Pause, Interrupt;
-        public bool FailPreparation, Uncertain;
+        public bool FailPreparation, ReturnUnsentImage, FailDraftCleanup, Uncertain;
         public ServiceRequest? LastRequest;
         public int Discards;
         public TaskCompletionSource<bool> Release = new();
         public TaskCompletionSource<bool>? UploadReady;
         public TaskCompletionSource<bool>? FirstReplyReady;
         public Action<ResponseContent>? LastProgress;
+        public ResponseContent FinalResponse = "First increment\nThe second increment arrived while the chat was closed.";
         public TaskCompletionSource<bool>? PageReady;
         string path = "/c/" + Chat;
         public Task InitializeAsync(CancellationToken token) => Task.CompletedTask;
@@ -164,10 +175,11 @@ internal static class Stage3SelfTest
             UserCalls++;
             LastRequest = request;
             if (UploadReady != null) await UploadReady.Task.WaitAsync(token);
+            if (ReturnUnsentImage) throw UnsentImageException.For(UiMessage.Resource("DraftPreservedReason", "file_input_missing"));
             if (FailPreparation) throw new IOException("Simulated upload failure before Send");
             if (!request.MayHaveSent) Sends++;
-            if (Uncertain) { checkpoint(request with { MayHaveSent = true, BaselineIds = [] }); throw new IOException("Simulated uncertain submission"); }
-            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "user" + Sends, BaselineIds = [] });
+            if (Uncertain) { checkpoint(request with { MayHaveSent = true }); throw new IOException("Simulated uncertain submission"); }
+            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "user" + Sends });
             LastProgress = progress;
             if (FirstReplyReady != null)
             {
@@ -177,9 +189,13 @@ internal static class Stage3SelfTest
             progress("First increment");
             if (Interrupt) throw new IOException("Simulated interruption");
             if (Pause) await Release.Task.WaitAsync(token);
-            progress("First increment\nThe second increment arrived while the chat was closed.");
+            progress(FinalResponse);
             return new(Chat, request.MessageId ?? "user" + Sends);
         }
-        public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) { Discards++; return Task.CompletedTask; }
+        public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
+        {
+            Discards++;
+            return FailDraftCleanup ? Task.FromException(new IOException("Simulated browser cleanup refusal")) : Task.CompletedTask;
+        }
     }
 }

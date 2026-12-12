@@ -8,7 +8,7 @@ internal static class ConnectionFailuresSelfTest
         void Check(string name, bool pass) => check("connection failures: " + name, pass);
         var result = await HandshakeDeadline.RunAsync(_ => Task.FromResult("fixture success"), CancellationToken.None,
             TimeSpan.FromMilliseconds(50));
-        Check("successful handshake returns the result with the default timeout unchanged",
+        Check("a successful bounded introduction retains its default timeout policy",
             result == "fixture success" && HandshakeDeadline.Timeout == TimeSpan.FromSeconds(15));
         var configuredFailure = new HandshakeTimeoutException(TimeSpan.FromSeconds(42));
         Check("timeout error reports its configured duration instead of the default",
@@ -40,6 +40,17 @@ internal static class ConnectionFailuresSelfTest
             }, CancellationToken.None, TimeSpan.FromMilliseconds(30));
         } catch (HandshakeTimeoutException) { lateSuccessRejected = true; }
         Check("an action cannot convert an expired deadline into a successful result", lateSuccessRejected);
+
+        using (var caller = new CancellationTokenSource())
+        {
+            var confirmed = await HandshakeDeadline.RunAsync(async deadline =>
+            {
+                deadline.ConfirmSubmission();
+                await Task.Delay(TimeSpan.FromMilliseconds(110), deadline.Token);
+                return deadline.DeadlineUnixMilliseconds == null && !deadline.Expired;
+            }, caller.Token, TimeSpan.FromMilliseconds(50));
+            Check("confirmed submission removes both the timer and the browser deadline", confirmed);
+        }
 
         bool nestedTimedOut = false, nestedCancelled = false;
         TimeSpan? nestedActiveTimeout = null;
@@ -86,6 +97,9 @@ internal static class ConnectionFailuresSelfTest
         }
 
         var folder = NewFolder(directory);
+#if HOODWIN_SHARED_PROFILE
+        folder = new HoodwinProfile(folder).Diagnostics;
+#endif
         var file = Path.Combine(folder, "connection-errors.jsonl");
         const string secret = "PRIVATE_FIXTURE_TEXT_https://example.test/chat?token=DO_NOT_LOG";
         var malicious = new ConnectionFailure(secret, secret, secret, secret, long.MaxValue, true, true, secret, secret);

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Reflection;
 
 // The ordinary conversation owns URL resolution. Transports can also supply their own
 // decoded fallback for an embedded browser image that cannot be fetched anonymously.
@@ -8,6 +10,9 @@ internal static class PublicReplyImages
 {
     const int MaxConcurrentDownloads = 3, MaxRedirects = 5, ReadBufferBytes = 64 * 1024;
     static readonly TimeSpan ImageTimeout = TimeSpan.FromSeconds(12);
+    static readonly ProductInfoHeaderValue Product = new("Hoodwin", typeof(PublicReplyImages).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    static readonly ProductInfoHeaderValue ProductContact = new($"({ProjectLinks.GitHubPage.AbsoluteUri})");
     static readonly HttpClient Client = new(new SocketsHttpHandler {
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectCallback = ConnectPublicAsync
     });
@@ -37,7 +42,7 @@ internal static class PublicReplyImages
         var endpoint = context.DnsEndPoint;
         var addresses = await Dns.GetHostAddressesAsync(endpoint.Host, token);
         var allowed = addresses.Where(IsPublic).ToArray();
-        if (allowed.Length == 0) throw new HttpRequestException("The image address is not publicly routable.");
+        if (allowed.Length == 0) throw UiMessage.Resource("ImageNonPublic").AsException(text => new HttpRequestException(text));
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
         try {
             await socket.ConnectAsync(allowed, endpoint.Port, token);
@@ -116,6 +121,8 @@ internal static class PublicReplyImages
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Accept.ParseAdd("image/*");
+                request.Headers.UserAgent.Add(Product);
+                request.Headers.UserAgent.Add(ProductContact);
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
                     or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
@@ -132,7 +139,7 @@ internal static class PublicReplyImages
                 int n;
                 while ((n = await stream.ReadAsync(buffer, deadline.Token)) > 0)
                 {
-                    if (output.Length + n > ImageSelection.MaxBytes) throw new InvalidDataException("Image is too large.");
+                    if (output.Length + n > ImageSelection.MaxBytes) throw UiMessage.Resource("BigReplyImage").AsException(text => new InvalidDataException(text));
                     output.Write(buffer, 0, n);
                 }
                 return await Task.Run(() => ReceivedImage.FromBytes(source.Id, output.ToArray()), deadline.Token);

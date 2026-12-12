@@ -19,8 +19,10 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     private CancellationTokenSource _browserLifetime = new();
     private int _generation;
     private readonly StartupTiming _timing;
+    private readonly ChatGptHandshakeTrace? _handshakeTrace;
     private bool _authenticationVisible;
     private bool _openLoginFromGuestHome;
+    private bool _closeAfterLanguageTest;
     private bool _shuttingDown;
     private string? _navigationError;
     private bool _signInNavigationBlocked;
@@ -31,26 +33,35 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public bool NeedsRecovery { get; private set; }
     public bool SignInVisible => _authenticationVisible;
     public event Action? Failed;
-    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
+    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing, handshakeTrace: _handshakeTrace);
     internal WebView2 BrowserControl => _web;
 
-    public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
-        : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
+    public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null,
+        ChatGptHandshakeTrace? handshakeTrace = null)
+        : this(new BrowserProfile(profile), browserControl, configure, startupTiming, handshakeTrace) { }
 
-    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
+    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null,
+        ChatGptHandshakeTrace? handshakeTrace = null)
     {
         _timing = startupTiming ?? new();
+        _handshakeTrace = handshakeTrace;
         _configure = configure;
         _web = browserControl ?? new WebView2();
         _profile = profile;
-        Text = "Hoodwin — ChatGPT sign in";
+        Localize(() => Text = "Hoodwin — " + UiLanguage.Format("ProviderLogin", "ChatGPT"));
         Size = PreferredSignInWindowSizeDip;
         MinimumSize = s_minimumSignInWindowSize;
         ShowInTaskbar = false;
         AttachBrowserControl(_web);
         FormClosing += (_, e) => {
-            if (!_shuttingDown && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSignIn(); }
+            if (!_closeAfterLanguageTest && !_shuttingDown && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSignIn(); }
         };
+    }
+
+    internal Task InitializeLanguageTestWindowAsync()
+    {
+        _closeAfterLanguageTest = true;
+        return InitializeAsync(_browserLifetime.Token);
     }
 
     public async Task InitializeAsync(CancellationToken token)
@@ -106,15 +117,15 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
                 (_signingOut ? !IsLogoutOrigin(uri) : !_authenticationVisible && uri.Host != "chatgpt.com")) {
                 e.Cancel = true;
                 _signInNavigationBlocked = true;
-                _navigationError = _signingOut ? "ChatGPT sign-out left the expected website." :
-                    "Sign-in navigation requires the manual sign-in window.";
+                _navigationError = _signingOut ? UiLanguage.Get("SignOutSiteChanged") :
+                    UiLanguage.Get("ManualSignInWindow");
                 _navigationErrorCode = NoWebViewErrorCode;
             }
         };
         core.NavigationCompleted += (_, e) => {
             if (_shuttingDown || version != _generation) return;
             if (e.NavigationId == _latestNavigationId && !e.IsSuccess && _navigationError == null) {
-                _navigationError = "Page load failed: " + e.WebErrorStatus;
+                _navigationError = UiLanguage.Format("PageLoadError", e.WebErrorStatus);
                 _navigationErrorCode = (int)e.WebErrorStatus;
             }
         };
@@ -151,7 +162,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
         if (_shuttingDown || version != _generation || NeedsRecovery) return;
         _browserErrorCode = errorCode;
         NeedsRecovery = true;
-        _navigationError = "The ChatGPT browser stopped responding. Press FOX IT! before attaching again.";
+        _navigationError = UiLanguage.Get("WebFrozen");
         _browserLifetime.Cancel();
         Failed?.Invoke();
     }
@@ -245,7 +256,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
 
     private void CheckBrowser()
     {
-        if (NeedsRecovery) throw new BrowserFailureException(_navigationError ?? "The ChatGPT browser must be recreated.");
+        if (NeedsRecovery) throw new BrowserFailureException(_navigationError ?? UiLanguage.Get("WebRecreate"));
     }
 
     private async Task<string> ExecuteAsync(string script, CancellationToken token)
@@ -256,7 +267,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
         pending.Token.ThrowIfCancellationRequested();
         var result = await _web.CoreWebView2.ExecuteScriptAsync(script).WaitAsync(pending.Token);
         pending.Token.ThrowIfCancellationRequested();
-        if (version != _generation) throw new BrowserFailureException("The previous browser operation was interrupted.");
+        if (version != _generation) throw UiMessage.Resource("WebInterrupted").AsException(text => new BrowserFailureException(text));
         return result;
     }
 
@@ -288,7 +299,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
             if (!await completion.Task.WaitAsync(token)) {
                 // A redirect to sign-in can be blocked while the browser is hidden.
                 if (!_signInNavigationBlocked)
-                    throw new IOException(_navigationError ?? "Page load failed.");
+                    throw new IOException(_navigationError ?? UiLanguage.Get("PageLoadFailed"));
             }
             _timing.Mark(continueAtDomReady ? "navigation_ready" : "navigation_complete");
         } catch (OperationCanceledException) {
@@ -329,7 +340,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
         if (_navigationError != null) throw new IOException(_navigationError);
         var json = await ExecuteAsync(BrowserScripts.Setup + (metadataOnly ? "(true)" : "(false)"), token);
         var snapshot = JsonSerializer.Deserialize<PageSnapshot>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new IOException("The ChatGPT page could not be inspected.");
+            ?? throw UiMessage.Resource("ReadChatPage").AsException(text => new IOException(text));
         _timing.Mark("session_snapshot", snapshot.State);
         return snapshot;
     }
@@ -369,7 +380,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public Task<ServiceReceipt> ExchangeAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
         CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null)
     {
-        if (deadline == null && request.Kind is ("connection" or "game" or "introduction"))
+        if (deadline == null && request.Kind is ("connection" or "introduction"))
         {
             return HandshakeDeadline.RunAsync(active => new BrowserExchange(this, request, checkpoint,
                 active.Token, active, serviceProgress: progress).RunAsync(), token);
@@ -389,15 +400,15 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public async Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
     {
         const int DiscardPollIntervalMs = 200;
-        if (request.BaselineIds == null) return; // Preparation cannot start before the baseline checkpoint.
+        if (!request.BaselineCaptured) return; // Preparation cannot start before the baseline checkpoint.
         while (true) {
             token.ThrowIfCancellationRequested();
             var payload = JsonSerializer.Serialize(new { action = "discard", id = request.Id, kind = request.Kind, text = request.SubmittedText,
-                conversationId = request.ConversationId, imageName = request.ImageName, baselineIds = request.BaselineIds });
+                conversationId = request.ConversationId, imageName = request.ImageName });
             var json = await ExecuteAsync(BrowserScripts.Service + "(" + payload + ")", token);
             var result = JsonSerializer.Deserialize<JsonElement>(json);
             if (result.GetProperty("state").GetString() == "discarded") return;
-            if (result.GetProperty("state").GetString() != "not_ready") throw new IOException("The browser draft was preserved: " + json);
+            if (result.GetProperty("state").GetString() != "not_ready") throw UiMessage.Resource("BrowserKeptDraft", json).AsException(text => new IOException(text));
             await Task.Delay(DiscardPollIntervalMs, token);
         }
     }

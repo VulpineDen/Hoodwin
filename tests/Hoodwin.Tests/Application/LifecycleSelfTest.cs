@@ -1,5 +1,5 @@
 // Offline lifecycle fixtures: no real page, game, clipboard or user profile.
-internal static class LifecycleSelfTest
+internal static partial class LifecycleSelfTest
 {
     const string Chat = "12345678-1234-1234-1234-123456789abc";
     const string Other = "87654321-1234-1234-1234-123456789abc";
@@ -13,6 +13,7 @@ internal static class LifecycleSelfTest
         void Check(string name, bool pass) => check("lifecycle: " + name + (!pass && lastIoFailure != null ? " | " + lastIoFailure : ""), pass);
         try {
         await CheckMessagePrefixesAsync(directory, Check);
+        await CheckGameJournalRecoveryAsync(directory, Check);
         using (var f = new Fixture(directory)) {
             f.Browser.HandshakeGate = new(); f.Gameplay.PageGate = new(); f.Gameplay.User.UploadReady = new();
             var connecting = f.Controller.StartAsync();
@@ -48,9 +49,9 @@ internal static class LifecycleSelfTest
             } finally { chatWindow.Close(); }
         }
         using (var f = new Fixture(directory)) {
-            await f.Controller.StartAsync(); await f.Controller.OpenChatPickerAsync();
+            await f.Controller.StartAsync(browseOnly: true);
             f.Browser.HandshakeGate = new(); f.Browser.IntroductionGate = new(); f.Gameplay.User.UploadReady = new();
-            var selecting = f.Controller.NewChatAsync();
+            var selecting = f.Controller.ConnectFromLauncherAsync(true, "");
             await Wait(() => f.Services.Pending != null);
             Check("Attach waits for a new conversation's identity and access", !f.Controller.CanAttach && !await f.Controller.AttachAsync(f.Processes.Process));
             f.Browser.IntroductionGate.SetResult(true);
@@ -113,7 +114,7 @@ internal static class LifecycleSelfTest
             await f.Controller.SendImageAsync(f.Controller.InteractionChat!, "Retain queued image on upload failure", new([1], "retry.png", "image/png", "fixture"));
             f.Browser.HandshakeGate.SetResult(true); await Task.WhenAll(attach, connecting);
             Check("failed upload after handshake retains the unsent queued image until an explicit action", f.Controller.HasQueuedMessage && f.Conversation.Pending is { MayHaveSent: false, ImageName: not null } && f.Gameplay.User.Sends == 0);
-            f.Gameplay.User.FailPreparation = false; await f.Controller.RefreshAsync();
+            f.Gameplay.User.FailPreparation = false; await f.Controller.ReconnectAsync();
             Check("reconnect archives an unsent screenshot locally without sending or inspecting its browser draft", f.Controller.State == ConnectionState.Idle && !f.Controller.HasQueuedMessage && f.Conversation.Pending == null && f.Conversation.History.Count == 0 && f.Gameplay.UserCalls == 1 && f.Gameplay.User.Sends == 0 && f.Gameplay.User.Discards == 0 && f.Controller.LastRecoveryRecord != null);
         }
         using (var f = new Fixture(directory))
@@ -150,11 +151,11 @@ internal static class LifecycleSelfTest
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync();
             Check("startup checks the connection once and releases its browser", f.Controller.HandshakeStatus == "Verified · Fixture" && f.Controller.State == ConnectionState.Idle && f.Browser.Releases == 1 && f.Browser.Requests.Single().Kind == "connection");
+            await f.Controller.DisconnectAsync();
             await f.Controller.OpenChatPickerAsync();
-            await f.Controller.SelectAsync(Other);
+            await f.Controller.ConnectFromLauncherAsync(false, Other);
             Check("committing a new conversation checks the selected target", f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 2 && f.Browser.Requests[^1].ConversationId == Other);
-            await f.Controller.OpenChatPickerAsync(); await f.Controller.CloseChatPickerAsync();
-            Check("cancelled picker preserves selection without sending", f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 2);
+            Check("connected destination stays locked against accidental edits", !f.Controller.CanEditDestination && f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 2);
             await f.Controller.AttachAsync(f.Processes.Process);
             await f.Controller.AttachAsync(f.Processes.Process);
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => f.Controller.State == ConnectionState.Idle);
@@ -167,8 +168,13 @@ internal static class LifecycleSelfTest
         using (var f = new Fixture(directory)) {
             f.Picker.State = f.Browser.State = "signIn"; await f.Controller.StartAsync();
             Check("expired startup login retains direct manual sign-in without sending", f.Controller.State == ConnectionState.SignInRequired && f.Controller.CanSignIn && f.Browser.Requests.Count == 0 && f.Browser.Releases == 0);
+#if HOODWIN_LOCALIZATION
+            var signInRequired = Hoodwin.Localization.UiLanguage.Get("NeedSignIn");
+#else
+            const string signInRequired = "Sign-in required";
+#endif
             Check("F8 before sign-in preserves the manual setup action",
-                !await f.Controller.AttachAsync(f.Processes.Process) && f.Controller.CanSignIn && f.Controller.HandshakeStatus == "Sign-in required");
+                !await f.Controller.AttachAsync(f.Processes.Process) && f.Controller.CanSignIn && f.Controller.HandshakeStatus == signInRequired);
             await f.Controller.OpenChatPickerAsync();
             Check("picker retains manual sign-in access", f.Controller.PickerSignInRequired);
             f.Picker.State = "loading";
@@ -176,7 +182,7 @@ internal static class LifecycleSelfTest
             f.Picker.State = f.Browser.State = "signedIn";
             await f.Controller.MonitorAsync();
             Check("picker detects manual sign-in without a refresh or service turn", f.Controller.PickerReady && f.Browser.Requests.Count == 0);
-            await f.Controller.NewChatAsync();
+            await f.Controller.ConnectFromLauncherAsync(true, "");
             Check("manual setup introduces the new chat before one connection handshake", f.Store.Load().ConversationId == Chat &&
                 f.Browser.Requests.Select(r => r.Kind).SequenceEqual(["introduction", "connection"]));
         }
@@ -195,10 +201,10 @@ internal static class LifecycleSelfTest
             f.Gameplay.User.Uncertain = true; await f.Controller.SendTextAsync("Uncertain local receipt");
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => !f.Controller.Busy);
             Check("failed ordinary request enables Connect and is not automatically resent on exit", f.Conversation.Pending != null && f.Browser.Requests.Count == 1 && f.Browser.Releases == 1 && f.Controller.CanConnect && !f.Controller.CanDisconnect);
-            f.Browser.State = "signIn"; await f.Controller.RefreshAsync();
+            f.Browser.State = "signIn"; await f.Controller.ReconnectAsync();
             Check("signed-out reconnect retires pending receipts locally and unlocks chat selection", f.Controller.State == ConnectionState.SignInRequired && f.Controller.CanSignIn && f.Conversation.Pending == null && !f.Services.HasEndings && f.Controller.CanOpenChatPicker && f.Gameplay.UserCalls == 1 && f.Gameplay.User.Sends == 1 && f.Browser.Requests.Count == 1);
             f.Browser.State = "signedIn";
-            f.Gameplay.User.Uncertain = false; await f.Controller.RefreshAsync();
+            f.Gameplay.User.Uncertain = false; await f.Controller.ReconnectAsync();
             Check("signed-in reconnect only checks readiness without an old response or ending", f.Controller.State == ConnectionState.Idle && f.Gameplay.UserCalls == 1 && f.Gameplay.User.Sends == 1 && f.Browser.Requests.Count == 2 && f.Browser.RecoveredIds.Count == 0);
         }
         using (var f = new Fixture(directory)) {
@@ -226,7 +232,7 @@ internal static class LifecycleSelfTest
             await f.Controller.OpenChatPickerAsync();
             Check("an unsent queued question allows selection after the saved chat disappears",
                 f.Controller.ChatPickerOpen && f.Controller.CanSelectChat && f.Controller.HasQueuedMessage);
-            await f.Controller.SelectAsync(Other);
+            await f.Controller.ConnectFromLauncherAsync(false, Other);
             Check("switching from a missing chat detaches the game and never transfers its queued send",
                 f.Controller.Games?.Current == null && f.Store.Load().ConversationId == Other &&
                 !f.Controller.CanSend && !f.Controller.HasQueuedMessage && f.Gameplay.UserCalls == 0);
@@ -235,7 +241,7 @@ internal static class LifecycleSelfTest
             await f.Controller.StartAsync(); await f.Controller.AttachAsync(f.Processes.Process);
             await f.Controller.SetSaveHistoryAsync(true); await f.Controller.SendTextAsync("Preserve completed history");
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => f.Controller.State == ConnectionState.Idle);
-            Check("saved-history setting and archive survive browser release", f.Store.Load().SaveHistoryEnabled && await f.Conversation.SavedHistorySizeAsync() > 0 && f.Conversation.History.Count == 0);
+            Check("saved-history setting and archive survive browser release", f.Store.Load().SaveHistoryEnabled && await f.Conversation.SessionHistory.SavedHistorySizeAsync() > 0 && f.Conversation.History.Count == 0);
             f.Processes.Alive = true; f.Processes.Process = f.Processes.Process with { StartedUtc = 2 };
             await f.Controller.AttachAsync(f.Processes.Process);
             await f.Conversation.Buffer.LoadTextAsync(f.Conversation.History.Single(), CancellationToken.None);
@@ -246,17 +252,16 @@ internal static class LifecycleSelfTest
             f.Controller.SetOverlay(false);
             using var overlay = new OverlayController(f.Controller, f.Processes, _ => { });
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-            var screenshotField = typeof(OverlayController).GetField("screenshot", flags)!;
-            var preview = (ScreenshotPreview)typeof(OverlayController).GetField("preview", flags)!.GetValue(overlay)!;
+            var preview = overlay.ImageField<ScreenshotPreview>("preview");
             var chat = (ChatOverlay)typeof(OverlayController).GetField("chat", flags)!.GetValue(overlay)!;
             using var pixels = new Bitmap(8, 8); using var bytes = new MemoryStream(); pixels.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
             var image = new ImageSelection(bytes.ToArray(), "local-draft.png", "image/png", "fixture");
             var draft = new ScreenshotDraft(image, Chat, new(IntPtr.Zero, f.Processes.Process), new ScreenshotSource(image));
-            screenshotField.SetValue(overlay, draft); preview.SetDraft(draft);
+            overlay.SetImageField("screenshot", draft); preview.SetDraft(draft);
             typeof(ChatOverlay).GetField("attachment", flags)!.SetValue(chat, image);
             f.Conversation.Draft = "Preserve my text";
             f.Processes.Alive = false; await f.Controller.MonitorAsync(); await Wait(() => f.Controller.State == ConnectionState.Idle);
-            Check("game exit releases screenshot and pasted-image roots even with overlay off", screenshotField.GetValue(overlay) == null && typeof(ChatOverlay).GetField("attachment", flags)!.GetValue(chat) == null);
+            Check("game exit releases screenshot and pasted-image roots even with overlay off", overlay.ImageField<ScreenshotDraft?>("screenshot") == null && typeof(ChatOverlay).GetField("attachment", flags)!.GetValue(chat) == null);
             Check("resource cleanup preserves text draft and hides preview", f.Conversation.Draft == "Preserve my text" && !preview.IsVisible);
         }
         using (var f = new Fixture(directory)) {
@@ -265,10 +270,11 @@ internal static class LifecycleSelfTest
             var oldConnection = f.Controller.StartAsync();
             await Wait(() => f.Browser.Requests.Count == 1);
             Check("unconfirmed creation cannot own an attachment or waiting turn", !await f.Controller.AttachAsync(f.Processes.Process) && !f.Controller.CanSend);
-            await f.Controller.OpenChatPickerAsync();
-            var switching = f.Controller.SelectAsync(Other);
+            var disconnecting = f.Controller.DisconnectAsync();
             f.Browser.DelayedReceipt.SetResult(true);
-            await Task.WhenAll(oldConnection, switching);
+            await Task.WhenAll(oldConnection, disconnecting);
+            await f.Controller.OpenChatPickerAsync();
+            await f.Controller.ConnectFromLauncherAsync(false, Other);
             Check("late new-chat receipt cannot bind a replacement target or dispatch its predecessor's queued turn",
                 f.Controller.Games?.Current == null && f.Controller.HandshakeStatus == "Verified · Fixture" &&
                 f.Controller.Settings.ConversationId == Other && f.Browser.Requests.Count == 2 &&
@@ -326,21 +332,21 @@ internal static class LifecycleSelfTest
         using (var f = new Fixture(directory)) {
             await f.Controller.StartAsync();
             await f.Controller.AttachAsync(f.Processes.Process);
-            await f.Controller.OpenChatPickerAsync();
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             f.Gameplay.OnRelease = () => release.Task;
-            var switching = f.Controller.SelectAsync(Other);
-            await Wait(() => f.Gameplay.Releases == 1);
             var stop = f.Controller.DisconnectAsync();
+            await Wait(() => f.Gameplay.Releases == 1);
+            Check("the launcher keeps chat selection locked while disconnect releases gameplay",
+                !f.Controller.CanConfirmLauncherChoice && f.Store.Load().ConversationId == Chat);
             release.SetResult();
-            await Task.WhenAll(switching, stop);
-            Check("Disconnect during chat-switch cleanup suppresses the automatic handshake",
+            await stop;
+            Check("finishing Disconnect preserves the saved selection without a handshake",
                 f.Controller.State == ConnectionState.Disconnected && f.Controller.Games?.Current == null &&
-                f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 1 && f.Controller.CanConnect);
+                f.Store.Load().ConversationId == Chat && f.Browser.Requests.Count == 1 && f.Controller.CanConnect);
             await f.Controller.OpenChatPickerAsync();
-            await f.Controller.SelectAsync(Chat);
+            await f.Controller.ConnectFromLauncherAsync(false, Other);
             Check("confirming a chat from disconnected starts one connection", f.Controller.CanDisconnect &&
-                f.Store.Load().ConversationId == Chat && f.Browser.Requests.Count == 2);
+                f.Store.Load().ConversationId == Other && f.Browser.Requests.Count == 2);
             f.Gameplay.Unavailable = true;
             await f.Controller.AttachAsync(f.Processes.Process);
             Check("gameplay navigation failure enables only a cold Connect", f.Controller.State == ConnectionState.Error &&
@@ -359,12 +365,11 @@ internal static class LifecycleSelfTest
             var sending = f.Controller.SendTextAsync("Only for the old conversation");
             await Wait(() => f.Conversation.History.SingleOrDefault()?.Response == "Owned fragment");
             var id = f.Conversation.Pending!.Id;
+            Check("the launcher locks destination editing during a healthy stream",
+                !f.Controller.CanEditDestination && f.Conversation.Pending?.Id == id && f.Controller.GameReady);
+            f.Gameplay.Fail();
             await f.Controller.OpenChatPickerAsync();
-            await f.Controller.CloseChatPickerAsync();
-            Check("browsing during streaming preserves the active receipt and attachment",
-                f.Conversation.Pending?.Id == id && f.Controller.GameReady && f.Browser.Requests.Count == 1);
-            await f.Controller.OpenChatPickerAsync();
-            var switching = f.Controller.SelectAsync(Other);
+            var switching = f.Controller.ConnectFromLauncherAsync(false, Other);
             Check("confirmation releases game input before the cancelled provider returns",
                 f.Controller.Games?.Current == null && !f.Controller.CanAttach && !f.Controller.CanSend);
             f.Gameplay.DelayedUser.SetResult(true);
@@ -375,11 +380,16 @@ internal static class LifecycleSelfTest
             await f.Controller.AttachAsync(f.Processes.Process);
             var turn = f.Conversation.History.Single(t => t.Id == id);
             await f.Conversation.Buffer.LoadTextAsync(turn, CancellationToken.None);
-            var saved = await f.Conversation.Archive.RestoreAsync(20);
+            var saved = await f.Conversation.Archive.RestoreAsync(20, 0);
             Check("late progress and receipt cannot overwrite the interrupted fragment, save=" + save,
                 turn.Response == "Owned fragment" && turn.Chat == Chat && turn.Submitted && !turn.GenerationComplete &&
                 turn.Failure == OrdinaryTurnFailure.ObservationInterrupted && saved.Any(t => t.Id == id) == save);
         }
+        foreach (var action in Enum.GetValues<DetachedReplyAction>())
+            await CheckDetachedImageReplyAsync(directory, action, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: true, clear: false, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: true, clear: true, Check);
+        await CheckStoppedImageReplyAsync(directory, detach: false, clear: true, Check);
         await CheckExitOrderingAsync(directory, Check);
         await CheckLauncherConfirmationAsync(directory, create: false, Check);
         await CheckLauncherConfirmationAsync(directory, create: true, Check);
@@ -418,10 +428,10 @@ internal static class LifecycleSelfTest
             var handle = new IntPtr(long.Parse((await target.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!));
             using var f = new Fixture(directory);
             f.Processes.Process = new(target.Id, 1, "fixture-game");
-            using var launcher = new LauncherForm(f.Controller, () => { });
+            using var overlay = new OverlayController(f.Controller, f.Processes, _ => { });
+            using var launcher = new LauncherForm(f.Controller, () => { }, hotkeys: overlay.Shortcuts);
             await launcher.StartAsync();
             var view = LauncherChecks.Content(launcher);
-            using var overlay = new OverlayController(f.Controller, f.Processes, _ => { });
             const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
             var hotkey = typeof(OverlayController).GetMethod("OnHotkey", fields)!;
             var chat = (ChatOverlay)typeof(OverlayController).GetField("chat", fields)!.GetValue(overlay)!;
@@ -500,7 +510,8 @@ internal static class LifecycleSelfTest
     static async Task CheckLauncherConfirmationAsync(string directory, bool create, Action<string, bool> check)
     {
         using var f = new Fixture(directory);
-        using var launcher = new LauncherForm(f.Controller, () => { });
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = new LauncherForm(f.Controller, () => { }, hotkeys: launcherShortcuts);
         await launcher.StartAsync();
         var view = LauncherChecks.Content(launcher);
         LauncherChecks.Toggle(view.Startup);
@@ -527,7 +538,8 @@ internal static class LifecycleSelfTest
         await f.Controller.PrepareExitAsync();
         using var restarted = new Fixture(directory);
         File.Copy(Path.Combine(f.Folder, "settings.json"), Path.Combine(restarted.Folder, "settings.json"), overwrite: true);
-        using var restoredLauncher = new LauncherForm(restarted.Controller, () => { });
+        using var restoredLauncherShortcuts = new OverlayHotkeys();
+        using var restoredLauncher = new LauncherForm(restarted.Controller, () => { }, hotkeys: restoredLauncherShortcuts);
         await restoredLauncher.StartAsync();
         var restored = LauncherChecks.Content(restoredLauncher);
         var displayedId = restored.Manual.IsVisible ? HoodwinSettings.ParseConversation(restored.Manual.Text) :
@@ -552,7 +564,8 @@ internal static class LifecycleSelfTest
             handshake.SubmittedText.StartsWith("[Hoodwin service ", StringComparison.Ordinal) &&
             handshake.SubmittedText.Contains("[Hoodwin | game=<process name>]"));
         await f.Controller.AttachAsync(f.Processes.Process);
-        using var settings = new PreferencesForm(f.Controller);
+        using var settingsShortcuts = new OverlayHotkeys();
+        using var settings = new PreferencesForm(f.Controller, settingsShortcuts);
         settings.Show();
         var preferences = LauncherChecks.PreferencesContent(settings);
         preferences.OverlayTab.IsSelected = true;
@@ -591,7 +604,8 @@ internal static class LifecycleSelfTest
                 }
             }
         }
-        var restored = await f.Conversation.Archive.RestoreAsync(6);
+        using var restoredBuffer = await ArchivedTurnsFixture.LoadAsync(f.Conversation.Archive, 6);
+        var restored = restoredBuffer.Turns;
         check("archived image without caption keeps its original text and exact prefix",
             restored.Count == 6 && restored[1].DisplayText(true) == "" && restored[1].DisplayText(false) == prefix &&
             restored[1].SentImage != null && restored[2].DisplayText(true) == literal);
@@ -600,17 +614,57 @@ internal static class LifecycleSelfTest
         check("game exit returns only the literal player input to an empty draft", f.Conversation.Draft == literal);
     }
 
+    static async Task CheckGameJournalRecoveryAsync(string directory, Action<string, bool> check)
+    {
+        foreach (var problem in new[] { "invalid JSON", "null row", "invalid process key", "locked file" })
+        {
+            using var f = new Fixture(directory);
+            var file = Path.Combine(f.Folder, "game.json");
+            var games = new GameSessions(f.Processes, file);
+            games.Attach(f.Processes.Process);
+            var valid = File.ReadAllText(file);
+            var bad = problem switch {
+                "invalid JSON" => "{",
+                "null row" => """{"Sessions":[null]}""",
+                "invalid process key" => valid.Replace(f.Processes.Process.Key, f.Processes.Process.Pid + ":invalid"),
+                _ => valid
+            };
+            File.WriteAllText(file, bad);
+            var original = File.ReadAllBytes(file);
+            bool locked = problem == "locked file";
+            using (var block = locked ? File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None) : null)
+            {
+                await f.Controller.StartAsync(browseOnly: locked);
+                var status = f.Controller.Message;
+                await f.Controller.MonitorAsync();
+                await f.Controller.MonitorAsync();
+                check($"game journal ({problem}) reports the same error through startup and consecutive monitor ticks",
+                    f.Controller.State == ConnectionState.Error && f.Controller.Message == status && status.Contains("Invalid game-session file.") &&
+                    !f.Controller.CanAttach && f.Controller.Games?.Current == null && f.Browser.Requests.Count == 0 && f.Gameplay.UserCalls == 0);
+            }
+            check($"game journal ({problem}) leaves the original bytes intact", File.ReadAllBytes(file).SequenceEqual(original));
+            if (!locked) File.WriteAllText(file, valid);
+            await f.Controller.MonitorAsync();
+            await f.Controller.MonitorAsync();
+            check($"game journal ({problem}) restores a disconnected, usable launcher without a provider exchange",
+                f.Controller.State == ConnectionState.Disconnected && f.Controller.CanConnect && (!locked || f.Controller.PickerReady) &&
+                f.Controller.Games?.Current == null && f.Browser.Requests.Count == 0 && f.Gameplay.UserCalls == 0);
+            f.Controller.Games!.Attach(f.Processes.Process);
+            check($"game journal ({problem}) retains the restored process lifetime", f.Controller.Games.Current?.Id == games.Current!.Id);
+        }
+    }
+
     static async Task CheckExitOrderingAsync(string directory, Action<string, bool> check)
     {
         using (var f = new Fixture(directory))
         {
             await f.Controller.StartAsync();
             await f.Controller.AttachAsync(f.Processes.Process);
-            var previousRevision = f.Conversation.ArchiveRevision;
+            var previousRevision = f.Conversation.SessionHistory.ArchiveRevision;
             Task? latePoll = null;
             void LoseTargetDuringFinalSave()
             {
-                if (!f.Conversation.HistoryBusy) return;
+                if (!f.Conversation.SessionHistory.HistoryBusy) return;
                 f.Conversation.Changed -= LoseTargetDuringFinalSave;
                 f.Processes.Alive = false;
                 latePoll = f.Controller.CheckLostWindowAsync();
@@ -619,8 +673,8 @@ internal static class LifecycleSelfTest
             await f.Controller.PrepareExitAsync();
             if (latePoll != null) await latePoll;
             check("an overlay target loss during the final save cannot start a second history close or queue a session ending",
-                latePoll != null && f.Conversation.ArchiveRevision == previousRevision + 1 &&
-                f.ResourcesReleased == 0 && !f.Services.HasEndings && !f.Conversation.HistoryBusy);
+                latePoll != null && f.Conversation.SessionHistory.ArchiveRevision == previousRevision + 1 &&
+                f.ResourcesReleased == 0 && !f.Services.HasEndings && !f.Conversation.SessionHistory.HistoryBusy);
         }
         using (var f = new Fixture(directory))
         {
@@ -640,13 +694,13 @@ internal static class LifecycleSelfTest
                 await closePicker;
                 throw new InvalidOperationException("Closing the picker did not enter browser release.");
             }
-            var previousRevision = f.Conversation.ArchiveRevision;
+            var previousRevision = f.Conversation.SessionHistory.ArchiveRevision;
             var exit = f.Controller.PrepareExitAsync();
-            bool waited = !exit.IsCompleted && f.Conversation.ArchiveRevision == previousRevision;
+            bool waited = !exit.IsCompleted && f.Conversation.SessionHistory.ArchiveRevision == previousRevision;
             allowRelease.SetResult();
             await Task.WhenAll(closePicker, exit);
             check("Exit waits for the idle browser release before saving history",
-                waited && f.Conversation.ArchiveRevision == previousRevision + 1);
+                waited && f.Conversation.SessionHistory.ArchiveRevision == previousRevision + 1);
         }
         using (var f = new Fixture(directory))
         {
@@ -660,7 +714,7 @@ internal static class LifecycleSelfTest
             bool waited = false;
             void ExitDuringHistoryReset()
             {
-                if (!f.Conversation.HistoryBusy) return;
+                if (!f.Conversation.SessionHistory.HistoryBusy) return;
                 f.Conversation.Changed -= ExitDuringHistoryReset;
                 f.Conversation.Draft = nextDraft;
                 exit = f.Controller.PrepareExitAsync();
@@ -718,14 +772,14 @@ internal static class LifecycleSelfTest
             var folder = Folder = existingFolder ?? Path.Combine(root, "lifecycle-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(folder);
             Store = new(Path.Combine(folder, "settings.json")); if (!File.Exists(Path.Combine(folder, "settings.json"))) Store.Save(new() { ConversationId = Chat });
             Services = new(Browser, Path.Combine(folder, "service.json"));
-            Conversation = new(Gameplay, Path.Combine(folder, "user.json"));
+            Conversation = new(Gameplay, TestProfile.Create(folder));
             var games = new GameSessions(Processes, Path.Combine(folder, "game.json"));
-            Controller = ControllerFixture.Create(Browser, Store, services: Services, games: games, conversation: Conversation, manageLifecycle: true, gameplayBrowser: Gameplay, picker: () => Picker);
+            Controller = ControllerFixture.Create(Browser, Store, services: Services, games: games, conversation: Conversation, gameplayBrowser: Gameplay, picker: () => Picker);
             Controller.SessionResourcesReleased += () => ResourcesReleased++;
         }
         public void Dispose() => Controller.Dispose();
     }
-    internal sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser, IIdleBrowser
+    internal sealed class FakeBrowser : ISetupBrowser, IServiceBrowser, IUserBrowser, IIdleBrowser, IRecoverableBrowser
     {
         public readonly Stage3SelfTest.FakeBrowser User = new();
         public readonly List<ServiceRequest> Requests = [];
@@ -750,9 +804,14 @@ internal static class LifecycleSelfTest
         public void ShowSignIn() { }
         public void HideSignIn() { }
         public void Dispose() { }
+        public bool NeedsRecovery { get; private set; }
+        public event Action? Failed;
+        public void Fail() { NeedsRecovery = true; Failed?.Invoke(); }
+        public Task RecreateAsync(CancellationToken token) => ReleaseAsync(token);
         public Task ReleaseAsync(CancellationToken token)
         {
             Releases++;
+            NeedsRecovery = false;
             Events.Add("release");
             return OnRelease?.Invoke() ?? Task.CompletedTask;
         }

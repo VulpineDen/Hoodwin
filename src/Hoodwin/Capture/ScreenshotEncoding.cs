@@ -21,7 +21,7 @@ internal static class ScreenshotEncoding
 
     internal static ImageSelection Encode(Bitmap pixels, string source, int maxBytes = ImageSelection.MaxBytes, bool compress = true)
     {
-        if (maxBytes <= 0) throw new IOException("This connection has no room for an image in the draft.");
+        if (maxBytes <= 0) throw UiMessage.Resource("NoDraftRoom").AsException(text => new IOException(text));
         using (var png = new MemoryStream()) {
             pixels.Save(png, ImageFormat.Png);
             if (png.Length <= maxBytes) {
@@ -54,7 +54,7 @@ internal static class ScreenshotEncoding
             }
             bytes = Jpeg(resized, resizedJpegQuality);
             if (bytes.Length <= maxBytes) return Payload(bytes, "jpg", "image/jpeg", source) with { Resized = true };
-            if (width == 1 && height == 1) throw new IOException("Even the smallest image exceeds this connection’s attachment or frame limit.");
+            if (width == 1 && height == 1) throw UiMessage.Resource("SmallestTooBig").AsException(text => new IOException(text));
             scale *= resizeStepFactor;
         }
     }

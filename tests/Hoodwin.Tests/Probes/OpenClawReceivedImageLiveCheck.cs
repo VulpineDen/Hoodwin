@@ -76,6 +76,6 @@ internal static class OpenClawReceivedImageLiveCheck
                 $"Structured images: {blocks.Length}, managed artifacts: {blocks.Count(b => b.Artifact != null)}, message ID present: {messageId != null}");
         }
         await OpenClawResponseImages.PublishAsync(answer, blocks, channel, messageId, value => final = value, timeout.Token);
-        GatewayImageLiveView.CheckDisplay(directory, "OpenClaw", final, check, expectedCaption: expectedCaption);
+        await GatewayImageLiveView.CheckDisplayAsync(directory, "OpenClaw", final, check, expectedCaption: expectedCaption);
     }
 }

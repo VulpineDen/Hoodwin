@@ -10,7 +10,7 @@ internal static class ChatGptSignOutLiveCheck
 {
     internal static async Task RunAsync(string directory, Action<string, bool> check)
     {
-        using var singleton = new Mutex(true, @"Local\Hoodwin.Stage1", out var exclusive);
+        using var singleton = ManualProbes.AcquireApplicationMutex(out var exclusive);
         if (!exclusive) throw new IOException("Hoodwin is running. Exit Hoodwin before measuring sign-out.");
         var profile = Path.Combine(ManualProbes.ArtifactsRoot, "app", "private", "browser-profile");
         if (!Directory.Exists(profile)) throw new DirectoryNotFoundException("The installed Hoodwin browser profile is missing.");
@@ -28,8 +28,9 @@ internal static class ChatGptSignOutLiveCheck
             return picker;
         }
         var web = new ChatGptProvider(inert, inert, OpenPicker);
-        using var controller = new SetupController(new(web), store, manageLifecycle: true, startupTiming: timing);
-        using var launcher = new LauncherForm(controller, () => { });
+        using var controller = new SetupController(new(web), store, startupTiming: timing);
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts);
         var view = (LauncherView)launcher.Controls.OfType<ElementHost>().Single().Child;
 
         var timer = Stopwatch.StartNew();

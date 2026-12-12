@@ -4,17 +4,16 @@ internal static class GatewayResponseImages
 {
     static readonly TimeSpan DownloadBudget = TimeSpan.FromSeconds(30);
 
-    internal static string DescribeFailure(string provider, HttpStatusCode status, string? detail)
+    internal static ImageNotice DescribeFailure(string provider, HttpStatusCode status, string? detail, string? detailKey = null)
     {
         const int MaxDetailCharacters = 240;
-        var summary = $"Image unavailable · {provider} HTTP {(int)status}";
         var line = string.Join(" ", (detail ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         if (line.Length > MaxDetailCharacters)
         {
             int end = char.IsHighSurrogate(line[MaxDetailCharacters - 1]) ? MaxDetailCharacters - 1 : MaxDetailCharacters;
             line = line[..end] + "…";
         }
-        return line.Length == 0 ? summary : summary + " · " + line;
+        return new("ImageHttp", provider, (int)status, line.Length == 0 ? null : line, detailKey);
     }
 
     internal static async Task PublishAsync(string caption, IReadOnlyList<int> offsets, string provider, Action<ResponseContent> update,

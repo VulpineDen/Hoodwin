@@ -66,9 +66,15 @@ internal static class PlacementSelfTest
     static async Task OwnerIntegration(string directory, Action<string, bool> check)
     {
         var store = new SettingsStore(Path.Combine(directory, "placement-owner-settings.json"));
+        store.Save(new() { ConversationId = Stage3SelfTest.Chat });
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "placement-fixture") };
-        using var controller = ControllerFixture.Create(new Stage3SelfTest.FakeBrowser(), store);
+        var browser = new Stage3SelfTest.FakeBrowser();
+        using var controller = ControllerFixture.Create(browser, store,
+            services: new ServiceCoordinator(browser, Path.Combine(directory, "placement-service.json")),
+            games: new GameSessions(processes, Path.Combine(directory, "placement-game.json")),
+            conversation: new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "placement-user"))));
         await controller.StartAsync();
+        if (!await controller.AttachAsync(processes.Process)) throw new InvalidOperationException(controller.Message);
         controller.SetHotkeys(new(7, (int)Keys.F19), new(7, (int)Keys.F20), false);
         using var game = new Form { Text = "Hoodwin placement target fixture", FormBorderStyle = FormBorderStyle.None,
             StartPosition = FormStartPosition.Manual, Location = new(60, 60), Size = new(1000, 780) };

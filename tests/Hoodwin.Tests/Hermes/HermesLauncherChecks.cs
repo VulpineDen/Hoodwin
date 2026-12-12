@@ -21,8 +21,9 @@ internal static partial class LauncherChecks
         var providers = new ProviderCatalog(new ChatGptProvider(browser, browser, () => browser), new HermesProvider(access));
         using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
             new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
-            new UserConversation(providers, Path.Combine(root, "feed.json")), manageLifecycle: true);
-        using var window = new LauncherForm(controller, () => { });
+            new UserConversation(providers, TestProfile.Create(root)));
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts);
         window.Show();
         var host = window.Controls.OfType<ElementHost>().Single();
         var view = (LauncherView)host.Child;
@@ -164,6 +165,9 @@ internal static partial class LauncherChecks
             view.GatewayAgents.SelectedItem is ProviderAgent { Id: "alpha" } && view.Conversation.Items.Count == 0 &&
             Equals(view.GatewayLevels.SelectedItem, "Profile default (high)") && !view.Primary.IsEnabled && signOut.IsEnabled &&
             gateway.Launches == 1 && gateway.Count("profiles.list") == listsBeforeLogin + 1 && gateway.Count("prompt.submit") == 0);
+#if HOODWIN_LOCALIZATION
+        await CheckGatewayCardLanguagesAsync(window, view, root, () => gateway.Requests.Count, check);
+#endif
         Logout();
         await SignedOut();
         check("Sign Out before FOX IT! clears only the selected grant", !signOut.IsEnabled && gateway.Count("prompt.submit") == 0);
@@ -179,19 +183,22 @@ internal static partial class LauncherChecks
             var feedback = HermesSignInDriver.Feedback(dialog);
             await Until(() => feedback.IsVisible && feedback.Message.Text.Contains("503"));
             check("A dashboard load failure offers a reload in the same window", dialog.Visible && feedback.Retry.IsEnabled);
+            Task RetryDashboard()
+            {
+                Invoke(feedback.Retry);
+                return Task.CompletedTask;
+            }
             gateway.Mode = "access-denied";
-            Invoke(feedback.Retry);
-            var dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
-            await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
+            var dashboard = await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url, RetryDashboard, token);
+            await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url,
+                () => HermesSignInDriver.SubmitFixtureFormAsync(dashboard), token);
             await Until(() => feedback.Message.Text.Contains("denied access"));
-            await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
             dashboard.CoreWebView2.Navigate(new Uri(gateway.Url, "hoodwin-signin-complete").AbsoluteUri);
             await Until(() => feedback.Message.Text.Contains("could not confirm") && dashboard.Enabled);
             check("A return to the callback without a session stays in the same sign-in window",
                 dialog.Visible && controller.SigningIn && gateway.BrowserLogins == 0);
             gateway.Mode = "normal";
-            Invoke(feedback.Retry);
-            dashboard = await HermesSignInDriver.WaitForDashboardAsync(dialog, gateway.Url, token);
+            dashboard = await HermesSignInDriver.WaitForDashboardNavigationAsync(dialog, gateway.Url, RetryDashboard, token);
             await HermesSignInDriver.SubmitFixtureFormAsync(dashboard);
         });
         await Ready();
@@ -217,7 +224,10 @@ internal static partial class LauncherChecks
                 gateway.BrowserLogins == 1);
             var failed = final!.Images[0];
             var images = new ResponseImagesView(300);
-            images.Present([new ResponseImage(failed.Id, failed.State) { UnavailableReason = failed.UnavailableReason }], provider: "Hermes");
+            var unavailable = new ResponseImage(failed.Id, failed.State) { UnavailableReason = failed.UnavailableReason };
+            using var imageBuffer = new HistoryBuffer(Path.Combine(root, "unavailable-slot"));
+            imageBuffer.Add(new("failed-image", "fixture", "") { ResponseImages = [unavailable], Complete = true });
+            images.Present([unavailable], imageBuffer.Images, "Hermes");
             images.Measure(new System.Windows.Size(120, double.PositiveInfinity));
             images.Arrange(new System.Windows.Rect(images.DesiredSize));
             var slot = images.Children.OfType<HistoryImageSlot>().Single();
@@ -226,6 +236,7 @@ internal static partial class LauncherChecks
             check("a narrow chat slot wraps and displays the full server detail",
                 caption.Text == "Image unavailable · Hermes HTTP 403 · Path outside media roots" &&
                 caption.ActualHeight > 34 && slot.ActualHeight >= caption.ActualHeight);
+            images.Clear();
         }
 
         check("Hermes reads public model capabilities without sending the dashboard credentials",
@@ -339,7 +350,7 @@ internal static partial class LauncherChecks
         check("The new Hermes chat shows its own handshake name", view.CardState.Text == "Assistant · Nova");
         check("Connecting an existing chat applies its staged level exactly once", gateway.Count("config.set") == 1 &&
             gateway.Level("beta", "gui") == "high" && gateway.Level("beta", "cli") == "low" &&
-            store.Load().ConversationId == "gui" && !controller.CanSetHermesEffort);
+            store.Load().ConversationId == "gui" && !controller.CanEditDestination);
         Logout();
         await SignedOut();
         check("Sign Out while connected disconnects first and clears that origin", !controller.LauncherConnected && !controller.CanAttach &&

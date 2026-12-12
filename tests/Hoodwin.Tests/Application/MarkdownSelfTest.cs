@@ -75,18 +75,20 @@ internal static class MarkdownSelfTest
             }
             Check("all oversized source remains reachable by explicit paging", text.Text.Contains("LAST_PAGE"));
         } finally { text.ReleaseText(); window.Close(); }
+        using var popupBuffer = new HistoryBuffer(Path.Combine(directory, "popup-buffer"));
         var toast = new ResponseToast();
         try {
             var turn = new ChatTurn("rich-toast", Chat, "Question") { Response = Sample, ResponseMarkdown = true };
-            toast.Show(); toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080);
+            popupBuffer.Add(turn);
+            toast.Show(); toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, popupBuffer);
             var body = MemorySelfTest.Visuals(toast).OfType<RichResponseText>().Single(); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Check("real toast renders light emphasis and an explicit table placeholder", Runs(body.Document).Any(r => r.FontWeight == W.FontWeights.Bold) &&
                 body.Text.Contains("Table · open full chat") && !body.Document.Blocks.OfType<D.Table>().Any() && !toast.IsHitTestVisible && toast.Height > 160);
             turn.Response = "**Use cover** and *flank*.\n\n- Reload safely\n- Check ammunition";
-            toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
+            toast.Present(turn, true, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, popupBuffer); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Render(toast, Path.Combine(directory, "markdown-toast.png"));
             turn.Response += "\n\n" + string.Join("\n\n", Enumerable.Repeat("**More** *streamed* text", 50));
-            toast.Present(turn, true, "Ctrl+Alt+F9", 640, 480); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
+            toast.Present(turn, true, "Ctrl+Alt+F9", 640, 480, AgentIdentity.Fallback, popupBuffer); await Ready(body); await Task.Delay(80); toast.UpdateLayout();
             Check("formatted toast grows within bounds and follows its streamed tail", toast.Height <= 264 && toast.ShowingTail);
         } finally { toast.Close(); }
         await Storage(directory, Check);
@@ -118,7 +120,8 @@ internal static class MarkdownSelfTest
         await buffer.LoadTextAsync(first, CancellationToken.None);
         check("paged-in source preserves exact Markdown and format", first.Response == Sample && first.ResponseMarkdown);
         var archive = new DurableHistory(Path.Combine(directory, "rich-archive")); await archive.SaveAsync(buffer, [first]);
-        var restored = (await archive.RestoreAsync(10)).Single();
+        using var restoredBuffer = await ArchivedTurnsFixture.LoadAsync(archive, 10);
+        var restored = restoredBuffer.Turns.Single();
         check("durable restore preserves new formatted content without image loading", restored.Response == Sample && restored.ResponseMarkdown && restored.ResponseImages.Length == 0);
     }
     static async Task Dom(string directory, Action<string, bool> check)
@@ -141,14 +144,12 @@ internal static class MarkdownSelfTest
             await core.ExecuteScriptAsync("delete window.__hoodwinActiveExchange;document.querySelector('main').innerHTML=" + JsonSerializer.Serialize(initial) +
                 ";document.querySelector('#prompt-textarea').replaceChildren();window.markdownSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.markdownSends++;document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(submitted) + ")}");
             var operationId = Guid.NewGuid().ToString("N");
-            string[]? baselineIds = null;
             async Task<JsonElement> Call(string action, bool mayHaveSent = false, string? messageId = null) {
-                var payload = JsonSerializer.Serialize(new { action, operationId, mayHaveSent, id = "fixture", text = "Question", conversationId = Chat, messageId, kind, baselineIds });
+                var payload = JsonSerializer.Serialize(new { action, operationId, mayHaveSent, id = "fixture", text = "Question", conversationId = Chat, messageId, kind });
                 return JsonSerializer.Deserialize<JsonElement>(await core.ExecuteScriptAsync(adapter + "(" + payload + ")"));
             }
             var baseline = await Call("inspect");
             if (baseline.GetProperty("state").GetString() != "baseline") throw new IOException("Markdown fixture did not establish an active baseline.");
-            baselineIds = baseline.GetProperty("ids").EnumerateArray().Select(value => value.GetString()!).ToArray();
             if ((await Call("prepare")).GetProperty("state").GetString() != "prepared") throw new IOException("Markdown fixture did not prepare its current send.");
             if ((await Call("send")).GetProperty("state").GetString() != "clicked") throw new IOException("Markdown fixture did not click its current Send.");
             var anchored = await Call("inspect", mayHaveSent: true);

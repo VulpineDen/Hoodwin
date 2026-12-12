@@ -8,6 +8,7 @@ internal sealed class ResponseImage(string id, string state, byte[]? bytes = nul
 
     public string Id { get; } = id;
     public string State { get; } = state;
+    internal ImageNotice? Notice { get; init; }
     public string? UnavailableReason { get; init; }
     public byte[]? Bytes { get; private set; } = bytes;
     public string? ArchiveFile { get; init; }
@@ -23,7 +24,7 @@ internal sealed class ResponseImage(string id, string state, byte[]? bytes = nul
     public void Restore(byte[] data, BitmapSource decoded) { Bytes = data; _bitmap = decoded; }
     public void SetDimensions(int width, int height)
     {
-        if (width < 0 || height < 0 || (long)width * height > ImageSelection.MaxImagePixels) throw new InvalidDataException("Invalid saved image dimensions.");
+        if (width < 0 || height < 0 || (long)width * height > ImageSelection.MaxImagePixels) throw UiMessage.Resource("SavedImageGeometry").AsException(text => new InvalidDataException(text));
         PixelWidth = width; PixelHeight = height;
     }
     public void Describe(byte[] data)
@@ -39,7 +40,7 @@ internal sealed class ResponseImage(string id, string state, byte[]? bytes = nul
             return (long)Math.Ceiling(PixelWidth * scale) * (long)Math.Ceiling(PixelHeight * scale) * EstimatedDecodedBytesPerPixel;
         }
     }
-    public BitmapSource DecodeForCache(byte[] data) => Decode(data) ?? throw new InvalidDataException("Invalid history image.");
+    public BitmapSource DecodeForCache(byte[] data) => Decode(data) ?? throw UiMessage.Resource("HistoryImageInvalid").AsException(text => new InvalidDataException(text));
     BitmapSource? Decode(byte[]? bytes)
     {
         if (bytes == null) return null;

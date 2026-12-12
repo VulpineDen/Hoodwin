@@ -6,15 +6,17 @@ internal static class PopupMotionChecks
 {
     record Frame(int Top, int Bottom, int[] Ink, double HeadingCenter);
 
-    internal static async Task RunAsync(Action<string, bool> check)
+    internal static async Task RunAsync(string directory, Action<string, bool> check)
     {
+        using var buffer = new HistoryBuffer(Path.Combine(directory, "motion-buffer"));
         var popup = new ResponseToast { Animate = false };
         var turn = new ChatTurn("motion", "synthetic", "Question") {
             Response = string.Join(" ", Enumerable.Repeat("WARM RIVER", 10)), ResponseMarkdown = true
         };
+        buffer.Add(turn);
         try {
             var available = popup.FitIn(new Rectangle(100, 100, 760, 600), ResponsePopupPosition.BottomCenter);
-            void Present() => popup.Present(turn, !turn.Complete, "F9", available.Width, available.Height);
+            void Present() => popup.Present(turn, !turn.Complete, "F9", available.Width, available.Height, AgentIdentity.Fallback, buffer);
             Present(); popup.ShowPlaced(popup.ApplyPlacement);
             var text = MemorySelfTest.Visuals(popup).OfType<RichResponseText>().Single();
             await MarkdownSelfTest.Ready(text);

@@ -3,20 +3,20 @@ internal sealed partial class SetupController
     string? _attachmentId;
     string? _sessionChatScope;
     bool _drainingQueued;
-    string? _cancelledQueuedNotice;
+    UiMessage? _cancelledQueuedNotice;
 
-    public string? InteractionChat => manageLifecycle ? _sessionChatScope ?? Settings.ConversationId : Settings.ConversationId;
+    public string? InteractionChat => _sessionChatScope ?? Settings.ConversationId;
     public string? HistoryChat => Settings.ConversationId ?? InteractionChat;
     public bool BackgroundHandshake => _connecting;
     public bool HasQueuedMessage => conversation?.Waiting != null;
-    public bool CanQueueMessage => manageLifecycle && GameReady && (_gameSetup != null || _connecting) &&
-        _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.HistoryBusy != true;
+    public bool CanQueueMessage => GameReady && (_gameSetup != null || _connecting) &&
+        _gameError == null && !_resettingHistory && !_preparingExit && !_reconnecting && conversation?.SessionHistory.HistoryBusy != true;
     bool HandshakeReady => _connectionActive && _connectionReady.Task.IsCompletedSuccessfully && _connectionReady.Task.Result && services?.IsVerified(Settings.ConversationId) == true;
     public string WaitingText(ChatTurn turn) => turn.SubmissionError ?? turn.ProgressText(AgentName);
 
     async Task DrainQueuedAsync()
     {
-        if (!manageLifecycle || _lifetime.IsCancellationRequested) return;
+        if (_lifetime.IsCancellationRequested) return;
         await PollGameAsync();
         if (_reconnecting || Busy || _drainingQueued || conversation?.Waiting is not { } queued) return;
         if (queued.Turn.Complete || queued.Turn.Submitted)
@@ -30,7 +30,7 @@ internal sealed partial class SetupController
         {
             if (State is ConnectionState.ServiceError or ConnectionState.Error or ConnectionState.Unavailable or ConnectionState.SignInRequired or ConnectionState.SessionUnknown)
             {
-                conversation.SetWaitingError("Not sent. Connection setup failed. Press FOX IT! before attaching again; your next draft is kept.");
+                conversation.SetWaitingError(UiMessage.Resource("NextDraftKept"));
                 conversation.RefreshPresentation();
                 Changed?.Invoke();
             }
@@ -46,7 +46,7 @@ internal sealed partial class SetupController
             // keeps the local payload instead, without accepting a second message.
             bool keepUnsentImage = queued.Image != null && conversation.Pending is { MayHaveSent: false, ImageName: not null } unsent && unsent.Id == queued.Turn.Id;
             if (!keepUnsentImage && (conversation.Pending?.Id == queued.Turn.Id || queued.Turn.Submitted || queued.Turn.Complete)) conversation.RetireWaiting();
-            else conversation.SetWaitingError("Not sent. " + Message);
+            else conversation.SetWaitingError(UiMessage.Resource("NotSentPrefix", CurrentMessage));
             _drainingQueued = false;
             if (!_reconnecting && _attachmentId != queued.Context && conversation.Pending == null) CancelQueuedAtGameExit();
             conversation.RefreshPresentation();
@@ -66,7 +66,7 @@ internal sealed partial class SetupController
     void CancelQueuedAtGameExit()
     {
         if (_drainingQueued || conversation?.Waiting == null) return;
-        _cancelledQueuedNotice = "The waiting message was not sent because the game ended.";
+        _cancelledQueuedNotice = UiMessage.Resource("QueuedGameEnded");
         // Never overwrite work typed after Send, or carry a game image into another
         // session. EndSessionAsync clears this unsent history row as before.
         conversation.CancelWaitingAtGameExit();

@@ -51,7 +51,7 @@
     searchUnits: all('[data-chatgpt-search-unit-key]').slice(-maxRecentSearchUnits).map(element => ({
       ...describe(element), key: element.getAttribute('data-chatgpt-search-unit-key'), children: [...element.children].map(describe)
     })),
-    copyParents: all('button[aria-label="Copy"]').slice(-recentCopyButtonCount).map(parents),
+    copyParents: all(dom.textCompletionSelectors.join(', ')).slice(-recentCopyButtonCount).map(parents),
     composerForms: all('form').filter(form => form.querySelector('[contenteditable],textarea')).map(form => ({
       attributes: attributes(form), buttons: all('button', form).map(describe),
       images: all('img', form).map(image => ({alt: image.alt, sourceType: (image.getAttribute('src') || '').split(':')[0]}))

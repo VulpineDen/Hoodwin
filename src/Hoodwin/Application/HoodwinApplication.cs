@@ -10,43 +10,57 @@ internal sealed class HoodwinApplication : ApplicationContext
     bool exiting;
     bool exitRequested;
 
-    internal static string PrivateDirectory => Path.Combine(AppContext.BaseDirectory, "private");
-
-    public HoodwinApplication()
+    public HoodwinApplication(HoodwinProfile storage, ReleaseUpdates? updates = null)
     {
-        var privateDir = PrivateDirectory;
         var timing = new StartupTiming();
-        var profile = new BrowserProfile(Path.Combine(privateDir, "browser-profile"));
-        var browser = new SetupBrowser(profile, startupTiming: timing);
+        var handshakeTrace = new ChatGptHandshakeTrace();
+        var profile = new BrowserProfile(storage);
+        var browser = new SetupBrowser(profile, startupTiming: timing, handshakeTrace: handshakeTrace);
         var provider = new ChatGptProvider(browser, browser.CreateSibling(), browser.CreateSibling);
-        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), privateDir), new HermesProvider(new HermesAccess(privateDir)),
-            new OpenClawProvider(new OpenClawAccess(privateDir)));
+        var providers = new ProviderCatalog(provider, new CodexProvider(new CodexCli(), storage.Root, storage.Temporary),
+            new HermesProvider(new HermesAccess(storage.Providers)), new OpenClawProvider(new OpenClawAccess(storage.Providers)));
         var processes = new WindowsGameProcesses();
-        controller = new(providers, new SettingsStore(Path.Combine(privateDir, "settings.json")),
-            services: new ServiceCoordinator(providers, Path.Combine(privateDir, "service-journal.json")),
-            games: new GameSessions(processes, Path.Combine(privateDir, "game-sessions.json")),
-            conversation: new UserConversation(providers, Path.Combine(privateDir, "user-journal.json")), manageLifecycle: true, startupTiming: timing);
+        controller = new(providers, new SettingsStore(storage.Settings),
+            services: new ServiceCoordinator(providers, Path.Combine(storage.Recovery, "service-journal.json")),
+            games: new GameSessions(processes, Path.Combine(storage.Recovery, "game-sessions.json")),
+            conversation: new UserConversation(providers, storage),
+            startupTiming: timing, profile: storage, handshakeTrace: handshakeTrace);
         var menu = new ContextMenuStrip();
-        menu.Items.Add("Open Hoodwin", null, (_, _) => ShowSettings());
-        overlayItem = new ToolStripMenuItem("Overlay On") { CheckOnClick = false };
+        var openItem = menu.Items.Add(UiLanguage.Get("OpenHoodwin"), null, (_, _) => ShowSettings());
+        overlayItem = new ToolStripMenuItem(UiLanguage.Get("OverlayOn")) { CheckOnClick = false };
         overlayItem.Click += (_, _) => controller.SetOverlay(!controller.Settings.OverlayEnabled);
         menu.Items.Add(overlayItem);
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        var exitItem = menu.Items.Add(UiLanguage.Get("Exit"), null, (_, _) => ExitThread());
+        void LocalizeMenu()
+        {
+            openItem.Text = UiLanguage.Get("OpenHoodwin");
+            exitItem.Text = UiLanguage.Get("Exit");
+        }
+        UiLanguage.Current.Changed += LocalizeMenu;
+        menu.Disposed += (_, _) => UiLanguage.Current.Changed -= LocalizeMenu;
         tray = new HoodwinTray(menu, ShowSettings);
+        tray.MaintenanceExitRequested += ExitThread;
         overlay = new OverlayController(controller, processes, message => tray.Notify("Hoodwin", message, warning: true));
-        settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
+        settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts,
+            createChatGptLanguageTestBrowser: browser.CreateSibling);
+        settings.ConnectUpdates(updates ?? new ReleaseUpdates(storage.Root));
         settings.FormClosing += (_, e) => {
             if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
         };
         controller.Changed += StateChanged;
-        settings.ConnectTray(() => tray.Notify("Hoodwin", "Hoodwin is ready."),
-            reason => tray.Notify("Hoodwin needs your attention", reason, warning: true),
-            () => tray.Notify("Hoodwin", "Hoodwin is still running in the system tray."));
-        monitor.Tick += async (_, _) => await controller.MonitorAsync();
+        settings.ConnectTray(() => tray.Notify("Hoodwin", UiLanguage.Get("HoodwinReady")),
+            reason => tray.Notify(UiLanguage.Get("NeedsAttention"), reason, warning: true),
+            () => tray.Notify("Hoodwin", UiLanguage.Get("TrayRunning")),
+            warning => tray.Notify("Hoodwin", warning, warning: true));
+        monitor.Tick += async (_, _) => {
+            settings.CheckForUpdatesIfDue();
+            await controller.MonitorAsync();
+        };
         // Start on the UI dispatcher so WebView initialization can yield to hotkeys.
         _ = settings.Handle;
         settings.BeginInvoke(async () => {
             monitor.Start();
+            settings.CheckForUpdatesIfDue();
             await settings.StartAsync();
         });
     }
@@ -56,10 +70,15 @@ internal sealed class HoodwinApplication : ApplicationContext
     {
         if (exiting) return;
         overlayItem.Checked = controller.Settings.OverlayEnabled;
-        overlayItem.Text = controller.Settings.OverlayEnabled ? "Overlay On" : "Overlay Off";
+        overlayItem.Text = controller.Settings.OverlayEnabled ? UiLanguage.Get("OverlayOn") : UiLanguage.Get("OverlayOff");
         overlayItem.Enabled = true;
         tray.UpdateTip(controller.ConnectionNeedsAttention || controller.State == ConnectionState.Disconnected
-            ? "Hoodwin — " + controller.State : "Hoodwin");
+            ? "Hoodwin — " + UiLanguage.Get(controller.State switch
+            {
+                ConnectionState.SignInRequired => "NeedSignIn", ConnectionState.SessionUnknown => "SessionUnknownShort",
+                ConnectionState.ServiceError => "ServiceErrorShort", ConnectionState.Unavailable => "Unavailable",
+                ConnectionState.Disconnected => "Disconnected", _ => "NoticeError"
+            }) : "Hoodwin");
     }
 
     protected override void ExitThreadCore()
@@ -73,8 +92,8 @@ internal sealed class HoodwinApplication : ApplicationContext
         try { await controller.PrepareExitAsync(); }
         catch (Exception ex) {
             exitRequested = false; monitor.Start(); ShowSettings();
-            MessageBox.Show(settings, "Hoodwin stayed open because history could not be saved. Retry Exit after fixing the problem, or disable saved history explicitly.\n\n" + ex.Message,
-                "Hoodwin — Exit needs attention", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(settings, UiLanguage.Get("ExitHistoryFailed") + "\n\n" + UiMessage.From(ex),
+                "Hoodwin — " + UiLanguage.Get("ExitAttention"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         exiting = true; monitor.Stop(); monitor.Dispose();

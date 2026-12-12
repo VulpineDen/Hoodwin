@@ -15,7 +15,17 @@ internal sealed class ScreenshotDraft(ImageSelection initialImage, string chat, 
     public bool Matches(string? chat, AttachedWindow? target) => Chat == chat && Target == target;
 }
 
-// Captures visible client pixels only, after the overlay owner hides its windows.
+internal readonly record struct ScreenshotGeometry(Rectangle Client, Rectangle Visible)
+{
+    internal Rectangle VisibleInSource(Rectangle source)
+    {
+        var relative = Visible;
+        relative.Offset(-source.X, -source.Y);
+        return relative;
+    }
+}
+
+// Captures the selected foreground client after the overlay owner hides its windows.
 internal static class ScreenshotCapture
 {
     const uint SourceCopyWithLayeredWindows = 0x40CC0020;
@@ -23,54 +33,92 @@ internal static class ScreenshotCapture
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
     [DllImport("gdi32.dll", SetLastError = true)] static extern bool BitBlt(IntPtr destination, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, uint operation);
     [DllImport("dwmapi.dll")] internal static extern int DwmFlush();
-    internal static bool ValidBounds(Rectangle bounds, IEnumerable<Rectangle> screens)
+    internal static Rectangle VisibleBounds(Rectangle client, IEnumerable<Rectangle> screens, IReadOnlyList<Rectangle>? taskbars = null)
     {
-        if (bounds.Width <= 0 || bounds.Height <= 0 || (long)bounds.Width * bounds.Height > ImageSelection.MaxImagePixels) return false;
+        var bars = taskbars ?? [];
+        var visible = screens.Select(screen => Rectangle.Intersect(client, screen))
+            .Select(area => bars.Aggregate(area, TaskbarBounds.Clip))
+            .Where(area => area.Width > 0 && area.Height > 0).ToArray();
+        if (visible.Length == 0) return Rectangle.Empty;
+        if (visible.Length == 1) return visible[0];
+        var bounds = visible.Aggregate(Rectangle.Union);
         using var region = new Region(bounds);
-        foreach (var screen in screens) region.Exclude(screen);
+        foreach (var area in visible) region.Exclude(area);
         using var matrix = new System.Drawing.Drawing2D.Matrix();
-        return region.GetRegionScans(matrix).Length == 0;
+        // A rectangular screenshot cannot span gaps in the monitor layout.
+        return region.GetRegionScans(matrix).Length == 0
+            ? bounds : visible.MaxBy(area => (long)area.Width * area.Height);
     }
-    static Rectangle Bounds(AttachedWindow target, IGameProcesses processes, string phase, Action<string, IntPtr, Rectangle?>? trace)
+
+    internal static ScreenshotGeometry? ReadGeometry(IntPtr window) =>
+        Native.ClientBounds(window) is { } client
+            ? new(client, VisibleBounds(client, Screen.AllScreens.Select(screen => screen.Bounds), TaskbarBounds.Above(window))) : null;
+
+    static ScreenshotGeometry RequireGeometry(AttachedWindow target, IGameProcesses processes, string phase,
+        Action<string, IntPtr, Rectangle?>? trace)
     {
         if (!target.Valid(processes) || Native.GetForegroundWindow() != target.Handle ||
-            !Native.IsWindowVisible(target.Handle) || Native.IsIconic(target.Handle) ||
-            !Native.GetClientRect(target.Handle, out var rect)) {
+            !Native.IsWindowVisible(target.Handle) || Native.IsIconic(target.Handle)) {
             trace?.Invoke(phase + "-invalid-target", IntPtr.Zero, null);
-            throw new InvalidOperationException("Focus the attached, restored game before capturing.");
+            throw UiMessage.Resource("CaptureFocus").AsException(text => new InvalidOperationException(text));
         }
-        var bounds = Native.ClientRectangleOnScreen(target.Handle, rect)
-            ?? throw new IOException("The game client position is unavailable.");
-        if (!ValidBounds(bounds, Screen.AllScreens.Select(s => s.Bounds))) {
-            trace?.Invoke(phase + "-invalid-bounds", IntPtr.Zero, bounds);
-            throw new InvalidOperationException($"The game client must be nonempty and fully on screen (up to {ImageSelection.MaxImageMegapixels} million pixels).");
+        var geometry = ReadGeometry(target.Handle)
+            ?? throw UiMessage.Resource("NoGamePosition").AsException(text => new IOException(text));
+        if (geometry.Visible.IsEmpty) {
+            trace?.Invoke(phase + "-offscreen", IntPtr.Zero, geometry.Client);
+            throw UiMessage.Resource("CaptureOffscreen").AsException(text => new InvalidOperationException(text));
         }
-        // Include other overlays exactly as displayed inside the game's client area.
-        // Foreground/identity/geometry checks constrain capture, not window opacity.
-        return bounds;
+        return geometry;
     }
-    public static ImageSelection Capture(AttachedWindow target, IGameProcesses processes)
-        => Capture(target, processes, null);
-    internal static ScreenshotSource CaptureSource(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace)
+
+    static void CheckSize(Rectangle bounds)
     {
+        if ((long)bounds.Width * bounds.Height > ImageSelection.MaxImagePixels)
+            throw UiMessage.Resource("CaptureTooLarge", ImageSelection.MaxImageMegapixels).AsException(text => new InvalidOperationException(text));
+    }
+
+    internal static ScreenshotSource CaptureSource(AttachedWindow target, IGameProcesses processes, ScreenshotGeometry expected,
+        bool windowCapture, Action<string, IntPtr, Rectangle?>? trace)
+    {
+        const string BeforeCopy = "before-copy", AfterCopy = "after-copy";
         DwmFlush();
-        var bounds = Bounds(target, processes, "before-copy", trace);
-        if (!HdrNative.RequiresHdr(bounds)) {
-            // Check foreground and geometry again after probing the display mode.
-            var source = Capture(target, processes, trace, forSelection: true);
-            if (HdrNative.RequiresHdr(bounds)) throw new IOException("The display HDR mode changed during capture. Capture again.");
-            return new(source);
+        var geometry = RequireGeometry(target, processes, BeforeCopy, trace);
+        if (geometry != expected) throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
+        var bounds = windowCapture ? geometry.Client : geometry.Visible;
+        CheckSize(bounds);
+        trace?.Invoke(windowCapture ? "window-copy" : "display-copy", IntPtr.Zero, bounds);
+        ScreenshotSource source;
+        if (windowCapture) {
+            source = WindowGraphicsCapture.Capture(target.Handle, bounds);
+        } else {
+            bool hdr = HdrNative.RequiresHdr(bounds);
+            if (hdr && !Screen.AllScreens.Any(screen => screen.Bounds.Contains(bounds)))
+                throw UiMessage.Resource("OneMonitor").AsException(text => new IOException(text));
+            if (RequireGeometry(target, processes, BeforeCopy, trace) != geometry)
+                throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
+            source = hdr ? new(HdrNative.Capture(bounds)) : CaptureSdr(bounds);
+            if (!hdr && HdrNative.RequiresHdr(bounds)) throw UiMessage.Resource("HdrChanged").AsException(text => new IOException(text));
         }
-        if (!Screen.AllScreens.Any(s => s.Bounds.Contains(bounds))) throw new IOException("HDR capture requires the game to fit on one monitor.");
-        var frame = HdrNative.Capture(bounds);
-        if (Bounds(target, processes, "after-copy", trace) != bounds) throw new IOException("The game moved or lost focus during capture. Capture again.");
+        if (RequireGeometry(target, processes, AfterCopy, trace) != geometry)
+            throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
         trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
-        return new(frame);
+        return source;
     }
-    internal static ImageSelection Capture(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace, bool forSelection = false)
+
+    internal static ScreenshotSource CaptureSdrSource(AttachedWindow target, IGameProcesses processes, Action<string, IntPtr, Rectangle?>? trace = null)
     {
         DwmFlush();
-        var bounds = Bounds(target, processes, "before-copy", trace);
+        var geometry = RequireGeometry(target, processes, "before-copy", trace);
+        CheckSize(geometry.Visible);
+        var source = CaptureSdr(geometry.Visible);
+        if (RequireGeometry(target, processes, "after-copy", trace) != geometry)
+            throw UiMessage.Resource("GameMoved").AsException(text => new IOException(text));
+        trace?.Invoke("capture-succeeded", IntPtr.Zero, geometry.Visible);
+        return source;
+    }
+
+    static ScreenshotSource CaptureSdr(Rectangle bounds)
+    {
         using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
         using (var graphics = Graphics.FromImage(bitmap)) {
             var screen = GetDC(IntPtr.Zero);
@@ -84,9 +132,6 @@ internal static class ScreenshotCapture
                 } finally { graphics.ReleaseHdc(destination); }
             } finally { ReleaseDC(IntPtr.Zero, screen); }
         }
-        if (Bounds(target, processes, "after-copy", trace) != bounds) throw new IOException("The game moved or lost focus during capture. Capture again.");
-        var image = forSelection ? ScreenshotEncoding.SelectionSource(bitmap) : ScreenshotEncoding.Encode(bitmap, "game");
-        trace?.Invoke("capture-succeeded", IntPtr.Zero, bounds);
-        return image;
+        return new(ScreenshotEncoding.SelectionSource(bitmap));
     }
 }

@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a problem with Hoodwin.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use sample data and review the [security policy](https://github.com/VulpineDen/Hoodwin/blob/main/SECURITY.md) before sharing screenshots or diagnostic excerpts.
+  - type: input
+    id: hoodwin-version
+    attributes:
+      label: Hoodwin version
+      description: Enter the app or release version. For a source build, include the commit if known.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows-environment
+    attributes:
+      label: Windows version
+      description: Include the build number if you know it. You can find it by running `winver`.
+      placeholder: Windows 11 24H2 (build 26100)
+    validations:
+      required: true
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Hoodwin.
+        2. Open Preferences and change the interface language.
+        3. Close and reopen Preferences.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      placeholder: Preferences opens in the selected language.
+    validations:
+      required: true
+  - type: textarea
+    id: observed-behavior
+    attributes:
+      label: Observed behavior
+      placeholder: Preferences opens in the language selected before the change.
+    validations:
+      required: true
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: If relevant, include how you installed Hoodwin, which game or provider you were using, and how often the problem occurs.

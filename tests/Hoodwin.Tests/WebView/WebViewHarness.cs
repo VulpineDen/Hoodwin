@@ -49,14 +49,18 @@ internal sealed class WebViewHarness : Form
         }
         await Test("setup: anonymous composer does not prove sign in", editor, "loading");
         await Test("setup: sign in button takes priority over stale account UI", account + editor + "<button data-testid='login-button'>Log in</button>", "signIn");
-        await Test("setup: sign in without a test ID is recognized", editor + "<button>Log in</button>", "signIn");
-        await Test("setup: localized sign in without a test ID is recognized", editor + "<a href='/auth'>Войти</a>", "signIn");
+        await Test("setup: sign-in words do not identify an unrelated button", editor + "<button>Log in</button>", "loading");
+        await Test("setup: localized sign in uses the auth route", editor + "<a href='/auth/login'>ログイン</a>", "signIn");
+        await Test("setup: bare signup URL has no label requirement", editor + "<a href='/auth/signup' style='display:block;width:40px;height:20px'></a>", "signIn");
+        await Test("setup: the anonymous composer identifies the new guest homepage",
+            "<form method='post' action='/unauth-mweb/conversation'><textarea id='prompt-textarea'></textarea></form>", "signIn");
         await Test("setup: website verification is distinct from loading", "<div id='challenge-running'>Please wait</div>", "verification");
         await Eval("history.replaceState({}, '', '/auth/error'); document.body.innerHTML='<div role=alert>Sign-in expired</div>'");
         using (var loginError = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)")))
             results.Check("provider account page reports its visible sign-in error", loginError.RootElement.GetProperty("state").GetString() == "authError" &&
                 loginError.RootElement.GetProperty("errorMessage").GetString() == "Sign-in expired");
         await Test("setup: account and usable composer establish session", account + editor, "signedIn");
+        await Test("setup: saved sidebar account button has no label requirement", "<div class='h-toolbar'><div class='sidebar-item'><img alt='任意'><button aria-haspopup='menu'>◉</button></div></div>" + editor, "signedIn");
         await Test("setup: current home composer has no legacy ID", account + "<form data-composer-placement='home'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
         await Test("setup: current thread composer has no legacy ID", account + "<form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
         await Test("setup: current composer wins over hidden legacy editor", account + "<textarea id='prompt-textarea' style='display:none'></textarea><form data-composer-placement='home'><div role='textbox' contenteditable='true'>Keep draft</div></form>", "signedIn", draft: true);
@@ -68,7 +72,7 @@ internal sealed class WebViewHarness : Form
         await Test("setup: account without composer is still loading", account, "loading");
         await Test("setup: sidebar conversations are filtered and deduplicated", account + editor +
             $"<nav><a href='/c/{id}'>One</a><a href='/c/{id}'>Duplicate</a><a href='https://example.com/c/{id}'>Foreign</a><a href='/g/custom'>Custom GPT</a></nav><main><a href='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'>Content link</a></main>", "signedIn", 1);
-        await Test("setup: unavailable conversation is not connected", account + editor + "<div role='alert'>Unable to load conversation</div>", "unavailable");
+        await Test("setup: unavailable conversation is recognized by its marker", account + editor + "<div role='alert' data-testid='conversation-not-found'>Cette conversation est indisponible</div>", "unavailable");
         await Test("setup: existing new-chat draft is detected", account + "<div id='prompt-textarea' contenteditable='true'>Keep my draft</div>", "signedIn", draft: true);
         await Test("setup: existing attachment preview is detected", account + "<form><div id='prompt-textarea' contenteditable='true'></div><img src='data:image/png;base64,iVBORw0KGgo='></form>", "signedIn", draft: true);
         var pickerHtml = account + editor + $"<nav><a href='/c/{id}'>Listed chat</a></nav>" +
@@ -130,7 +134,7 @@ internal sealed class WebViewHarness : Form
         }
         var connection = new SetupBrowser(profile, configure: MapLoginPages);
         using var controller = ControllerFixture.Create(connection, new SettingsStore(Path.Combine(folder, "settings.json")),
-            manageLifecycle: true, picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
+            picker: () => visibleHost = new SetupBrowser(profile, configure: MapLoginPages));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         await controller.StartAsync(browseOnly: true);
         var pickerControl = visibleHost!.BrowserControl;
@@ -229,8 +233,9 @@ internal sealed class WebViewHarness : Form
         Directory.CreateDirectory(fixture);
         File.WriteAllText(Path.Combine(fixture, "index.html"), "<!doctype html><html><body><button data-testid='accounts-profile-button'>Account</button><div id='prompt-textarea' contenteditable='true'></div></body></html>");
         var control = new WebView2();
-        using var host = new SetupBrowser(Path.Combine(root, "hidden-selftest-profile"), control);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var handshakeTrace = new ChatGptHandshakeTrace();
+        using var host = new SetupBrowser(Path.Combine(root, "hidden-selftest-profile"), control, handshakeTrace: handshakeTrace);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(105));
         await host.InitializeAsync(timeout.Token);
         // This host is mapped entirely to a local fixture before any navigation.
         control.CoreWebView2.SetVirtualHostNameToFolderMapping("chatgpt.com", fixture, CoreWebView2HostResourceAccessKind.DenyCors);
@@ -276,8 +281,30 @@ internal sealed class WebViewHarness : Form
             phases.Contains(ServicePhase.WaitingForSend) && !phases.Contains(ServicePhase.WaitingForResponse);
         results.Add(new { name = "stage 2: cancelled preparation never submits later", pass });
         if (!pass) throw new Exception("cancel left a sender running");
+        await CheckHandshakeDispatchRetryAsync(host, control, chatId, timeout.Token);
         await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText='';window.userSends=0;document.querySelector('[data-testid=send-button]').onclick=()=>{window.userSends++;let n=window.userSends;let text=document.querySelector('[role=textbox]').innerText;document.querySelector('[role=textbox]').innerText='';let turn=document.createElement('div');turn.setAttribute('data-turn-key','ordinary'+n);let user=document.createElement('div');user.setAttribute('data-message-author-role','user');user.setAttribute('data-message-id','ordinary-user'+n);user.innerText=text;turn.append(user);let answer=document.createElement('div');answer.setAttribute('data-message-author-role','assistant');answer.innerHTML='<div class=markdown>Increment one</div>';turn.append(answer);document.querySelector('main').append(turn);setTimeout(()=>answer.querySelector('.markdown').innerText='Increment one\\nIncrement two',650);setTimeout(()=>turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>'),1000)}");
         ServiceRequest? ordinarySaved = null;
+        var frozen = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "first\n  second", chatId);
+        Task<string>? edited = null;
+        bool conflict = false;
+        try {
+            await host.SendUserAsync(frozen, update => {
+                ordinarySaved = update;
+                if (update.MayHaveSent && edited == null)
+                    edited = control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').textContent = 'first second'");
+            }, _ => { }, timeout.Token);
+        } catch (IOException ex) {
+#if HOODWIN_LOCALIZATION
+            conflict = ex.Message == Hoodwin.Localization.UiMessage.Resource("DraftPreservedReason", "draft_changed").ToString();
+#else
+            conflict = ex.Message.Contains("draft_changed");
+#endif
+        }
+        if (edited != null) await edited;
+        results.Check("ordinary Send preserves an edit made at the dispatch checkpoint and restores the unsent receipt",
+            conflict && ordinarySaved is { MayHaveSent: false, MessageId: null } &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.userSends === 0 && document.querySelector('[role=textbox]').textContent === 'first second'") == "true");
+        await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').replaceChildren()");
         await control.CoreWebView2.ExecuteScriptAsync(
             "document.querySelector('[data-testid=send-button]').addEventListener('click', () => " +
             "window.submittedText = document.querySelector('[role=textbox]').innerText, true)");
@@ -301,9 +328,44 @@ internal sealed class WebViewHarness : Form
         pass = oldOrdinaryRefused && await control.CoreWebView2.ExecuteScriptAsync("window.userSends===2&&window.oldReads===0") == "true";
         results.Add(new { name = "stage 3: old ordinary receipt is refused without reading transcript text or sending", pass });
         if (!pass) throw new Exception("old ordinary receipt was not refused");
-        await HiddenImageChecks(host, control, chatId, timeout.Token);
+        await HiddenImageChecks(host, control, handshakeTrace, chatId, timeout.Token);
         await IncomingImageChecks(host, control, chatId, timeout.Token);
         await ChatGptReplyImageChecks.RunAsync(root, fixture, host, chatId, results.Check, timeout.Token);
+        await ChatGptHandshakeDiagnosticsChecks.RunAsync(root, host, handshakeTrace, chatId, results.Check, timeout.Token);
+    }
+
+    async Task CheckHandshakeDispatchRetryAsync(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        var request = new ServiceRequest(id, "connection", "connection", $"[Hoodwin service {id}]\nCheck connection", chatId);
+        var core = control.CoreWebView2;
+        await core.ExecuteScriptAsync($$"""
+            window.recoveredSends=[];
+            document.querySelector('[data-testid=send-button]').onclick=() => {
+              const editor=document.querySelector('[role=textbox]');
+              const text=editor.innerText;
+              window.recoveredSends.push(text);
+              editor.replaceChildren();
+              const turn=document.createElement('article');
+              turn.dataset.turnKey='recovered';
+              turn.innerHTML='<div data-message-author-role="user" data-message-id="recovered-user"></div>' +
+                '<div data-message-author-role="assistant"><div class="markdown">HOODWIN_OK {{id}}</div></div>' +
+                '<button data-testid="copy-turn-action-button">Copy</button>';
+              turn.firstElementChild.innerText=text;
+              document.querySelector('main').append(turn);
+            };
+            """);
+        Task<string>? remount = null;
+        bool restoredUnsent = false;
+        var receipt = await host.ExchangeAsync(request, update => {
+            if (update.MayHaveSent && remount == null)
+                remount = core.ExecuteScriptAsync("{ const editor=document.querySelector('[role=textbox]'); editor.replaceWith(editor.cloneNode(true)); }");
+            else if (!update.MayHaveSent && remount != null)
+                restoredUnsent = true;
+        }, token);
+        results.Check("handshake: a zero-click dispatch conflict restores the unsent checkpoint and sends the same request once",
+            restoredUnsent && receipt.MessageId == "recovered-user" &&
+            JsonSerializer.Deserialize<string[]>(await core.ExecuteScriptAsync("window.recoveredSends"))!.SequenceEqual(new[] { request.Text }));
     }
 
     async Task IncomingImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
@@ -355,7 +417,7 @@ internal sealed class WebViewHarness : Form
         Check("active roleless gallery reads only its own image and waits for its own controls", clock.Elapsed.TotalSeconds >= 2.8 && galleryUpdates.Last().Text == "" && galleryUpdates.Last().Images is [var received] && HasPixels(received) && galleryUpdates.Last().GenerationComplete && await control.CoreWebView2.ExecuteScriptAsync("window.incomingSends") == "4");
     }
 
-    async Task HiddenImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
+    async Task HiddenImageChecks(SetupBrowser host, WebView2 control, ChatGptHandshakeTrace trace, string chatId, CancellationToken token)
     {
         void Check(string name, bool pass) { results.Add(new { name = "stage 5 host: " + name, pass }); if (!pass) throw new Exception(name); }
         using var bitmap = new Bitmap(2, 2); using var stream = new MemoryStream(); bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
@@ -364,9 +426,9 @@ internal sealed class WebViewHarness : Form
         byte[] jpeg = jpegStream.ToArray();
         string dataUrl = "data:image/png;base64," + Convert.ToBase64String(png);
         async Task EvalHost(string script) => await control.CoreWebView2.ExecuteScriptAsync(script);
-        await EvalHost("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><input type='file' accept='image/png'><button type='button' data-testid='send-button'>Send</button></form>") + ";window.imageSends=0;window.uploads=0;delete window.__hoodwinUpload;");
-        await EvalHost("document.querySelector('input').onchange=function(){if(!this.files.length)return;window.uploads++;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";document.querySelector('form').append(img);let remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove image');remove.onclick=()=>{img.remove();remove.remove();document.querySelector('input').value=''};document.querySelector('form').append(remove)};" +
-            "document.querySelector('[data-testid=send-button]').onclick=()=>{window.imageSends++;let n=window.imageSends;let editor=document.querySelector('[role=textbox]');let text=editor.innerText;editor.innerText='';document.querySelector('input').value='';document.querySelector('[aria-label=\"Remove image\"]')?.click();let turn=document.createElement('div');turn.dataset.turnKey='image'+n;let user=document.createElement('div');user.dataset.messageAuthorRole='user';user.dataset.messageId='image-user'+n;user.innerText=text;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";user.append(img);turn.append(user);let answer=document.createElement('div');answer.dataset.messageAuthorRole='assistant';answer.innerHTML='<div class=markdown>Image increment one</div>';turn.append(answer);document.querySelector('main').append(turn);let stop=document.createElement('button');stop.dataset.testid='stop-button';document.body.append(stop);setTimeout(()=>answer.querySelector('.markdown').innerText='Image increment one\\nImage increment two',650);setTimeout(()=>{stop.remove();turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1200)}");
+        await EvalHost("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><input type='file' accept='image/png,image/jpeg'><button type='button' data-testid='send-button'>Send</button></form>") + ";window.imageSends=0;window.uploads=0;delete window.__hoodwinUpload;");
+        await EvalHost("document.querySelector('input').onchange=function(){if(!this.files.length)return;window.uploads++;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";document.querySelector('form').append(img);let remove=document.createElement('button');remove.type='button';remove.dataset.testid='remove-image-button';remove.setAttribute('aria-label','إزالة');remove.onclick=()=>{img.remove();remove.remove();document.querySelector('input').value=''};document.querySelector('form').append(remove)};" +
+            "document.querySelector('[data-testid=send-button]').onclick=()=>{window.imageSends++;let n=window.imageSends;let editor=document.querySelector('[role=textbox]');let text=editor.innerText;editor.innerText='';document.querySelector('input').value='';document.querySelector('[data-testid=remove-image-button]')?.click();let turn=document.createElement('div');turn.dataset.turnKey='image'+n;let user=document.createElement('div');user.dataset.messageAuthorRole='user';user.dataset.messageId='image-user'+n;user.innerText=text;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";user.append(img);turn.append(user);let answer=document.createElement('div');answer.dataset.messageAuthorRole='assistant';answer.innerHTML='<div class=markdown>Image increment one</div>';turn.append(answer);document.querySelector('main').append(turn);let stop=document.createElement('button');stop.dataset.testid='stop-button';document.body.append(stop);setTimeout(()=>answer.querySelector('.markdown').innerText='Image increment one\\nImage increment two',650);setTimeout(()=>{stop.remove();turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1200)}");
         ServiceRequest? saved = null;
         await EvalHost("(()=>{const input=document.querySelector('input');const previous=input.onchange;input.onchange=function(){if(this.files.length){window.uploadedType=this.files[0].type;window.uploadedName=this.files[0].name;this.files[0].arrayBuffer().then(b=>window.uploadedSignature=Array.from(new Uint8Array(b).slice(0,3)).join(','))}return previous.call(this)}})()");
         for (int n = 1; n <= 3; n++) {
@@ -389,6 +451,9 @@ internal sealed class WebViewHarness : Form
 
         var cancelRequest = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Cancelled upload", chatId, ImageName: "cancel.png")
             { ImageBytes = png, GeneratedPrefix = "[Hoodwin | game=Cyberpunk2077]" };
+        // A cancelled token would throw immediately if discard entered the browser loop.
+        await host.DiscardUserDraftAsync(cancelRequest, new CancellationToken(canceled: true));
+        Check("discard before the preparation checkpoint never enters the browser", await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
         ServiceRequest? cancelled = null;
         using (var cancel = new CancellationTokenSource(150)) {
             try { await host.SendUserAsync(cancelRequest, value => cancelled = value, _ => { }, cancel.Token); }
@@ -408,6 +473,74 @@ internal sealed class WebViewHarness : Form
         try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); }
         catch (OrdinaryTurnException ex) { refused = ex.Failure == OrdinaryTurnFailure.ReplyUnconfirmed; }
         Check("uncertain missing image refuses history lookup and resend after restart", refused && await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
+
+        await host.DiscardUserDraftAsync(uncertain! with { MayHaveSent = false }, token);
+        var priorUploads = JsonSerializer.Deserialize<int>(await control.CoreWebView2.ExecuteScriptAsync("window.uploads"));
+        await EvalHost("window.qaInput=document.querySelector('input');window.qaInput.remove();setTimeout(()=>document.querySelector('form').append(window.qaInput),850)");
+        var delayed = await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Wait for file picker" },
+            _ => { }, _ => { }, token);
+        Check("late file picker sends the original caption once", delayed.MessageId == "image-user4" &&
+            await control.CoreWebView2.ExecuteScriptAsync("[window.imageSends,window.uploads]") == $"[4,{priorUploads + 1}]");
+
+        await EvalHost("""
+            window.qaInput.remove();
+            document.body.insertAdjacentHTML('beforeend', '<form id="private-fixture-form"></form>');
+            document.querySelector('form[data-composer-placement]').insertAdjacentHTML('beforeend', `
+                <div id="blocked-upload-fields">
+                    <input type="file" capture disabled accept="application/x-private-fixture-type">
+                    <article><input type="file" aria-disabled="true"></article>
+                    <div inert><input type="file" form="private-fixture-form"></div>
+                    <div data-turn-key="private-fixture-turn"><input type="file"></div>
+                </div>`);
+            """);
+        ServiceRequest? blocked = null;
+        bool returned = false;
+        string attachmentNotice = Hoodwin.Localization.UiLanguage.Format("NotSentPrefix",
+            Hoodwin.Localization.UiLanguage.Get("WebImageAttachmentUnavailable"));
+        var uploadDiagnostics = Path.Combine(root, "image-input-diagnostics");
+        trace.Dom.SetEnabled(true, uploadDiagnostics);
+        try { await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Return blocked screenshot" },
+            update => blocked = update, _ => { }, token); }
+        catch (UnsentImageException ex) { returned = ex.Message == attachmentNotice; }
+        finally { trace.Dom.SetEnabled(false, uploadDiagnostics); }
+        Check("four ineligible upload fields return a localized attachment notice and leave the screenshot unsent", returned &&
+            blocked is { MayHaveSent: false, MessageId: null } &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "4");
+        string traceText = File.ReadAllText(Path.Combine(uploadDiagnostics, ChatGptDomTrace.ReplyFileName));
+        var traceLines = traceText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using var start = JsonDocument.Parse(traceLines.First());
+        using var lastUpload = JsonDocument.Parse(traceLines.Last());
+        var evidence = lastUpload.RootElement.GetProperty("lastUploadInput");
+        var fields = evidence.GetProperty("fields");
+        Check("opt-in upload report captures each rejection condition without page content or identifiers",
+            start.RootElement.GetProperty("schemaVersion").GetInt32() == 4 &&
+            evidence.GetProperty("mime").GetString() == "png" && evidence.GetProperty("result").GetString() == "missing" &&
+            evidence.GetProperty("local").GetInt32() == 4 && evidence.GetProperty("eligible").GetInt32() == 0 &&
+            fields.GetArrayLength() == 4 &&
+            fields[0].Flag("capture") && fields[0].Flag("disabled") && fields[0].Field("formOwner") == "active" &&
+            fields[1].Flag("ariaDisabled") && fields[1].Flag("article") && !fields[1].Flag("messageMarker") &&
+            fields[2].Flag("inert") && fields[2].Field("formOwner") == "other" &&
+            fields[3].Flag("messageMarker") && !fields[3].Flag("article") &&
+            !traceText.Contains("Return blocked screenshot") && !traceText.Contains("cancel.png") && !traceText.Contains("private-fixture"));
+        Check("unchanged upload details are written only once across preparation retries", traceLines.Length == 3);
+        await host.DiscardUserDraftAsync(blocked!, token);
+        await EvalHost("document.querySelector('#blocked-upload-fields').remove();document.querySelector('#private-fixture-form').remove();document.querySelector('form').append(window.qaInput)");
+        var retried = await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Explicit retry after input is restored" },
+            _ => { }, _ => { }, token);
+        Check("retry follows the known-unsent failure without reconnect or duplicate send", retried.MessageId == "image-user5" &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "5");
+
+        await EvalHost("(()=>{const input=window.qaInput;const original=input.onchange;input.onchange=function(){original.call(this);if(this.files.length)document.querySelector('form').insertAdjacentHTML('beforeend','<div role=alert>Upload failed</div>')}})()");
+        ServiceRequest? uploadFailed = null;
+        bool uploadReturned = false;
+        try { await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Failed attachment" },
+            update => uploadFailed = update, _ => { }, token); }
+        catch (UnsentImageException ex) { uploadReturned = ex.Message == attachmentNotice; }
+        await EvalHost("document.querySelector('[role=textbox]').textContent='New browser draft';document.querySelector('[role=alert]').remove()");
+        await host.DiscardUserDraftAsync(uploadFailed!, token);
+        Check("failed upload removes only the owned file and preserves a newer site caption", uploadReturned &&
+            uploadFailed is { MayHaveSent: false } &&
+            await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText==='New browser draft' && !document.querySelector('form img') && window.imageSends===5") == "true");
     }
 
     async Task ImageChecks()
@@ -417,14 +550,20 @@ internal sealed class WebViewHarness : Form
         using var bitmap = new Bitmap(2, 2); using var output = new MemoryStream(); bitmap.Save(output, System.Drawing.Imaging.ImageFormat.Png);
         var data = Convert.ToBase64String(output.ToArray());
         var operationId = Guid.NewGuid().ToString("N");
-        var payload = new { id = "image-fixture", kind = "user", conversationId = chat, messageId = (string?)null, text = "", imageName = "hoodwin-image-fixture.png", imageData = data, baselineIds = new[] { "old-image" } };
+        var payload = new { id = "image-fixture", kind = "user", conversationId = chat, messageId = (string?)null, text = "", imageName = "hoodwin-image-fixture.png", imageData = data };
         async Task<JsonElement> Call(string action, object? value = null) {
             var fields = JsonSerializer.SerializeToElement(value ?? payload).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value); fields["action"] = action; fields["operationId"] = operationId;
             return JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(fields) + ")"));
         }
         void Check(string name, bool pass) { results.Add(new { name = "stage 5 DOM: " + name, pass }); if (!pass) throw new Exception(name); }
         await Eval("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='old-image'><img src='x'></div></main><form><div id='prompt-textarea' contenteditable='true'></div><input type='file' accept='image/png'><button type='button' data-testid='send-button'>Send</button></form>") + ";history.replaceState({},'', '/c/" + chat + "');delete window.__hoodwinUpload;window.clicks=0;document.querySelector('button').onclick=()=>window.clicks++;");
-        Check("image baseline reads only existing IDs before preparation", (await Call("inspect")).GetProperty("ids")[0].GetString() == "old-image");
+        var baseline = await Call("inspect");
+        Check("image baseline is ready before preparation", baseline.GetProperty("state").GetString() == "baseline");
+#if HOODWIN_DATA_MINIMIZATION
+        Check("image baseline exposes no prior message IDs to the host", baseline.EnumerateObject().Count() == 1);
+#else
+        Check("image baseline identifies the mounted user message", baseline.GetProperty("ids")[0].GetString() == "old-image");
+#endif
         Check("old image-only turn cannot confirm a new send", (await Call("inspect")).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('#prompt-textarea').innerText='Keep draft'");
         Check("image preparation preserves unrelated text", (await Call("prepare")).GetProperty("reason").GetString() == "existing_draft");
@@ -449,7 +588,7 @@ internal sealed class WebViewHarness : Form
         Check("image completion requires own final controls and stopped generation", (await Call("inspect")).GetProperty("state").GetString() == "complete");
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend','<div data-message-author-role=user data-message-id=later-image><img src=x></div>')");
         Check("established image ownership does not switch to a later image", (await Call("inspect")).GetProperty("messageId").GetString() == "new-image");
-        var anchored = new { payload.id, payload.kind, payload.conversationId, messageId = "new-image", payload.text, payload.imageName, payload.baselineIds };
+        var anchored = new { payload.id, payload.kind, payload.conversationId, messageId = "new-image", payload.text, payload.imageName };
         Check("exact active image ID ignores later images", (await Call("inspect", anchored)).GetProperty("text").GetString() == "Partial image answer");
         await Eval("let media=document.createElement('img');media.src='data:image/png;base64," + data + "';Object.defineProperty(media,'complete',{get:()=>false});document.querySelector('.markdown').append(media)");
         var loading = await Call("inspect", anchored);
@@ -490,11 +629,94 @@ internal sealed class WebViewHarness : Form
         Check("two fresh image IDs reject association before candidate text reads", (await Call("inspect", ambiguous)).GetProperty("reason").GetString() == "ambiguous_image_message");
     }
 
+    async Task ConnectionComposerChecks(string chat, Func<string, object?, Task<JsonElement>> call)
+    {
+        const string page = """
+            <main><div data-message-author-role="user" data-message-id="baseline"></div></main>
+            <form data-composer-placement="thread">
+              <div role="textbox" contenteditable="true"></div>
+              <button type="button" data-testid="send-button" disabled
+                onclick="window.submitted.push(this.form.querySelector('[role=textbox]').innerText)">Send</button>
+            </form>
+            """;
+        const string editor = "document.querySelector('[role=textbox]')";
+        const string enableSend = "document.querySelector('[data-testid=send-button]').disabled=false";
+        const string replaceForm = "{ const form=document.querySelector('form'); form.replaceWith(form.cloneNode(true)); }";
+        async Task<(object Request, string Text)> StartWaitingAsync(string beforePrepare = "")
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string text = $"[Hoodwin service {id}]\nConnection check.\nWhat is your name?\nReply with HOODWIN_OK {id}.\nInclude your name.";
+            var request = new { id, kind = "connection", conversationId = chat, text };
+            await Eval($"document.body.innerHTML={JsonSerializer.Serialize(page)}; history.replaceState({{}},'', '/c/{chat}'); window.submitted=[]; {beforePrepare}");
+            await call("inspect", request);
+            if ((await call("prepare", request)).GetProperty("state").GetString() != "not_ready")
+                throw new InvalidOperationException("The handshake fixture must begin with a prepared draft waiting for Send.");
+            return (request, text);
+        }
+
+        async Task<bool> SendExactAsync(object handshake, string expected) =>
+            (await call("prepare", handshake)).GetProperty("state").GetString() == "prepared" &&
+            (await call("send", handshake)).GetProperty("state").GetString() == "clicked" &&
+            JsonSerializer.Deserialize<string[]>(await browser.CoreWebView2.ExecuteScriptAsync("window.submitted"))!
+                .SequenceEqual(new[] { expected });
+
+        var (handshake, expected) = await StartWaitingAsync();
+        await Eval($"{{ const box={editor}; box.innerText=box.innerText; }} {replaceForm} {enableSend}");
+        results.Check("handshake: a redraw while waiting preserves every line and sends the current request once",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync(
+            $"{editor}.addEventListener('input', e => {{ e.target.replaceWith(e.target.cloneNode(true)); {enableSend}; }}, {{once:true}})");
+        results.Check("handshake: replacing the editor during input waits for a new prepare before sending once",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync(editor + ".textContent='Existing unsent draft'");
+        results.Check("handshake: preparation replaces a pre-existing draft with the exact request",
+            JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(editor + ".innerText")) == expected);
+        await Eval($"{replaceForm} {editor}.textContent='Edited during preparation'; {enableSend}");
+        results.Check("handshake: an edit while waiting cannot reach Send with the request",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, expected) = await StartWaitingAsync();
+        await Eval("""
+            document.querySelector('form').insertAdjacentHTML('beforeend',
+              '<div id="attachment" data-testid="attachment-preview"><img alt="Attachment"><button type="button" aria-label="إزالة"></button></div>');
+            window.removeClicks=0;
+            document.querySelector('#attachment button').onclick=e => {
+              window.removeClicks++;
+              const attachment=e.currentTarget.parentElement;
+              window.finishNativeRemoval=() => attachment.remove();
+            };
+            """ + enableSend);
+        results.Check("handshake: clicks native Remove and waits for the page to clear the attachment before Send",
+            (await call("prepare", handshake)).GetProperty("state").GetString() == "not_ready" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.removeClicks === 1 && window.submitted.length === 0 && !!document.querySelector('#attachment img')") == "true");
+        await Eval("window.finishNativeRemoval()");
+        results.Check("handshake: sends only the exact request after native removal completes",
+            await SendExactAsync(handshake, expected));
+
+        (handshake, _) = await StartWaitingAsync();
+        await Eval($"document.querySelector('form').append(document.createElement('img')); {enableSend}");
+        var unresolved = await call("prepare", handshake);
+        results.Check("handshake: a preview without a native removal control prevents Send",
+            unresolved.GetProperty("state").GetString() is "error" or "not_ready" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.submitted.length === 0 && !!document.querySelector('form img')") == "true");
+
+        (handshake, _) = await StartWaitingAsync();
+        await Eval(enableSend);
+        var ready = await call("prepare", handshake);
+        await Eval(replaceForm);
+        results.Check("handshake: replacing the ready form cannot inherit its Send",
+            ready.GetProperty("state").GetString() == "prepared" &&
+            (await call("send", handshake)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.submitted.length") == "0");
+    }
+
     async Task ServiceChecks()
     {
         var adapter = BrowserScripts.Service.Replace("https://chatgpt.com", "https://nova-fixture.test");
         const string id = "12345678-1234-1234-1234-123456789abc";
-        var payload = new { id = "service-one", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-one]\r\nCheck connection" };
+        var payload = new { id = "service-one", kind = "connection", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-one]\r\nCheck connection" };
         var tokens = new Dictionary<string, string>();
         var dispatched = new HashSet<string>();
         async Task<JsonElement> Call(string action, object? p = null) {
@@ -506,15 +728,44 @@ internal sealed class WebViewHarness : Form
             if (action == "send" && result.GetProperty("state").GetString() == "clicked") dispatched.Add(requestId);
             return result;
         }
+        await ConnectionComposerChecks(id, Call);
         void Check(string name, bool pass) { results.Add(new { name = "stage 2: " + name, pass }); if (!pass) throw new Exception(name); }
         await Eval("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><button type='button' data-testid='send-button'>Send</button></form>") + ";history.replaceState({},'', '/c/" + id + "');window.clicks=0;document.querySelector('button').onclick=()=>window.clicks++");
+        const string editor = "document.querySelector('[role=textbox]')";
+        foreach (var (difference, requested, existing) in new[] {
+            ("line break", "first\n  second", "first second"), ("spaces", "a b", "a  b"),
+            ("emoji joiner", "👩‍💻", "👩💻"), ("whitespace-only draft", "", "  ")
+        }) {
+            var message = new { id = Guid.NewGuid().ToString("N"), kind = "user", conversationId = id, text = requested };
+            await Eval(editor + ".textContent=" + JsonSerializer.Serialize(existing));
+            await Call("inspect", message);
+            Check("literal composer conflict preserves the draft and never clicks: " + difference,
+                (await Call("prepare", message)).GetProperty("reason").GetString() == "existing_draft" &&
+                JsonSerializer.Deserialize<string>(await browser.CoreWebView2.ExecuteScriptAsync(editor + ".textContent")) == existing &&
+                await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
+        }
+        var exact = new { id = "frozen-composer", kind = "user", conversationId = id, text = "first\r\n  👩‍💻" };
+        await Eval(editor + ".replaceChildren()");
+        await Call("inspect", exact);
+        Check("a CRLF ordinary payload prepares with its literal spaces and emoji", (await Call("prepare", exact)).GetProperty("state").GetString() == "prepared");
+        await Eval(editor + ".textContent='first  👩‍💻'");
+        Check("a colliding edit after preparation preserves the editor and dispatches nothing",
+            (await Call("send", exact)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync(editor + ".textContent === 'first  👩‍💻' && window.clicks === 0") == "true");
+        await Eval(editor + ".innerHTML='<p>first</p><p>  👩‍💻</p>';" + editor + ".replaceWith(" + editor + ".cloneNode(true))");
+        Check("a replacement composer with identical text cannot inherit the prepared Send",
+            (await Call("send", exact)).GetProperty("reason").GetString() == "draft_changed" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
+        await Eval(editor + ".replaceChildren()");
         Check("wrong chat rejected", (await Call("prepare", new { id = "wrong", conversationId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", text = "Check" })).GetProperty("reason").GetString() == "wrong_chat");
-        Check("service baseline is captured without reading old messages", (await Call("inspect")).GetProperty("state").GetString() == "baseline");
+        var userDraft = new { id = "ordinary-draft", kind = "user", conversationId = id, text = "Send from overlay" };
+        await Call("inspect", userDraft);
         await Eval("document.querySelector('[role=textbox]').textContent='Preserve draft'");
-        Check("user draft preserved", (await Call("prepare")).GetProperty("reason").GetString() == "existing_draft");
+        Check("ordinary Send preserves an existing draft", (await Call("prepare", userDraft)).GetProperty("reason").GetString() == "existing_draft");
         await Eval("document.querySelector('[role=textbox]').textContent='';document.querySelector('form').insertAdjacentHTML('beforeend','<img src=x>')");
-        Check("attachment preserved", (await Call("prepare")).GetProperty("reason").GetString() == "existing_attachment");
+        Check("ordinary Send preserves an existing attachment", (await Call("prepare", userDraft)).GetProperty("reason").GetString() == "existing_attachment");
         await Eval("document.querySelector('img').remove();document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')");
+        Check("service baseline is captured without reading old messages", (await Call("inspect")).GetProperty("state").GetString() == "baseline");
         Check("generation blocks another send", (await Call("prepare")).GetProperty("reason").GetString() == "generation_in_progress");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
         Check("preparation does not click send", (await Call("prepare")).GetProperty("state").GetString() == "prepared" && await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "0");
@@ -527,7 +778,7 @@ internal sealed class WebViewHarness : Form
         Check("final action while generating is not completion", (await Call("inspect")).GetProperty("state").GetString() == "waiting");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
         Check("own final action and acknowledgement confirm completion", (await Call("inspect")).GetProperty("state").GetString() == "complete");
-        var second = new { id = "service-two", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-two]\nSecond check" };
+        var second = new { id = "service-two", kind = "connection", conversationId = id, messageId = (string?)null, text = "[Hoodwin service service-two]\nSecond check" };
         Check("second service operation starts with a fresh ID baseline", (await Call("inspect", second)).GetProperty("state").GetString() == "baseline");
         Check("earlier answer cannot satisfy another request", (await Call("inspect", second)).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('[role=textbox]').replaceChildren()");
@@ -539,22 +790,30 @@ internal sealed class WebViewHarness : Form
         Check("later answer cannot complete the first turn", (await Call("inspect")).GetProperty("state").GetString() == "error");
         Check("inspection of old receipt does not click send", await browser.CoreWebView2.ExecuteScriptAsync("window.clicks") == "2");
         void UserCheck(string name, bool pass) { results.Add(new { name = "stage 3: " + name, pass }); if (!pass) throw new Exception(name); }
-        var ordinary = new { id = "ordinary", kind = "user", conversationId = id, messageId = (string?)null, text = "Same text\r\nline", baselineIds = new[] { "old-user" } };
+        var ordinary = new { id = "ordinary", kind = "user", conversationId = id, messageId = (string?)null, text = "Same text\r\nline" };
         await Eval("document.querySelector('main').innerHTML=" + JsonSerializer.Serialize("<div data-turn-key='old'><div data-message-author-role='user' data-message-id='old-user'>Same text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Old answer</div></div><button data-testid='copy-turn-action-button'>Copy</button></div>"));
-        UserCheck("ordinary baseline is captured before preparation", (await Call("inspect", new { id = "ordinary", kind = "user", conversationId = id, text = ordinary.text })).GetProperty("ids")[0].GetString() == "old-user");
+        var baseline = await Call("inspect", ordinary);
+        UserCheck("ordinary baseline is ready before preparation", baseline.GetProperty("state").GetString() == "baseline");
+#if HOODWIN_DATA_MINIMIZATION
+        UserCheck("ordinary baseline exposes no prior message IDs to the host", baseline.EnumerateObject().Count() == 1);
+#else
+        UserCheck("ordinary baseline identifies the mounted user message", baseline.GetProperty("ids")[0].GetString() == "old-user");
+#endif
         UserCheck("identical prior message cannot satisfy a new ordinary send", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "absent");
         await Eval("document.querySelector('[role=textbox]').replaceChildren()");
         await Call("prepare", ordinary); await Call("send", ordinary);
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize("<div data-turn-key='current'><div data-message-author-role='user' data-message-id='new-user'>Same&nbsp;text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Partial<br>response</div></div></div>") + ")");
         var update = await Call("inspect", ordinary);
         UserCheck("ordinary CRLF and NBSP match the new ID and preserve response lines", update.GetProperty("messageId").GetString() == "new-user" && update.GetProperty("text").GetString()!.Contains("\n") && update.GetProperty("state").GetString() == "waiting");
-        await Eval("document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>');document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')");
+        await Eval("document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<div class=turn-action-controls hidden><button aria-label=نسخ>+</button></div>');document.querySelector('[data-turn-key=current] .markdown').insertAdjacentHTML('beforeend','<div role=toolbar><button></button><button></button></div>')");
+        UserCheck("hidden and embedded action panels do not complete an ordinary reply", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "waiting");
+        await Eval("document.querySelector('[data-turn-key=current] [role=toolbar]').remove();document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<div role=toolbar><button aria-label=複製>+</button><button>⋯</button></div>');document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button aria-label=停止>×</button>')");
         UserCheck("ordinary final actions cannot complete active generation", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "waiting");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
-        UserCheck("ordinary completion does not require a service acknowledgement", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "complete");
+        UserCheck("the current reply toolbar completes without an English label or service acknowledgement", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "complete");
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize("<div data-turn-key='later'><div data-message-author-role='user' data-message-id='later-user'>Same text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Later answer</div></div><button data-testid='copy-turn-action-button'>Copy</button></div>") + ")");
         UserCheck("active ownership remains on its original ID after later repeated text", (await Call("inspect", ordinary)).GetProperty("messageId").GetString() == "new-user");
-        var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text, baselineIds = ordinary.baselineIds };
+        var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text };
         UserCheck("active message ID cannot use a later answer", (await Call("inspect", anchored)).GetProperty("text").GetString() == "Partial\nresponse");
         await Eval("document.querySelector('[data-turn-key=later]').insertAdjacentHTML('beforeend','<div data-testid=image-gen-loading-game-board>Game</div>')");
         var media = new ResponseMedia();
@@ -567,19 +826,19 @@ internal sealed class WebViewHarness : Form
             UserCheck("owned web activity " + expected + " preserves the answer body [" + expectedText + "]",
                 row.Activity.Kind == expected && row.Response == expectedText && sample.Images.Length == 0);
         }
-        await SampleActivity("<span data-response-starting aria-live=polite><span aria-hidden=true>Thinking</span></span>", AgentActivity.Thinking);
-        await SampleActivity("<span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb);
-        await SampleActivity("<span data-response-starting>Searched the web</span><span aria-live=polite data-markdown-copy>Analyzing</span>", AgentActivity.Analyzing);
-        await SampleActivity("<span aria-live=polite data-markdown-copy>Analyzed</span>", AgentActivity.Waiting);
-        await SampleActivity("<div aria-busy=true aria-label='Generating image'>Generating image</div>", AgentActivity.GeneratingImage);
+        await SampleActivity("<span data-response-starting aria-live=polite><span aria-hidden=true>考え中</span></span>", AgentActivity.Waiting);
+        await SampleActivity("<span data-response-starting>Buscando</span>", AgentActivity.Waiting);
+        await SampleActivity("<span data-response-starting>任意</span><span aria-live=polite data-markdown-copy aria-busy=true>Analyseren</span>", AgentActivity.Analyzing);
+        await SampleActivity("<span aria-live=polite data-markdown-copy aria-busy=false>Analyzed</span>", AgentActivity.Waiting);
+        await SampleActivity("<div data-testid=generated-image-gallery aria-busy=true aria-label='إنشاء صورة'>Bild wird erstellt</div>", AgentActivity.GeneratingImage);
         await SampleActivity("<div data-testid=image-gen-loading-game-board><img src=x>Creating image</div>", AgentActivity.GeneratingImage);
         await SampleActivity("<div class=markdown>Thinking</div>", AgentActivity.Writing, "Thinking");
-        await SampleActivity("<div class=markdown>Thinking</div><span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb, "Thinking");
+        await SampleActivity("<div class=markdown>Thinking</div><span data-response-starting>جاري البحث</span>", AgentActivity.Writing, "Thinking");
     }
     async Task ComparisonChecks() {
         const string chat = "12345678-1234-1234-1234-123456789abc";
         string adapter = BrowserScripts.Service.Replace("https://chatgpt.com", "https://nova-fixture.test");
-        string modal = "<div class='codex-dialog'><h2>Compare responses</h2><h3>Which option do you prefer?</h3><div data-message-author-role='assistant'>Unbound option</div><button id='vote'>I prefer this option</button><button id='skip'>Skip</button></div>";
+        string modal = "<div class='codex-dialog' data-testid='response-comparison'><h2>回答を比較</h2><h3>任意の見出し</h3><div data-message-author-role='assistant'>Unbound option</div><button id='vote'>Abstimmen</button><button id='skip' data-action='skip'>تخطَّ</button></div>";
         string operationId = "";
         async Task ResetComparison(string suffix = "") {
             operationId = Guid.NewGuid().ToString("N");
@@ -588,7 +847,7 @@ internal sealed class WebViewHarness : Form
             await Call("inspect", null); await Call("prepare", null); await Call("send", null); await Call("inspect", null);
             if (suffix.Length != 0) await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(suffix) + ")");
         }
-        async Task<JsonElement> Call(string action = "inspect", string? anchor = "own", string conversation = chat) => JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(new { action, operationId, kind = "user", id = "comparison", conversationId = conversation, messageId = anchor, text = "Image comment", baselineIds = Array.Empty<string>() }) + ")"));
+        async Task<JsonElement> Call(string action = "inspect", string? anchor = "own", string conversation = chat) => JsonSerializer.Deserialize<JsonElement>(await browser.CoreWebView2.ExecuteScriptAsync(adapter + "(" + JsonSerializer.Serialize(new { action, operationId, kind = "user", id = "comparison", conversationId = conversation, messageId = anchor, text = "Image comment" }) + ")"));
         void Check(string name, bool pass) { results.Add(new { name = "comparison: " + name, pass }); if (!pass) throw new Exception(name); }
         await ResetComparison();
         var found = await Call();
@@ -603,11 +862,58 @@ internal sealed class WebViewHarness : Form
         Check("repeated dismissal cannot click anything else", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "1");
         await ResetComparison(); await Eval("document.querySelector('#skip').disabled=true");
         Check("disabled Skip reports a recoverable error", (await Call("dismiss_comparison")).GetProperty("reason").GetString() == "comparison_skip_unavailable");
+        await ResetComparison(); await Eval("document.querySelector('#skip').removeAttribute('data-action');document.querySelector('#skip').textContent='Skip'");
+        Check("a localized label alone cannot authorize an unknown neutral action",
+            (await Call("dismiss_comparison")).GetProperty("reason").GetString() == "comparison_skip_unavailable" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.skips+window.votes") == "0");
         await ResetComparison("<div data-message-author-role='user' data-message-id='later'>Later message</div>");
         Check("an active earlier request cannot dismiss a later comparison", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "0");
-        await ResetComparison(); await Eval("document.querySelector('h2').innerText='Unrelated dialog'");
+        await ResetComparison(); await Eval("document.querySelector('.codex-dialog').removeAttribute('data-testid');document.querySelector('h2').textContent='Compare responses'");
         Check("unrelated dialog and its unbound response are ignored", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && (await Call()).GetProperty("text").GetString() == "" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "0");
     }
+
+    async Task SignOutControlChecks()
+    {
+        var script = BrowserScripts.SignOut.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        async Task Check(string name, string location, string html, string action, string state, int clicked)
+        {
+            await Eval("history.replaceState(null,''," + JsonSerializer.Serialize(location) + ");document.body.innerHTML=" +
+                JsonSerializer.Serialize(html) +
+                ";window.logoutClicks=0;document.onclick=e=>{if(e.target.matches('button,a')){e.preventDefault();window.logoutClicks++}};");
+            var actual = (JsonElement)(await Eval(script + "(" + JsonSerializer.Serialize(action) + ")"))!;
+            var clicks = (JsonElement)(await Eval("window.logoutClicks"))!;
+            results.Check(name, actual.GetString() == state && clicks.GetInt32() == clicked);
+        }
+
+        const string profile = "<button data-testid='profile-button' aria-expanded='true' aria-controls='account-menu'>Profile</button>";
+        await Check("logout uses the linked account menu and an exact first-party link with no label", "/",
+            profile + "<div role='menu'><button data-testid='logout-menu-item'>Wrong menu</button></div>" +
+            "<div role='menu' id='account-menu'><a href='/auth/logout' style='display:block;width:40px;height:20px'></a></div>",
+            "findLogout", "logoutSelected", 1);
+        await Check("logout ignores links that request an unrecognized scope", "/",
+            profile + "<div role='menu' id='account-menu'><a data-testid='logout-menu-item' href='/auth/logout?scope=all'>Abmelden</a></div>",
+            "findLogout", "account", 0);
+        await Check("exact current-session form confirmation works with an arbitrary label", "/auth/logout",
+            "<form method='post' action='/auth/logout'><button type='submit'>تسجيل الخروج</button></form>",
+            "confirm", "confirmed", 1);
+        await Check("ambiguous confirmation reports its state without clicking", "/auth/logout",
+            "<div role='dialog' data-testid='logout-confirm-dialog'><button data-testid='logout-confirm-button'>Log out</button><button>Other</button></div>",
+            "confirm", "unknownConfirmation", 0);
+        await Check("unmarked confirmation text cannot authorize logout", "/auth/logout",
+            "<div role='dialog'><button>Log out</button></div>", "confirm", "unknownConfirmation", 0);
+        await Check("an empty logout page waits for the website redirect", "/auth/logout",
+            "<main aria-busy='true'></main>", "confirm", "waiting", 0);
+        await Check("the guest composer takes precedence over login and cookie dialogs after sign-out", "/",
+            "<form method='post' action='/unauth-mweb/conversation'><textarea></textarea></form>" +
+            "<dialog open><form method='post' action='/unauth-mweb/privacy'><button type='submit'>拒否</button></form></dialog>" +
+            "<dialog open role='dialog'><form method='get' action='/auth/login_with'><button>Continuar</button></form></dialog>",
+            "confirm", "guest", 0);
+        await Check("a cross-origin form is not a guest session marker", "/",
+            "<form method='post' action='https://example.test/unauth-mweb/conversation'><textarea></textarea></form>",
+            "verify", "waiting", 0);
+        await Eval("document.onclick=null;");
+    }
+
     internal async Task RunAsync(string group)
     {
         switch (group) {
@@ -638,13 +944,22 @@ internal sealed class WebViewHarness : Form
         if (group == "webview-exchange") { await ServiceChecks(); await ImageChecks(); return; }
         if (group == "webview-comparison") { await ComparisonChecks(); return; }
         if (group != "webview-dom") throw new ArgumentException("Unknown WebView group: " + group);
+#if HOODWIN_SHARED_PROFILE && HOODWIN_LOCALIZATION
+        await ManualCommandChecks.RunAsync(root, results.Check);
+#endif
         await SetupChecks();
+        await SignOutControlChecks();
         await AssertReject("wrong chat is rejected","","wrong_chat","different");
         await AssertReject("existing draft is preserved","document.querySelector('#prompt-textarea').innerText='Keep my draft'","existing_draft");
         await AssertReject("missing upload input cannot send","document.querySelector('input').remove()","file_input_missing");
+        await AssertReject("ambiguous equal photo inputs cannot send",
+            "document.querySelector('form').append(document.querySelector('input').cloneNode())", "file_input_missing");
         await AssertReject("active generation cannot send","document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')","generation_in_progress");
         await Reset(@"
-document.querySelector('input').onchange=async function(){window.uploaded=Array.from(new Uint8Array(await this.files[0].arrayBuffer())).join(','); const i=document.createElement('img');i.src='data:image/png;base64,iVBORw0KGgo=';document.querySelector('form').append(i);};
+const photo=document.querySelector('input');photo.accept='image/*';
+photo.insertAdjacentHTML('beforebegin','<input type=file accept=""image/*"" capture><input type=file accept=""image/*,video/*"">');
+photo.insertAdjacentHTML('afterend','<input type=file>');
+photo.onchange=async function(){window.uploaded=Array.from(new Uint8Array(await this.files[0].arrayBuffer())).join(','); const i=document.createElement('img');i.src='data:image/png;base64,iVBORw0KGgo=';document.querySelector('form').append(i);};
 document.querySelector('button').onclick=()=>{window.clicks++; const m=document.querySelector('main');m.insertAdjacentHTML('beforeend','<article><div data-message-author-role=user>Describe pixels</div></article><article id=new><div data-message-author-role=assistant></div></article><button data-testid=stop-button>Stop</button>');setTimeout(()=>document.querySelector('#new div').textContent='New',400);setTimeout(()=>document.querySelector('#new div').textContent='New answer',1100);setTimeout(()=>{document.querySelector('[data-testid=stop-button]').remove();document.querySelector('#new').insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1800);};
 ");
         completed=new(); await Eval("window.__novaWebViewPoc.start("+Payload()+")");
@@ -661,6 +976,7 @@ document.querySelector('button').onclick=()=>{window.clicks++; const m=document.
         // The rendered message deliberately uses different whitespace from the input.
         await Eval(@"
 document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('input').value='';document.querySelector('form img').remove();
+document.querySelectorAll('input[type=file]').forEach(input=>{if(input.accept!=='image/*'||input.hasAttribute('capture'))input.remove();else input.value='';});
 document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++;document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('input').value='';document.querySelector('form img').remove();const m=document.querySelector('main');m.insertAdjacentHTML('beforeend','<div data-turn-key=second><div data-chatgpt-search-unit-key=turn2:user data-chatgpt-search-message-ids=second-user>Describe\u00a0pixels<br>again</div><div data-chatgpt-search-unit-key=turn2:assistant data-chatgpt-search-message-ids=second-assistant><div class=markdown></div></div></div><button data-testid=stop-button>Stop</button>');setTimeout(()=>document.querySelector('[data-turn-key=second] .markdown').textContent='Second',400);setTimeout(()=>document.querySelector('[data-turn-key=second] .markdown').textContent='Second reply only',1100);setTimeout(()=>{document.querySelector('[data-testid=stop-button]').remove();document.querySelector('[data-turn-key=second]').insertAdjacentHTML('beforeend','<div class=turn-action-controls><button aria-label=Copy>Copy</button></div>')},1800);};
 ");
         events.Clear(); completed=new(); await Eval("window.__novaWebViewPoc.start("+Payload(text:"  Describe pixels\r\nagain  ")+")");
@@ -695,12 +1011,12 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
         void Check(string name, bool pass) { results.Add(new { name = "idle browser: " + name, pass }); if (!pass) throw new Exception(name); }
         const string signedInPage = """
             <button data-testid="accounts-profile-button" aria-controls="profile-menu" onpointerdown="document.getElementById('profile-menu').hidden=false">Account</button>
-            <main><div id="profile-menu" hidden><button onclick="location.assign('/confirm')">Log out</button></div></main>
+            <main><div id="profile-menu" hidden><button data-testid="log-out-menu-item" onclick="location.assign('/confirm')">Abmelden</button></div></main>
             <div id="prompt-textarea" contenteditable="true"></div>
             """;
         const string confirmation = """
-            <div role="dialog"><h2>Log out of ChatGPT?</h2><button onclick="history.back()">Cancel</button>
-            <button onclick="location.assign('/end-current')">Log out</button></div>
+            <div role="dialog" data-testid="logout-confirm-dialog"><h2>確認</h2><button data-testid="logout-cancel-button" onclick="history.back()">Cancel</button>
+            <button data-testid="logout-confirm-button" onclick="location.assign('/end-current')">تسجيل الخروج</button></div>
             """;
         const string guestPage = "<button data-testid='login-button'>Log in</button>";
         bool serverSignedIn = true, rejectLogout = true, confirmLogout = true;
@@ -717,7 +1033,7 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                     {
                         case "/":
                             homeRequests++;
-                            html = verification ? "<title>Just a moment</title>" : !serverSignedIn ? guestPage :
+                            html = verification ? "<div id='challenge-stage'>يرجى التحقق</div>" : !serverSignedIn ? guestPage :
                                 missingMenu ? "<button data-testid='profile-button'>Profile</button>" :
                                 confirmLogout ? signedInPage : signedInPage.Replace("/confirm", "/end-current");
                             break;
@@ -727,7 +1043,7 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                             break;
                         case "/confirm":
                             html = multipleAccounts ? confirmation.Replace("Cancel</button>",
-                                "Cancel</button><button onclick=\"location.assign('/end-all')\">Log out of all accounts</button>") : confirmation;
+                                "Cancel</button><button data-testid=\"logout-all-accounts\" onclick=\"location.assign('/end-all')\">Log out of all accounts</button>") : confirmation;
                             break;
                         case "/end-all": globalLogouts++; break;
                         case "/end-current":

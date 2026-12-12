@@ -13,7 +13,6 @@ internal sealed class OpenClawCredential(string kind, string value)
 internal sealed class OpenClawAccess(string directory)
 {
     internal const int Protocol = 4;
-    internal const string AddressGuidance = "Enter a Gateway WebSocket URL. Remote connections require wss://.";
     const string ClientId = "gateway-client", Mode = "ui", Platform = "win32", Role = "operator";
     static readonly string[] Scopes = ["operator.read", "operator.write"];
 
@@ -41,8 +40,12 @@ internal sealed class OpenClawAccess(string directory)
         File.WriteAllBytes(path + ".tmp", ProtectedData.Protect(plain, Encoding.UTF8.GetBytes(endpoint.AbsoluteUri), DataProtectionScope.CurrentUser));
         WindowsFileReplacement.Commit(path);
     }
-    internal void SaveCredential(Uri endpoint, string kind, string value) =>
-        Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [kind] = value }));
+    readonly object authorizationGate = new();
+    internal void SaveCredential(Uri endpoint, string kind, string value)
+    {
+        lock (authorizationGate)
+            Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { [kind] = value }));
+    }
 
     internal bool RequiresSignIn(Uri endpoint) => File.Exists(PathFor(endpoint, "signed-out"));
     internal void CompleteSignIn(Uri endpoint)
@@ -55,19 +58,34 @@ internal sealed class OpenClawAccess(string directory)
         // Keep this Gateway's device identity. A trusted device can receive a new
         // grant without a password, so automatic checks must await explicit sign-in.
         var path = PathFor(endpoint, "authorization");
-        File.Delete(path);
-        File.Delete(path + ".tmp");
-        File.WriteAllText(PathFor(endpoint, "signed-out"), "");
+        lock (authorizationGate)
+        {
+            File.Delete(path);
+            File.Delete(path + ".tmp");
+            File.WriteAllText(PathFor(endpoint, "signed-out"), "");
+        }
     }
 
     static string Base64Url(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
     Dictionary<string, string>? Credentials(Uri endpoint)
     {
-        if (Read(endpoint, "authorization") is not { } stored) return null;
-        var auth = JsonSerializer.Deserialize<Dictionary<string, string>>(stored);
-        auth?.Remove("bootstrapToken"); // Earlier builds could save a one-time pairing credential.
-        return auth is { Count: > 0 } ? auth : null;
+        lock (authorizationGate)
+        {
+            if (Read(endpoint, "authorization") is not { } stored) return null;
+            var auth = JsonSerializer.Deserialize<Dictionary<string, string>>(stored);
+            if (auth != null && auth.Remove("bootstrapToken"))
+            {
+                if (auth.Count > 0) Write(endpoint, "authorization", JsonSerializer.SerializeToUtf8Bytes(auth));
+                else
+                {
+                    var path = PathFor(endpoint, "authorization");
+                    File.Delete(path + ".tmp");
+                    File.Delete(path);
+                }
+            }
+            return auth is { Count: > 0 } ? auth : null;
+        }
     }
 
     internal string? MediaCredential(Uri endpoint)
@@ -80,7 +98,7 @@ internal sealed class OpenClawAccess(string directory)
     internal object Connect(Uri endpoint, JsonElement challenge, OpenClawCredential? supplied = null)
     {
         if (challenge.Field("nonce") is not { Length: > 0 } nonce || challenge.Number("ts") is not long signedAt || signedAt < 0)
-            throw new IOException("OpenClaw returned an invalid device challenge.");
+            throw UiMessage.Resource("OpenClawChallenge").AsException(text => new IOException(text));
         var secret = Read(endpoint, "signing-key");
         if (secret == null)
         {

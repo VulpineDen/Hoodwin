@@ -18,8 +18,11 @@ $catalog = @(
     'webview-transcript', 'webview-host', 'webview-new-chat', 'webview-idle', 'webview-comparison',
     'webview-exchange', 'webview-dom', 'runtime-assets', 'codex', 'hermes', 'openclaw'
 )
-$selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -eq $Group })
-if (!$selected.Count) { throw "Unknown group '$Group'. Available groups: all, $($catalog -join ', ')" }
+$requested = @($Group.Split(',') | ForEach-Object { $_.Trim() })
+if ($Group -ne 'all' -and @($requested | Where-Object { $_ -notin $catalog }).Count) {
+    throw "Unknown group in '$Group'. Available groups: all, $($catalog -join ', ')"
+}
+$selected = @($catalog | Where-Object { $Group -eq 'all' -or $_ -in $requested })
 
 $HoodwinRoot = (Resolve-Path -LiteralPath $HoodwinRoot).ProviderPath
 $started = [DateTime]::UtcNow

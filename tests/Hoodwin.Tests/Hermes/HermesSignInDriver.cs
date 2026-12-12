@@ -10,6 +10,37 @@ internal static class HermesSignInDriver
     internal static HermesSignInFeedback Feedback(Form dialog) => dialog.Controls.OfType<ElementHost>()
         .Select(host => host.Child).OfType<HermesSignInFeedback>().Single();
 
+    internal static async Task<WebView2> WaitForDashboardNavigationAsync(Form dialog, Uri endpoint,
+        Func<Task> navigate, CancellationToken token)
+    {
+        var core = dialog.Controls.OfType<WebView2>().Single().CoreWebView2;
+        var login = new Uri(endpoint, "login").GetLeftPart(UriPartial.Path);
+        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ulong? navigation = null;
+        void Starting(object? sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (new Uri(args.Uri).GetLeftPart(UriPartial.Path) == login) navigation = args.NavigationId;
+        }
+        void Completed(object? sender, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            if (args.NavigationId == navigation && args.IsSuccess && args.HttpStatusCode == 200) loaded.TrySetResult();
+        }
+        // Reload can keep the previous form and URL visible until the replacement document commits.
+        core.NavigationStarting += Starting;
+        core.NavigationCompleted += Completed;
+        try
+        {
+            await navigate();
+            await loaded.Task.WaitAsync(token);
+            return await WaitForDashboardAsync(dialog, endpoint, token);
+        }
+        finally
+        {
+            core.NavigationStarting -= Starting;
+            core.NavigationCompleted -= Completed;
+        }
+    }
+
     internal static async Task<WebView2> WaitForDashboardAsync(Form dialog, Uri endpoint, CancellationToken token)
     {
         var view = dialog.Controls.OfType<WebView2>().Single();

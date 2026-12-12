@@ -7,9 +7,9 @@ internal sealed class PreferencesForm : HoodwinForm
     static readonly Size MinimumClientSizeDip = new(460, 340);
     readonly PreferencesView view;
 
-    internal PreferencesForm(SetupController controller, OverlayHotkeys? hotkeys = null)
+    internal PreferencesForm(SetupController controller, OverlayHotkeys hotkeys)
     {
-        Text = "Hoodwin — Preferences";
+        Localize(() => Text = "Hoodwin — " + UiLanguage.Get("Preferences"));
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
@@ -60,7 +60,7 @@ internal sealed class PreferencesForm : HoodwinForm
     {
         // Caption Close and Alt+F4 can arrive before WPF moves keyboard focus.
         if (view.CommitEdits() is { } failure && e.CloseReason == CloseReason.UserClosing)
-            e.Cancel = MessageBox.Show(this, failure + "\n\nClose without saving this change?",
+            e.Cancel = MessageBox.Show(this, failure + "\n\n" + UiLanguage.Get("CloseUnsaved"),
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
         base.OnFormClosing(e);
         if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && Owner is { Visible: true } caller)

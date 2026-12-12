@@ -2,9 +2,10 @@ using System.Runtime.InteropServices;
 
 internal sealed record HotkeySpec(int Modifiers, int Key)
 {
-    const int Alt = 1, Control = 2, Shift = 4, Windows = 8;
+    internal const int Alt = 1;
+    const int Control = 2, Shift = 4, Windows = 8;
     const int AllModifiers = Alt | Control | Shift | Windows;
-    internal const int DefaultModifiers = Control | Alt;
+    internal const int LegacyFunctionKeyModifiers = Control | Alt;
     internal const Keys LastFunctionKey = Keys.F24;
 
     public bool Valid => Modifiers is > 0 and <= AllModifiers &&
@@ -13,37 +14,20 @@ internal sealed record HotkeySpec(int Modifiers, int Key)
         ((modifiers & Shift) != 0 ? "Shift+" : "") + ((modifiers & Windows) != 0 ? "Win+" : "");
     public override string ToString() => ModifierPrefix(Modifiers) + (Keys)Key;
     internal string DisplayName => ModifierPrefix(Modifiers) + (Key is >= (int)Keys.D0 and <= (int)Keys.D9 ? ((char)Key).ToString() : ((Keys)Key).ToString());
-    public static HotkeySpec Parse(string value)
-    {
-        int modifiers = 0, key = 0;
-        foreach (var part in value.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) {
-            switch (part.ToLowerInvariant()) {
-                case "ctrl": modifiers |= Control; break;
-                case "alt": modifiers |= Alt; break;
-                case "shift": modifiers |= Shift; break;
-                case "win": modifiers |= Windows; break;
-                default:
-                    if (key != 0 || !Enum.TryParse<Keys>(part, true, out var parsed)) throw new ArgumentException("Invalid hotkey: " + value);
-                    key = (int)parsed; break;
-            }
-        }
-        var result = new HotkeySpec(modifiers, key);
-        if (!result.Valid) throw new ArgumentException("Use modifiers and a letter, digit (D0–D9), or function key.");
-        return result;
-    }
+
 }
 
 internal sealed class OverlayHotkeys : NativeWindow, IDisposable
 {
     internal const int AttachId = 1, ChatId = 2, ScreenshotId = 3, RegionId = 4;
     static readonly IntPtr MessageOnlyWindow = new(-3);
-    sealed record Bindings(HotkeySpec Attach, HotkeySpec Chat, HotkeySpec? Screenshot, HotkeySpec? Region);
+    sealed record Bindings(HotkeySpec Attach, HotkeySpec Chat, HotkeySpec Screenshot, HotkeySpec Region);
     Bindings? desired, registered;
     bool recording;
 
     public event Action<int, IntPtr>? Pressed;
     public OverlayHotkeys() => CreateHandle(new CreateParams { Parent = MessageOnlyWindow });
-    public string? Configure(bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec? screenshot = null, HotkeySpec? region = null)
+    public string? Configure(bool enabled, HotkeySpec attach, HotkeySpec chat, HotkeySpec screenshot, HotkeySpec region)
     {
         desired = enabled ? new(attach, chat, screenshot, region) : null;
         return recording ? null : Register(desired);
@@ -72,15 +56,15 @@ internal sealed class OverlayHotkeys : NativeWindow, IDisposable
         UnregisterAll();
         registered = null;
         if (next == null) return null;
-        (int Id, string Name, HotkeySpec? Binding)[] bindings =
-            [(AttachId, "attachment", next.Attach), (ChatId, "chat", next.Chat),
-             (ScreenshotId, "screenshot", next.Screenshot), (RegionId, "region", next.Region)];
+        (int Id, string Name, HotkeySpec Binding)[] bindings =
+            [(AttachId, "HotkeyAttach", next.Attach), (ChatId, "HotkeyChat", next.Chat),
+             (ScreenshotId, "HotkeyScreenshot", next.Screenshot), (RegionId, "HotkeyRegion", next.Region)];
         foreach (var (id, name, binding) in bindings)
         {
-            if (binding is null || Native.RegisterHotKey(Handle, id, (uint)binding.Modifiers | noRepeat, (uint)binding.Key)) continue;
+            if (Native.RegisterHotKey(Handle, id, (uint)binding.Modifiers | noRepeat, (uint)binding.Key)) continue;
             var error = new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             UnregisterAll();
-            return $"Cannot register {name} hotkey {binding.DisplayName}: {error.Message}";
+            return UiLanguage.Format("RegisterKey", UiLanguage.Get(name), binding.DisplayName, error.Message);
         }
         registered = next;
         return null;
@@ -113,10 +97,10 @@ internal sealed record AttachedWindow(IntPtr Handle, GameProcess Process)
     public static AttachedWindow Capture(IntPtr window, IGameProcesses processes)
     {
         if (window == IntPtr.Zero || !Native.IsWindowVisible(window) || window == Native.GetShellWindow() || window == Native.GetDesktopWindow())
-            throw new InvalidOperationException("Focus the target application and press Attach again.");
+            throw UiMessage.Resource("FocusTarget").AsException(text => new InvalidOperationException(text));
         var pid = Native.ProcessId(window);
-        if (pid == Environment.ProcessId) throw new InvalidOperationException("Focus the game before attaching.");
-        var process = processes.Find(pid) ?? throw new InvalidOperationException("The target process name or start time is unavailable.");
+        if (pid == Environment.ProcessId) throw UiMessage.Resource("FocusGame").AsException(text => new InvalidOperationException(text));
+        var process = processes.Find(pid) ?? throw UiMessage.Resource("ProcessUnknown").AsException(text => new InvalidOperationException(text));
         return new(window, process);
     }
 }
@@ -166,13 +150,13 @@ internal static class Native
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr window, IntPtr region, bool redraw);
 
-    internal static void ClipUntilPresented(IntPtr window, string description)
+    internal static void ClipUntilPresented(IntPtr window, UiMessage description)
     {
         var empty = CreateRectRgn(0, 0, 0, 0);
         // Windows takes ownership of the region only when SetWindowRgn succeeds.
         if (empty != IntPtr.Zero && SetWindowRgn(window, empty, false) != 0) return;
         if (empty != IntPtr.Zero) DeleteObject(empty);
-        throw new InvalidOperationException($"Could not prepare the {description} for display.");
+        throw UiMessage.Resource("DisplayWindowError", description).AsException(text => new InvalidOperationException(text));
     }
 
     internal static void RemovePresentationClip(IntPtr window, bool redraw) => SetWindowRgn(window, IntPtr.Zero, redraw);

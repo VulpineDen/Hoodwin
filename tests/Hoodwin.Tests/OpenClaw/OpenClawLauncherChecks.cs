@@ -17,8 +17,9 @@ internal static partial class LauncherChecks
         var providers = new ProviderCatalog(new ChatGptProvider(browser, browser, () => browser), new OpenClawProvider(new(root)));
         using var controller = new SetupController(providers, store, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
             new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
-            new UserConversation(providers, Path.Combine(root, "feed.json")), manageLifecycle: true);
-        using var window = new LauncherForm(controller, () => { });
+            new UserConversation(providers, TestProfile.Create(root)));
+        using var windowShortcuts = new OverlayHotkeys();
+        using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts);
         window.Show();
         var host = window.Controls.OfType<ElementHost>().Single();
         var view = (LauncherView)host.Child;
@@ -70,6 +71,9 @@ internal static partial class LauncherChecks
             view.Provider.SelectedItem is ProviderRow { Name: "OpenClaw", Icon.PixelWidth: > 0 } &&
             view.GatewayCard.IsVisible && view.GatewayUrl.Text == gateway.Url.AbsoluteUri && view.Status.Text.Contains("access denied") &&
             !view.NewChat.IsEnabled && !view.GatewayAgents.IsEnabled && gateway.Count("connect") == 1);
+#if HOODWIN_LOCALIZATION
+        await CheckGatewayCardLanguagesAsync(window, view, root, () => gateway.Calls.Count, check);
+#endif
         foreach (var address in new[] { "https://localhost/", "ws://remote.invalid/" })
         {
             view.GatewayUrl.Text = address;
@@ -194,7 +198,7 @@ internal static partial class LauncherChecks
         await Connected();
         var patch = gateway.Calls.Single(c => c.Method == "sessions.patch").Args;
         check("A manual handshake verifies the selected physical session, applies one staged edit and shows Disconnect",
-            Locked() && !controller.CanSetClawEffort && view.Status.Text == "Connected to OpenClaw" && view.Primary.Background is LinearGradientBrush &&
+            Locked() && !controller.CanEditDestination && view.Status.Text == "Connected to OpenClaw" && view.Primary.Background is LinearGradientBrush &&
             Equals(view.GatewayLevels.SelectedItem, "session-only") && view.GatewayAgents.SelectedItem is ProviderAgent { Id: "beta" } &&
             patch.Field("thinkingLevel") == "session-only" && patch.Field("expectedSessionId") == "physical-b" &&
             patch.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("chat.send") == 1 &&
@@ -291,14 +295,19 @@ internal static partial class LauncherChecks
         check("OpenClaw permits default creation with no advertised reasoning levels", !view.GatewayLevels.IsEnabled && view.Primary.IsEnabled);
         Invoke(view.Primary);
         await Connected();
+        // Verification enables Disconnect before the launcher's click handler finishes selecting the new row.
+        await Until(() => view.NewChat.IsChecked == false && view.Conversation.SelectedItem is ChatChoice row &&
+            row.Id == controller.Settings.ConversationId && row.Id != created.ConversationId);
+        var connectedSettings = store.Load();
         var defaultCreation = gateway.Calls.Last(c => c.Method == "sessions.create").Args;
         check("Normal creation selects the new session and sends its introduction followed by its handshake",
-            view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && store.Load().ConversationId != created.ConversationId &&
+            view.Conversation.SelectedItem is ChatChoice selected && selected.Id == connectedSettings.ConversationId &&
+            view.NewChat.IsChecked == false && gateway.Count("sessions.create") == 2 && connectedSettings.ConversationId != created.ConversationId &&
             defaultCreation.Member("thinkingLevel").ValueKind == JsonValueKind.Undefined &&
             defaultCreation.Member("model").ValueKind == JsonValueKind.Undefined && gateway.Count("models.list") == 0 &&
-            gateway.Calls.Where(c => c.Method == "chat.send").TakeLast(2).Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
+            gateway.Calls.Where(c => c.Method == "chat.send" && c.Args.Field("sessionId") == connectedSettings.OpenClawSessionId)
+                .Select(c => c.Args.Field("message")).ToArray() is [ { } intro, { } verify ] &&
             intro.StartsWith("This chat is dedicated") && verify.StartsWith("[Hoodwin service"));
-        var connectedSettings = store.Load();
         check("The new physical session replaces the previous launcher choice on disk before disconnect",
             connectedSettings.LauncherChoices[OpenClawProvider.Id] is { NewChat: false } savedChoice &&
             savedChoice.ChatId == connectedSettings.ConversationId && savedChoice.BackingSessionId == connectedSettings.OpenClawSessionId);

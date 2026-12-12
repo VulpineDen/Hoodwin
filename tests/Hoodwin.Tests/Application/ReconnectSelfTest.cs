@@ -13,17 +13,18 @@ internal static class ReconnectSelfTest
         var settingsFile = Path.Combine(settingsFolder, "settings.json");
         var settingsStore = new SettingsStore(settingsFile);
         File.WriteAllText(settingsFile, JsonSerializer.Serialize(new { Version = 1, ConversationId = Chat }));
-        Check("older settings default the handshake deadline to fifteen seconds", settingsStore.Load().HandshakeTimeoutSeconds == 15);
+        Check("older settings default the handshake warning to thirty seconds", settingsStore.Load().HandshakeTimeoutSeconds == 30);
         Check("legacy selection restores the signed-in ChatGPT destination", settingsStore.Load().SelectedChat is { Id: Chat, Scope: var scope } && scope == ChatGptProvider.SignedInAccount);
         using (var f = new Fixture(settingsFolder)) {
             await f.Controller.StartAsync();
             f.Controller.SetHandshakeTimeoutSeconds(37);
             await f.Controller.ReconnectAsync();
+            await f.Controller.DisconnectAsync();
             await f.Controller.OpenChatPickerAsync();
-            await f.Controller.SelectAsync(Chat);
+            await f.Controller.ConnectFromLauncherAsync(false, Chat);
             await f.Controller.CloseChatPickerAsync();
             Check("configured timeout persists through reconnect and conversation selection",
-                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 2);
+                f.Controller.Settings.HandshakeTimeoutSeconds == 37 && settingsStore.Load().HandshakeTimeoutSeconds == 37 && f.Browser.Exchanges == 3);
             bool rejected = false;
             try { f.Controller.SetHandshakeTimeoutSeconds(0); } catch (InvalidDataException) { rejected = true; }
             Check("out-of-range timeout edits leave the saved preference unchanged",
@@ -36,12 +37,13 @@ internal static class ReconnectSelfTest
         bool normalized = true;
         foreach (var invalid in new[] { 0, 301 }) {
             File.WriteAllText(settingsFile, JsonSerializer.Serialize(new HoodwinSettings { ConversationId = Chat, HandshakeTimeoutSeconds = invalid }));
-            normalized &= settingsStore.Load().HandshakeTimeoutSeconds == 15;
+            normalized &= settingsStore.Load().HandshakeTimeoutSeconds == 30;
         }
         Check("invalid persisted timeout values safely use the default", normalized);
-        foreach (int endpoint in new[] { 1, 300 }) {
-            settingsStore.Save(new HoodwinSettings { ConversationId = Chat, HandshakeTimeoutSeconds = endpoint });
-            Check($"a {endpoint}-second timeout survives a settings round trip", settingsStore.Load().HandshakeTimeoutSeconds == endpoint);
+        foreach (int savedSeconds in new[] { 1, 15, 300 }) {
+            settingsStore.Save(new HoodwinSettings { ConversationId = Chat, HandshakeTimeoutSeconds = savedSeconds });
+            Check($"a saved {savedSeconds}-second warning threshold survives a settings round trip",
+                settingsStore.Load().HandshakeTimeoutSeconds == savedSeconds);
         }
 
         var startupFolder = NewFolder(directory);
@@ -76,7 +78,7 @@ internal static class ReconnectSelfTest
         var unsentFolder = NewFolder(directory);
         var unsentImage = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Unsent image comment", Chat,
             ImageName: "unsent.png", ImageMime: "image/png");
-        File.WriteAllText(Path.Combine(unsentFolder, "user.json"), JsonSerializer.Serialize(unsentImage));
+        File.WriteAllText(TestProfile.Create(unsentFolder).UserJournal, JsonSerializer.Serialize(unsentImage));
         using (var f = new Fixture(unsentFolder))
         {
             await f.Controller.StartAsync();
@@ -149,7 +151,8 @@ internal static class ReconnectSelfTest
             f.Conversation.Draft = "Next draft survives reconnect";
             await f.Controller.ReconnectAsync();
             await send;
-            var saved = await f.Conversation.Archive.RestoreAsync(20);
+            using var savedBuffer = await ArchivedTurnsFixture.LoadAsync(f.Conversation.Archive, 20);
+            var saved = savedBuffer.Turns;
             Check("reconnect drains the ordinary receiver and does not inspect or resend its old receipt",
                 f.Browser.UserCancellations == 1 && f.Browser.UserCalls == 1 && f.Browser.UserSends == 1 &&
                 f.Conversation.Pending == null && f.Browser.Exchanges == 2 && f.Controller.State == ConnectionState.Idle);
@@ -216,29 +219,28 @@ internal static class ReconnectSelfTest
 
         var timeoutFolder = NewFolder(directory);
         using (var f = new Fixture(timeoutFolder, handshakeTimeout: TimeSpan.FromMilliseconds(80))) {
-            f.Browser.ServiceGate = new();
-            int errorTransitions = 0;
-            var previousState = f.Controller.State;
-            var previousMessage = f.Controller.Message;
-            f.Controller.Changed += () => {
-                if ((f.Controller.State is ConnectionState.Error or ConnectionState.ServiceError) &&
-                    (f.Controller.State != previousState || f.Controller.Message != previousMessage)) errorTransitions++;
-                previousState = f.Controller.State; previousMessage = f.Controller.Message;
-            };
-            var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            await f.Controller.StartAsync();
-            Check("handshake uses the shared fifteen-second policy and a bounded synthetic override",
-                HandshakeDeadline.Timeout == TimeSpan.FromSeconds(15) && elapsed.Elapsed < TimeSpan.FromSeconds(3) &&
-                f.Browser.ServiceCancellations == 1 && !f.Controller.Busy &&
-                (f.Controller.State is ConnectionState.Error or ConnectionState.ServiceError) &&
-                f.Controller.Message.Contains("0.08 seconds") && errorTransitions == 1);
+            f.Browser.BeforeSubmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.Browser.ServiceGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            int warnings = 0;
+            f.Controller.SlowHandshake += _ => warnings++;
+            var connecting = f.Controller.StartAsync();
+            await Until(() => f.Browser.Exchanges == 1);
+            await Task.Delay(TimeSpan.FromMilliseconds(160));
+            Check("warning time counts from submission confirmation, even when preparation takes longer than the threshold",
+                warnings == 0 && !connecting.IsCompleted && f.Services.Pending?.MessageId == null);
+            f.Browser.BeforeSubmission.SetResult(true);
+            await Until(() => warnings == 1);
+            Check("a slow confirmed handshake stays active and hides receipt recovery",
+                f.Controller.BackgroundHandshake && f.Controller.Busy && !f.Controller.CanStopWaiting &&
+                !f.Controller.ConnectionNeedsAttention && f.Controller.SettingsStatus.Contains("0.08 s") && f.Services.Pending?.MessageId != null);
             await f.Controller.MonitorAsync();
             await f.Controller.MonitorAsync();
-            var errors = Path.Combine(timeoutFolder, "connection-errors.jsonl");
-            var entries = File.Exists(errors) ? File.ReadAllLines(errors) : [];
-            Check("expired handshake records one error and never starts another exchange automatically",
-                f.Browser.Exchanges == 1 && f.Browser.UserCalls == 0 && entries.Length == 1 && errorTransitions == 1 &&
-                JsonDocument.Parse(entries[0]).RootElement.GetProperty("failure").GetProperty("reasonCode").GetString() == "handshake_timeout");
+            f.Browser.ServiceGate.SetResult(true);
+            await connecting;
+            Check("late success settles the original handshake and leaves no failure or warning",
+                f.Controller.LauncherConnected && !f.Controller.Busy && f.Services.Pending == null &&
+                f.Browser.Exchanges == 1 && f.Browser.UserCalls == 0 && f.Browser.ServiceCancellations == 0 && warnings == 1 &&
+                !f.Controller.SettingsStatus.Contains("Still waiting") && !File.Exists(Path.Combine(timeoutFolder, "connection-errors.jsonl")));
         }
 
         using (var f = new Fixture(NewFolder(directory))) {
@@ -247,11 +249,17 @@ internal static class ReconnectSelfTest
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             f.Controller.SetHandshakeTimeoutSeconds(1);
             Check("editing the timeout leaves the established connection active", f.Controller.LauncherConnected && f.Browser.ServiceCancellations == 0);
-            await f.Controller.ReconnectAsync();
-            Check("the saved nondefault deadline controls the handshake and its error message",
+            var reconnecting = f.Controller.ReconnectAsync();
+            await Until(() => f.Controller.SettingsStatus.Contains("Still waiting"));
+            Check("the saved nondefault warning threshold leaves the handshake active",
                 elapsed.Elapsed >= TimeSpan.FromMilliseconds(800) && elapsed.Elapsed < TimeSpan.FromSeconds(4) &&
-                f.Browser.ServiceCancellations == 1 && f.Controller.Message.Contains("within 1 second.") &&
-                (f.Controller.State is ConnectionState.Error or ConnectionState.ServiceError) && !f.Controller.Busy);
+                f.Browser.ServiceCancellations == 0 && f.Controller.SettingsStatus.Contains("(1 s)") &&
+                !f.Controller.ConnectionNeedsAttention && f.Controller.Busy);
+            f.Controller.Cancel();
+            await reconnecting;
+            Check("explicit cancellation still stops a confirmed handshake after the warning",
+                f.Browser.ServiceCancellations == 1 && !f.Controller.Busy && !f.Controller.LauncherConnected &&
+                !f.Controller.SettingsStatus.Contains("Still waiting"));
         }
     }
 
@@ -263,18 +271,18 @@ internal static class ReconnectSelfTest
     static (ServiceRequest Service, ServiceRequest User) SeedPending(string folder)
     {
         var service = new ServiceRequest(Guid.NewGuid().ToString("N"), "game", "old-fixture-session:0", "Synthetic old handshake", Chat, true);
-        var user = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic persisted question", Chat, true, "old-user-message", []);
+        var user = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Synthetic persisted question", Chat, true, "old-user-message");
         File.WriteAllText(Path.Combine(folder, "service.json"), JsonSerializer.Serialize(new ServiceJournal {
             Pending = service, GameChat = Chat, GameContext = service.ContextKey,
             Endings = [new(service.ContextKey, "old-fixture-session", "old-fixture-game", Chat)]
         }));
-        File.WriteAllText(Path.Combine(folder, "user.json"), JsonSerializer.Serialize(user));
+        File.WriteAllText(TestProfile.Create(folder).UserJournal, JsonSerializer.Serialize(user));
         return (service, user);
     }
     static bool PendingOnDisk(string folder)
     {
         var serviceFile = Path.Combine(folder, "service.json");
-        var userFile = Path.Combine(folder, "user.json");
+        var userFile = TestProfile.Create(folder).UserJournal;
         return (File.Exists(serviceFile) && JsonSerializer.Deserialize<ServiceJournal>(File.ReadAllText(serviceFile)) is { Pending: not null }) ||
             (File.Exists(userFile) && JsonSerializer.Deserialize<ServiceRequest>(File.ReadAllText(userFile)) != null);
     }
@@ -298,9 +306,9 @@ internal static class ReconnectSelfTest
             var store = new SettingsStore(Path.Combine(folder, "settings.json"));
             if (!File.Exists(Path.Combine(folder, "settings.json"))) store.Save(new() { ConversationId = Chat, SaveHistoryEnabled = saveHistory });
             Services = new(Browser, Path.Combine(folder, "service.json"));
-            Conversation = new(Browser, Path.Combine(folder, "user.json"));
+            Conversation = new(Browser, TestProfile.Create(folder));
             var games = new GameSessions(Processes, Path.Combine(folder, "games.json"));
-            Controller = ControllerFixture.Create(Browser, store, picker: () => new FakeBrowser(), services: Services, games: games, conversation: Conversation, manageLifecycle: true,
+            Controller = ControllerFixture.Create(Browser, store, picker: () => new FakeBrowser(), services: Services, games: games, conversation: Conversation,
                 handshakeTimeout: handshakeTimeout);
             Controller.SessionResourcesReleased += () => ResourceReleases++;
         }
@@ -313,7 +321,7 @@ internal static class ReconnectSelfTest
         public Action? BeforePageWork;
         public string PageState = "signedIn";
         public bool FailInitialization;
-        public TaskCompletionSource<bool>? ServiceGate, UserGate;
+        public TaskCompletionSource<bool>? BeforeSubmission, ServiceGate, UserGate;
         public int Initializations, Recreates, Releases, Navigations, Reads, Exchanges, ServiceSends, ServiceRecoveries,
             ServiceCancellations, UserCalls, UserSends, UserCancellations, DraftDiscards;
         string path = "/";
@@ -335,16 +343,21 @@ internal static class ReconnectSelfTest
             Exchanges++;
             if (request.MayHaveSent) ServiceRecoveries++; else ServiceSends++;
             checkpoint(request with { MayHaveSent = true });
-            try { if (ServiceGate != null) await ServiceGate.Task.WaitAsync(token); }
+            try
+            {
+                if (BeforeSubmission != null) await BeforeSubmission.Task.WaitAsync(token);
+                checkpoint(request with { MayHaveSent = true, MessageId = "service-" + request.Id });
+                progress?.Invoke(new(request.Kind, ServicePhase.WaitingForResponse));
+                if (ServiceGate != null) await ServiceGate.Task.WaitAsync(token);
+            }
             catch (OperationCanceledException) { ServiceCancellations++; throw; }
-            checkpoint(request with { MayHaveSent = true, MessageId = "service-" + request.Id });
             return new(request.ConversationId ?? Chat, "service-" + request.Id, "Fixture");
         }
         public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint, Action<ResponseContent> progress, CancellationToken token)
         {
             UserCalls++;
             if (!request.MayHaveSent) UserSends++;
-            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture", BaselineIds = [] });
+            checkpoint(request with { MayHaveSent = true, MessageId = request.MessageId ?? "ordinary-fixture" });
             progress(new("Partial fixture response", []));
             try { if (UserGate != null) await UserGate.Task.WaitAsync(token); }
             catch (OperationCanceledException) { UserCancellations++; throw; }

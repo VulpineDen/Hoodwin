@@ -39,7 +39,7 @@ internal static class SelectionSelfTest
             }
             void OwnInput() { if (Native.GetForegroundWindow() != handle) throw new InvalidOperationException("The local selection fixture did not retain foreground; no input was sent elsewhere."); }
             void Move(int character) {
-                OwnInput(); var rect = text.GetRectFromCharacterIndex(character);
+                OwnInput(); var rect = MessageInlineText.LiteralPosition(text.Document, character).GetCharacterRect(System.Windows.Documents.LogicalDirection.Forward);
                 var point = text.PointToScreen(new W.Point(rect.X + 1, rect.Y + rect.Height / 2));
                 SetCursorPos((int)point.X, (int)point.Y);
             }
@@ -50,9 +50,9 @@ internal static class SelectionSelfTest
             text.UpdateText(initial + "\nStreamed text");
             Check("stream updates defer while mouse selection owns its anchor", text.Text == initial && text.IsMouseCaptureWithin);
             mouse_event(4, 0, 0, 0, UIntPtr.Zero); mouseDown = false; await Task.Delay(80);
-            } else { text.Select(6, 4); text.UpdateText(initial + "\nStreamed text"); }
+            } else { text.SelectLiteral(6, 4); text.UpdateText(initial + "\nStreamed text"); }
             var updated = initial + "\nStreamed text";
-            Check((nativeInput ? "native mouse drag" : "text selection") + " selects a word and survives the streamed append", text.SelectedText == "beta" && text.Text == updated);
+            Check((nativeInput ? "native mouse drag" : "text selection") + " selects a word and survives the streamed append", text.LiteralSelectionText == "beta" && text.Text == updated);
             if (nativeInput) {
             OwnInput(); keybd_event(0x11, 0, 0, UIntPtr.Zero); controlDown = true;
             keybd_event(0x43, 0, 0, UIntPtr.Zero); keybd_event(0x43, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); controlDown = false;
@@ -62,7 +62,7 @@ internal static class SelectionSelfTest
             if (nativeInput) { Move(7); mouse_event(8, 0, 0, 0, UIntPtr.Zero); mouse_event(16, 0, 0, 0, UIntPtr.Zero); }
             else text.ContextMenu.IsOpen = true;
             await Task.Delay(100);
-            Check((nativeInput ? "right click" : "opening the menu") + " exposes a single Copy item without losing selection", text.ContextMenu.IsOpen && text.ContextMenu.Items.Count == 1 && text.SelectedText == "beta");
+            Check((nativeInput ? "right click" : "opening the menu") + " exposes a single Copy item without losing selection", text.ContextMenu.IsOpen && text.ContextMenu.Items.Count == 1 && text.LiteralSelectionText == "beta");
             var menu = (C.MenuItem)text.ContextMenu.Items[0]; copied = null;
             Check("the single menu command is enabled for selected text", Equals(menu.Header, "Copy") && menu.Command == ApplicationCommands.Copy && menu.CommandTarget == text && menu.IsEnabled);
             if (nativeInput) {
@@ -72,22 +72,22 @@ internal static class SelectionSelfTest
             } else { ApplicationCommands.Copy.Execute(null, text); text.ContextMenu.IsOpen = false; }
             await Task.Delay(80);
             Check("clicking the menu copies through the same text-only command", copied == "beta" && !text.ContextMenu.IsOpen);
-            text.Select(17, initial.Length - 17); var selection = text.SelectedText;
+            text.SelectLiteral(17, initial.Length - 17); var selection = text.LiteralSelectionText;
             ApplicationCommands.Copy.Execute(null, text);
             Check("multiline copy preserves spaces and line breaks without markup", copied == selection && copied.Contains("  ") && copied.Contains('\n') && !copied.Contains("<"));
             text.SelectAll(); text.ContextMenu.IsOpen = true; await Task.Delay(50);
             text.UpdateText(updated + "\nAnother increment");
             Check("open Copy menu keeps a stable text snapshot during streaming (open=" + text.ContextMenu.IsOpen + ")", text.Text == updated);
             text.ContextMenu.IsOpen = false; await Task.Delay(70);
-            Check("menu close applies deferred text while preserving the selected range", text.Text.EndsWith("Another increment") && text.SelectedText == updated);
+            Check("menu close applies deferred text while preserving the selected range", text.Text.EndsWith("Another increment") && text.LiteralSelectionText == updated);
             Check("message controls reject editing commands and expose no image data", text.IsReadOnly && !text.AllowDrop &&
                 !ApplicationCommands.Cut.CanExecute(null, text) && !ApplicationCommands.Paste.CanExecute(null, text));
-            text.Select(0, 0); copied = null;
+            text.SelectLiteral(0, 0); copied = null;
             Check("Copy is unavailable with no selection", !ApplicationCommands.Copy.CanExecute(null, text));
-            text.Select(0, 5); text.UpdateText("Changed prefix");
-            Check("a rewritten selected range clears selection instead of copying stale text", text.SelectionLength == 0);
+            text.SelectLiteral(0, 5); text.UpdateText("Changed prefix");
+            Check("a rewritten selected range clears selection instead of copying stale text", text.Selection.IsEmpty);
             text.SelectAll(); text.ReleaseText(); await Task.Delay(30);
-            Check("releasing a virtualized row drops text selection and menu", text.Text == "" && text.SelectionLength == 0 && !text.ContextMenu.IsOpen);
+            Check("releasing a virtualized row drops text selection and menu", text.Text == "" && text.Selection.IsEmpty && !text.ContextMenu.IsOpen);
         } finally {
             if (mouseDown) mouse_event(4, 0, 0, 0, UIntPtr.Zero);
             if (controlDown) keybd_event(0x11, 0, 2, UIntPtr.Zero);
@@ -100,7 +100,7 @@ internal static class SelectionSelfTest
         const string chatId = "12345678-1234-1234-1234-123456789abc";
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "selection-settings.json")); store.Save(new() { ConversationId = chatId });
-        var user = new UserConversation(browser, Path.Combine(directory, "selection-user.json"));
+        var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "selection-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 50; i++) user.Buffer.Add(new("selection-" + i, chatId, "Question " + i + "\nA second question line") {

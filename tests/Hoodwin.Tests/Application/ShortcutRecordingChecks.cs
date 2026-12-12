@@ -11,11 +11,13 @@ internal static partial class LauncherChecks
     {
         var saved = store.Load();
         using var probe = new OverlayHotkeys();
-        var spare = new HotkeySpec(7, (int)Keys.F24);
+        var probeChat = new HotkeySpec(4, (int)Keys.F22);
+        var probeCapture = new HotkeySpec(4, (int)Keys.F23);
+        var probeRegion = new HotkeySpec(4, (int)Keys.F24);
         bool IsRegistered(HotkeySpec key)
         {
-            bool occupied = probe.Configure(true, key, spare) != null;
-            probe.Configure(false, key, spare);
+            bool occupied = probe.Configure(true, key, probeChat, probeCapture, probeRegion) != null;
+            probe.Configure(false, key, probeChat, probeCapture, probeRegion);
             return occupied;
         }
         async Task Chord(C.Button button, Keys key, Action? afterKeyDown = null, Action? afterFirstModifier = null, Keys[]? modifiers = null)
@@ -108,7 +110,7 @@ internal static partial class LauncherChecks
             {
                 await ClickPreferenceAsync(form, view.ChatKey);
                 await Chord(view.ChatKey, Keys.F20, afterKeyDown: () =>
-                    check("A second fixture window owns the candidate before key release", otherWindow.Configure(true, occupied, new(7, (int)Keys.F21)) == null));
+                    check("A second fixture window owns the candidate before key release", otherWindow.Configure(true, occupied, new(7, (int)Keys.F21), new(7, (int)Keys.F22), new(7, (int)Keys.F23)) == null));
                 check("Windows registration failure leaves the prior file and all bindings active",
                     view.ShortcutMessage.Text.Contains("Cannot register") && store.Load().ChatHotkey == saved.AttachHotkey &&
                     IsRegistered(saved.AttachHotkey) && IsRegistered(saved.ChatHotkey) && IsRegistered(saved.ScreenshotHotkey) && IsRegistered(saved.RegionHotkey));

@@ -13,7 +13,8 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
     Task? _trimming;
     bool _disposed;
     public event Action? StatusChanged;
-    public string? Notice { get; private set; }
+    UiMessage? notice;
+    public string? Notice => notice?.ToString();
     public long ResidentBytes => _entries.Values.Sum(e => e.Image.ResidentBytes);
     public long Limit => _limit;
     public int Count => _entries.Count;
@@ -24,7 +25,8 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         public string Key = key;
         public ResponseImage Image = image;
         public ChatTurn Owner = owner;
-        public string? File, Error;
+        public string? File;
+        public UiMessage? Error;
         public bool Waiting;
         public LinkedListNode<Entry>? Node;
         public readonly HashSet<Lease> Views = [];
@@ -39,7 +41,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         bool released;
         internal Lease(HistoryImageCache cache, Entry entry, Action changed) { this.cache = cache; this.entry = entry; this.changed = changed; }
         public BitmapSource? Bitmap => released ? null : entry.Image.CachedBitmap;
-        public string? Error => entry.Error;
+        public string? Error => entry.Error?.ToString();
         public bool Waiting => entry.Waiting;
         public Task Ready => entry.Loading ?? Task.CompletedTask;
         internal void Notify() { if (!released) changed(); }
@@ -60,8 +62,8 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
     {
         var key = turn.Id + ":received:" + received.Id;
         if (_entries.TryGetValue(key, out var existing) && existing.Image.State == received.State &&
-            existing.Image.UnavailableReason == received.UnavailableReason) return existing.Image;
-        var image = new ResponseImage(received.Id, received.State, received.TakeHistoryBytes()) { UnavailableReason = received.UnavailableReason };
+            existing.Image.Notice == received.Notice && existing.Image.UnavailableReason == received.UnavailableReason) return existing.Image;
+        var image = new ResponseImage(received.Id, received.State, received.TakeHistoryBytes()) { UnavailableReason = received.UnavailableReason, Notice = received.Notice };
         image.SetDimensions(received.Width, received.Height);
         Register(key, image, turn);
         return image;
@@ -87,7 +89,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
     }
     public Lease Acquire(ResponseImage image, Action changed)
     {
-        if (_disposed || !_images.TryGetValue(image, out var entry)) throw new InvalidOperationException("Image is outside the active history session.");
+        if (_disposed || !_images.TryGetValue(image, out var entry)) throw UiMessage.Resource("ImageOtherSession").AsException(text => new InvalidOperationException(text));
         if (entry.Node != null) { _lru.Remove(entry.Node); _lru.AddLast(entry.Node); }
         var lease = new Lease(this, entry, changed); entry.Views.Add(lease); Start(entry); return lease;
     }
@@ -117,7 +119,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
             long additional = (bytes == null ? entry.EncodedLength : 0) + image.EstimatedDecodedBytes;
             if (!await MakeRoomAsync(additional, entry)) { entry.Waiting = true; Notify(entry); return; }
             if (bytes == null) {
-                if (entry.File == null) throw new IOException("No local copy of this image is available.");
+                if (entry.File == null) throw UiMessage.Resource("NoLocalImage").AsException(text => new IOException(text));
                 ReadCount++; bytes = await ReadEntryAsync(entry);
             }
             if (!Current(entry, epoch) || entry.Views.Count == 0 || entry.Image != image) return;
@@ -128,7 +130,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
             if (!Current(entry, epoch) || entry.Views.Count == 0 || entry.Image != image) return;
             image.Restore(bytes, bitmap); entry.Error = null; Notify(entry);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or ArgumentException) {
-            if (Current(entry, epoch)) { entry.Error = "Image could not be loaded. Retry."; Notify(entry); }
+            if (Current(entry, epoch)) { entry.Error = UiMessage.Resource("LoadImageRetry"); Notify(entry); }
         } finally { _worker.Release(); }
     }
     static void Notify(Entry entry) { foreach (var view in entry.Views.ToArray()) view.Notify(); }
@@ -143,7 +145,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
                 old.EncodedLength = old.Image.Bytes.LongLength;
                 try { old.File = await save(old.Image); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-                    Report("Temporary images could not be saved. The resident copy is retained; free disk space and retry history storage.");
+                    Report(UiMessage.Resource("TempImageFull"));
                     return false;
                 }
             }
@@ -151,7 +153,12 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         }
         return ResidentBytes + additional <= _limit;
     }
-    void Report(string? notice) { if (Notice != notice) { Notice = notice; StatusChanged?.Invoke(); } }
+    void Report(UiMessage? value)
+    {
+        if (Nullable.Equals(notice, value)) return;
+        notice = value;
+        StatusChanged?.Invoke();
+    }
     public Task TrimAsync(bool retry = false)
     {
         if (_disposed || (Notice != null && !retry)) return Task.CompletedTask;
@@ -163,7 +170,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
         await _worker.WaitAsync();
         try { if (retry) Report(null); if (!_disposed) await MakeRoomAsync(0); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) {
-            Report("Temporary images could not be saved. The resident copy is retained; retry history storage.");
+            Report(UiMessage.Resource("TempImageFailed"));
         } finally { _worker.Release(); }
         WakeWaiting();
     }
@@ -181,7 +188,7 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
             if (image.State != "ready") return null;
             if (image.Bytes != null) return image.Bytes;
             if (!_images.TryGetValue(image, out var entry) || entry.File == null)
-                throw new IOException("An image has no local copy to save.");
+                throw UiMessage.Resource("NoImageToSave").AsException(text => new IOException(text));
             return await ReadEntryAsync(entry);
         } finally { _worker.Release(); }
     }
@@ -193,22 +200,28 @@ internal sealed class HistoryImageCache(Func<ResponseImage, Task<string>> save, 
             foreach (var entry in _entries.Values.Where(e => e.Owner == turn).ToArray()) {
                 if (entry.Image.ArchiveFile == null && entry.File != null && deleteTemporary != null)
                     await deleteTemporary(entry.File);
-                RemoveEntry(entry, "This history entry was removed.");
+                RemoveEntry(entry, UiMessage.Resource("HistoryRemoved"));
             }
         } finally { _worker.Release(); }
     }
-    public async Task ResetAsync(ChatTurn? pending = null, bool dispose = false)
+    public async Task ResetAsync(ChatTurn? pending = null, bool dispose = false, Func<HashSet<string>, Task>? releaseFiles = null)
     {
         _generation++; _disposed |= dispose;
         await _worker.WaitAsync();
         try {
             foreach (var entry in _entries.Values.Where(e => e.Owner != pending).ToArray()) {
-                RemoveEntry(entry, "This history session has ended.");
+                RemoveEntry(entry, UiMessage.Resource("HistoryEnded"));
+            }
+            if (releaseFiles != null) {
+                var retained = _entries.Values.Where(e => e.Owner == pending && e.Image.ArchiveFile == null)
+                    .Select(e => e.File).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                // A late reply image may spill as soon as the worker is released.
+                await releaseFiles(retained);
             }
             Report(null);
         } finally { _worker.Release(); }
     }
-    void RemoveEntry(Entry entry, string reason)
+    void RemoveEntry(Entry entry, UiMessage reason)
     {
         entry.Image.ReleaseResident();
         _images.Remove(entry.Image);

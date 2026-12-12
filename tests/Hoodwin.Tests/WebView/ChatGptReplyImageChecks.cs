@@ -21,6 +21,12 @@ internal static class ChatGptReplyImageChecks
             Requests.Add(uri.AbsoluteUri);
             if (uri.Host != MediaHost || request.Headers.Authorization != null || request.Headers.Contains("Cookie"))
                 throw new InvalidOperationException("Unexpected public image request.");
+            if (!request.Headers.UserAgent.Any(value => value.Product?.Name == "Hoodwin") ||
+                !request.Headers.UserAgent.Any(value => value.Comment == "(https://github.com/VulpineDen/Hoodwin)"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            if (uri.AbsolutePath == "/redirect.png")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) {
+                    Headers = { Location = new("/direct.png", UriKind.Relative) } });
             if (uri.AbsolutePath != "/direct.png") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
                 Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(folder, "direct.png"))) });
@@ -77,9 +83,9 @@ internal static class ChatGptReplyImageChecks
             ");setTimeout(()=>document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize(reply[later..]) + "),900)}");
         var server = new MediaServer(media);
         using var client = new HttpClient(server);
-        var journal = Path.Combine(directory, "reply-image-history", "journal.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(journal)!);
-        using (var feed = new UserConversation(host, journal, imageClient: client))
+        var fixtureDirectory = Path.Combine(directory, "reply-image-history");
+        var profile = TestProfile.Create(fixtureDirectory);
+        using (var feed = new UserConversation(host, profile, imageClient: client))
         {
             await feed.SendAsync(chat, Prompt, token, new HistoryOrigin("ChatGPT Web", Game: "Image check"));
             var turn = feed.History.Single();
@@ -101,7 +107,7 @@ internal static class ChatGptReplyImageChecks
             await CheckChatAndViewer(feed, directory, 1, check, Link);
         }
         var reads = server.Requests.Count;
-        var restoreReport = Path.Combine(Path.GetDirectoryName(journal)!, "restart");
+        var restoreReport = Path.Combine(fixtureDirectory, "restart");
         var launch = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden };
         if (Path.GetFileNameWithoutExtension(launch.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
@@ -124,6 +130,13 @@ internal static class ChatGptReplyImageChecks
             resolved?.Text == markdown && resolved.Images is [{ State: "ready", Width: 18, Height: 14 }, var second] &&
             second == native && server.Requests.Skip(reads).SequenceEqual([$"https://{MediaHost}/direct.png"]));
 
+        reads = server.Requests.Count;
+        await PublicReplyImages.ResolveAsync(new($"![Fox](https://{MediaHost}/redirect.png)", [], true, true),
+            CodexProvider.Local, response => resolved = response, token, client);
+        check("A Codex web image satisfies the Hoodwin User-Agent requirement at both redirect hops",
+            resolved?.Images is [{ State: "ready", Width: 18, Height: 14 }] && server.Requests.Skip(reads)
+                .SequenceEqual([$"https://{MediaHost}/redirect.png", $"https://{MediaHost}/direct.png"]));
+
         var gatewayMessage = JsonSerializer.SerializeToElement(new { role = "assistant", content = new object[] {
             new { type = "text", text = "Gallery\nMEDIA:/workspace/generated-picture.png" },
             new { type = "image", artifactId = "generated" },
@@ -144,9 +157,9 @@ internal static class ChatGptReplyImageChecks
 
     internal static async Task RestoreAsync(string directory, Action<string, bool> check)
     {
-        var journal = Path.Combine(Path.GetDirectoryName(directory)!, "journal.json");
+        var profile = TestProfile.Create(Path.GetDirectoryName(directory)!);
         var fake = new Stage3SelfTest.FakeBrowser();
-        using var feed = new UserConversation(fake, journal);
+        using var feed = new UserConversation(fake, profile);
         await feed.BeginSessionAsync();
         var turn = feed.History.Single();
         await feed.Buffer.LoadTextAsync(turn, CancellationToken.None);

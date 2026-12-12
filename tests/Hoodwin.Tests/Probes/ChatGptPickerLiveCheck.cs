@@ -22,8 +22,9 @@ internal static class ChatGptPickerLiveCheck
         using var host = new SetupBrowser(profile);
         var inert = new LifecycleSelfTest.FakeBrowser();
         var providers = new ProviderCatalog(new ChatGptProvider(inert, inert, host.CreateSibling));
-        using var controller = new SetupController(providers, store, manageLifecycle: true);
-        using var form = new LauncherForm(controller, () => { }) { Opacity = 0, ShowInTaskbar = false };
+        using var controller = new SetupController(providers, store);
+        using var formShortcuts = new OverlayHotkeys();
+        using var form = new LauncherForm(controller, () => { }, hotkeys: formShortcuts) { Opacity = 0, ShowInTaskbar = false };
         form.Show();
         try
         {
@@ -54,8 +55,9 @@ internal static class ChatGptPickerLiveCheck
         var providers = new ProviderCatalog(web, new HermesProvider(new HermesAccess(directory, gateway.Handler())));
         var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
         settings.Save(new() { LastHermesUrl = gateway.Url.AbsoluteUri });
-        using var controller = new SetupController(providers, settings, manageLifecycle: true);
-        using var form = new LauncherForm(controller, () => { }) { Opacity = 0, ShowInTaskbar = false };
+        using var controller = new SetupController(providers, settings);
+        using var formShortcuts = new OverlayHotkeys();
+        using var form = new LauncherForm(controller, () => { }, hotkeys: formShortcuts) { Opacity = 0, ShowInTaskbar = false };
         form.Show();
         var view = (LauncherView)form.Controls.OfType<ElementHost>().Single().Child;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(110));

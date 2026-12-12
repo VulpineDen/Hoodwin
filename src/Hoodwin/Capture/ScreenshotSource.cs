@@ -17,12 +17,12 @@ internal sealed class ScreenshotSource
     internal ScreenshotSource Crop(Rectangle rect)
     {
         if (rect.Width < RegionDrag.MinimumEdgePixels || rect.Height < RegionDrag.MinimumEdgePixels)
-            throw new ArgumentException("Invalid screenshot region.", nameof(rect));
+            throw UiMessage.Resource("InvalidRegion").AsException(text => new ArgumentException(text, nameof(rect)));
         if (hdr != null) return new(hdr.Crop(rect), "region");
         using var stream = new MemoryStream(sdr!.Bytes, false);
         using var pixels = new Bitmap(stream);
         if (!new Rectangle(Point.Empty, pixels.Size).Contains(rect))
-            throw new ArgumentException("Invalid screenshot region.", nameof(rect));
+            throw UiMessage.Resource("InvalidRegion").AsException(text => new ArgumentException(text, nameof(rect)));
         using var crop = pixels.Clone(rect, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
         return new(ScreenshotEncoding.SelectionSource(crop), "region");
     }

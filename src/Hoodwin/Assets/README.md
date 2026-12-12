@@ -12,15 +12,20 @@ to three times their respective reference sizes.
 It includes 32-bit frames at 16, 20, 24, 28, 32, 40, 48, 64, 96, 128 and
 256 pixels. All build inputs are in this directory.
 
+`ko-fi-button.png` is the transparent 540 × 132 pixel raster of the [README
+badge](../../../assets/readme/ko-fi-button.svg). About displays it at 180 × 44
+device-independent pixels and opens the same Hoodwin Ko-fi page.
+
 ## Provider icons
 
 The desktop provider selector embeds the publisher artwork for each product.
+The ChatGPT and Codex marks belong to OpenAI.
 
 | Asset | Publisher source |
 | --- | --- |
 | `provider-chatgpt.png` | Lossless PNG encoding of the [ChatGPT touch icon](https://cdn.oaistatic.com/assets/apple-touch-icon-mz9nytnj.webp) from OpenAI. |
 | `provider-codex.png` | OpenAI Windows package `OpenAI.Codex` 26.1120.6357.0, `webview/assets/codex-app-ga-logo.dfddfb85d7.png` inside the application archive. |
-| `provider-hermes.png` | [Hermes Agent website icon](https://github.com/NousResearch/hermes-agent/blob/main/website/static/img/apple-touch-icon.png) from Nous Research. |
+| `provider-hermes.png` | [Hermes Agent website icon](https://github.com/NousResearch/hermes-agent/blob/1e801ff623d4ddb31601cfe4ed8354b563ae9d8e/website/static/img/apple-touch-icon.png) from Nous Research. |
 | `provider-openclaw.png` | [OpenClaw Control UI icon](https://github.com/openclaw/openclaw/blob/main/ui/public/apple-touch-icon.png) from OpenClaw. |
 
 ## Image-loading fox

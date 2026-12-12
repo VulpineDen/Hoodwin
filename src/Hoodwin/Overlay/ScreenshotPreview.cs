@@ -25,12 +25,12 @@ internal sealed class ScreenshotPreview : W.Window
 
     readonly C.Image image = new() { Stretch = M.Stretch.Uniform };
     readonly C.TextBlock status = new() { Foreground = OverlayChrome.SecondaryText, TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Right, FontSize = MetadataFontSizeDip, VerticalAlignment = W.VerticalAlignment.Center };
-    readonly C.Button attach = new() { Content = "Attach to chat · Enter", Padding = AttachButtonPadding, HorizontalAlignment = W.HorizontalAlignment.Center };
+    readonly C.Button attach = new() { Padding = AttachButtonPadding, HorizontalAlignment = W.HorizontalAlignment.Center };
     readonly C.Button cancel = new() { Content = "Cancel · Esc", Padding = OverlayChrome.CompactButtonPadding };
-    readonly C.CheckBox correction = new() { Content = "HDR correction", VerticalAlignment = W.VerticalAlignment.Center, Margin = CorrectionOptionMargin };
-    readonly C.ContentPresenter heading = new() { Content = "Screenshot preview" };
+    readonly C.CheckBox correction = new() { Content = UiLanguage.Get("Hdr"), VerticalAlignment = W.VerticalAlignment.Center, Margin = CorrectionOptionMargin };
+    readonly C.ContentPresenter heading = new() { Content = UiLanguage.Get("Preview") };
     readonly C.TextBlock loading = new() { TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Center, Margin = LoadingTextMargin };
-    readonly C.Button retry = new() { Content = "Retry image", HorizontalAlignment = W.HorizontalAlignment.Center };
+    readonly C.Button retry = new() { Content = UiLanguage.Get("RetryImage"), HorizontalAlignment = W.HorizontalAlignment.Center };
     readonly C.StackPanel pending = new() { VerticalAlignment = W.VerticalAlignment.Center, Visibility = W.Visibility.Collapsed };
     ScreenshotDraft? draft;
     ResponseImage? viewedImage;
@@ -51,8 +51,11 @@ internal sealed class ScreenshotPreview : W.Window
     public event Action<bool>? CorrectionRequested;
     public ScreenshotPreview()
     {
+        UiLanguage.Current.Changed += LocalizeControls;
+        Closed += (_, _) => UiLanguage.Current.Changed -= LocalizeControls;
+        LocalizeControls();
         const int minImageFrameHeightDip = 40;
-        Title = "Hoodwin screenshot"; Width = InitialWidthDip; Height = InitialHeightDip;
+        Width = InitialWidthDip; Height = InitialHeightDip;
         WindowStyle = W.WindowStyle.None; ResizeMode = W.ResizeMode.NoResize;
         AllowsTransparency = true; Background = M.Brushes.Transparent; ShowInTaskbar = false;
         SourceInitialized += (_, _) => Native.ExcludeFromTaskSwitcher(Handle);
@@ -136,7 +139,7 @@ internal sealed class ScreenshotPreview : W.Window
         // A hidden layered HWND retains its painted bitmap even after Image.Source
         // changes. Keep that surface clipped until the current image/fox is submitted.
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        Native.ClipUntilPresented(handle, "image preview");
+        Native.ClipUntilPresented(handle, UiMessage.Resource("DisplayPreview"));
         preparingNativeShow = true; preparedFrame = null; presentationVersion++;
         ApplyPlacement(handle);
         base.Show();
@@ -168,7 +171,7 @@ internal sealed class ScreenshotPreview : W.Window
     }
     internal bool HandleKey(I.Key key, I.ModifierKeys modifiers, bool repeat = false)
     {
-        if (key == I.Key.Escape) { if (!repeat) CancelRequested?.Invoke(); return true; }
+        if (key == I.Key.Escape) { CancelRequested?.Invoke(); return true; }
         if (key != I.Key.Enter) return false;
         if (!ViewingHistory && modifiers == I.ModifierKeys.None && !repeat && attach.IsEnabled) AttachRequested?.Invoke(true);
         return true;
@@ -182,9 +185,14 @@ internal sealed class ScreenshotPreview : W.Window
         using var stream = new MemoryStream(value.Image.Bytes, false);
         var bitmap = new BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze();
         image.Source = bitmap;
+        UpdateSummary(value, bitmap);
+    }
+
+    void UpdateSummary(ScreenshotDraft value, BitmapSource bitmap)
+    {
         imageSummary = (value.Image.Mime == "image/jpeg" ? "JPEG" : "PNG") + $" · {bitmap.PixelWidth} × {bitmap.PixelHeight} · " +
             (value.Image.Bytes.Length / BytesPerMiB).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MiB" +
-            (value.Image.Resized ? " · Reduced resolution to fit the upload limit" : "");
+            (value.Image.Resized ? " · " + UiLanguage.Get("ReducedResolution") : "");
         status.Text = imageSummary;
     }
     public void SetHistoryImage(ResponseImage value, HistoryImageCache cache)
@@ -202,11 +210,21 @@ internal sealed class ScreenshotPreview : W.Window
         await lease.Ready;
         return imageLease == lease && lease.Bitmap != null;
     }
+    void LocalizeControls()
+    {
+        SetViewingMode(ViewingHistory);
+        attach.Content = UiLanguage.Get("AttachChat") + " · Enter";
+        correction.Content = UiLanguage.Get("Hdr");
+        retry.Content = UiLanguage.Get("RetryImage");
+        if (ViewingHistory) RefreshHistoryImage();
+        else if (draft != null && image.Source is BitmapSource bitmap) UpdateSummary(draft, bitmap);
+    }
+
     void SetViewingMode(bool viewing)
     {
-        Title = viewing ? "Hoodwin image" : "Hoodwin screenshot";
-        heading.Content = viewing ? "Image preview" : "Screenshot preview";
-        cancel.Content = viewing ? "Close · Esc" : "Cancel · Esc";
+        Title = UiLanguage.Get(viewing ? "ImageTitle" : "ShotTitle");
+        heading.Content = viewing ? UiLanguage.Get("ImagePreview") : UiLanguage.Get("Preview");
+        cancel.Content = UiLanguage.Get(viewing ? "Close" : "Cancel") + " · Esc";
         attach.Visibility = correction.Visibility = viewing ? W.Visibility.Collapsed : W.Visibility.Visible;
     }
     void RefreshHistoryImage()
@@ -214,14 +232,14 @@ internal sealed class ScreenshotPreview : W.Window
         if (viewedImage is not { } selected) return;
         image.Source = imageLease?.Bitmap;
         pending.Visibility = image.Source == null ? W.Visibility.Visible : W.Visibility.Collapsed;
-        loading.Text = imageLease?.Error ?? (imageLease?.Waiting == true ? "Waiting for image cache space…" : "Loading image…");
+        loading.Text = imageLease?.Error ?? (imageLease?.Waiting == true ? UiLanguage.Get("WaitCache") : UiLanguage.Get("LoadingImage"));
         retry.Visibility = imageLease?.Error != null ? W.Visibility.Visible : W.Visibility.Collapsed;
         // Use the history cache's bounded decoded pixels; never decode a second full-size copy.
         var bytes = selected.Bytes;
         const int previewPngPrefixBytes = 4;
         string format = bytes != null && bytes.Length >= ImageFileSignatures.Png.Length &&
             bytes.AsSpan().StartsWith(ImageFileSignatures.Png[..previewPngPrefixBytes]) ? "PNG" :
-            bytes.AsSpan().StartsWith(ImageFileSignatures.Jpeg) ? "JPEG" : "Image";
+            bytes.AsSpan().StartsWith(ImageFileSignatures.Jpeg) ? "JPEG" : UiLanguage.Get("Image");
         long length = bytes?.LongLength ?? selected.EncodedLength;
         status.Text = format + (selected.PixelWidth > 0 ? $" · {selected.PixelWidth} × {selected.PixelHeight}" : "") +
             (length > 0 ? " · " + (length / BytesPerMiB).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MiB" : "");
@@ -243,7 +261,7 @@ internal sealed class ScreenshotPreview : W.Window
         if (ViewingHistory) return;
         updatingCorrection = true; correction.IsChecked = enabled; updatingCorrection = false;
         correction.IsEnabled = !processing && draft?.Source != null;
-        if (processing) { attach.IsEnabled = false; status.Text = imageSummary + "\nUpdating screenshot…"; }
+        if (processing) { attach.IsEnabled = false; status.Text = imageSummary + "\n" + UiLanguage.Get("UpdatingShot"); }
     }
     public void FocusActions()
     {

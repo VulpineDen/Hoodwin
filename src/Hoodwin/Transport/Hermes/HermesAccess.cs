@@ -7,19 +7,19 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-internal sealed class HermesSignInRequired(string? mediaReason = null) : IOException("Sign in to this Hermes Webapp.")
+internal sealed class HermesSignInRequired(ImageNotice? mediaReason = null) : IOException(UiLanguage.Get("HermesLoginNeeded"))
 {
-    internal string? MediaReason { get; } = mediaReason;
+    internal ImageNotice? MediaReason { get; } = mediaReason;
 }
-internal sealed class HermesMediaFailure(string message) : IOException(message)
+internal sealed class HermesMediaFailure(ImageNotice notice) : IOException(notice.Render())
 {
-    internal const string TooLarge = "This image exceeds Hoodwin’s download limit.";
+    internal ImageNotice Notice => notice;
+    internal static readonly ImageNotice TooLarge = new("ImageOversize");
 
 }
 internal sealed class HermesAccess(string directory, HttpMessageHandler? handler = null) : IDisposable
 {
     internal const string Protocol = "hermes-gateway-v1";
-    internal const string AddressGuidance = "Enter a loopback HTTP or HTTPS Webapp URL. Remote connections require HTTPS.";
     const int JsonEnvelopeAllowanceBytes = 1024;
     const int MaxWebappJsonBytes = ResponseMedia.MaxBase64Characters + JsonEnvelopeAllowanceBytes;
     const int MaxMediaErrorBytes = 4096;
@@ -92,7 +92,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         core.NavigationCompleted += (_, args) =>
         {
             if (args.IsSuccess) loaded.TrySetResult();
-            else loaded.TrySetException(new IOException("Could not open the Hermes sign-in context."));
+            else loaded.TrySetException(UiMessage.Resource("HermesContextFailed").AsException(text => new IOException(text)));
         };
         core.WebMessageReceived += (_, args) =>
         {
@@ -132,9 +132,9 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             """;
         await core.ExecuteScriptAsync(script).WaitAsync(token);
         var reply = await result.Task.WaitAsync(token);
-        if (reply.Flag("redirect")) throw new HermesSignInRequired("Hermes redirected the image request.");
+        if (reply.Flag("redirect")) throw new HermesSignInRequired(new("HermesRedirectImage"));
         if (media && reply.Flag("tooLarge")) throw new HermesMediaFailure(HermesMediaFailure.TooLarge);
-        if (reply.Number("status") is not long status || reply.Flag("failed")) throw new IOException("Could not read the Hermes Webapp response. Check the URL and certificate.");
+        if (reply.Number("status") is not long status || reply.Flag("failed")) throw UiMessage.Resource("HermesCertificate").AsException(text => new IOException(text));
         CheckStatus((HttpStatusCode)status, media, reply.Member("body"));
         return reply.GetProperty("body");
     }
@@ -149,7 +149,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
         if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or >= HttpStatusCode.MultipleChoices and < HttpStatusCode.BadRequest)
             throw new HermesSignInRequired(reason);
         if (reason != null) throw new HermesMediaFailure(reason);
-        throw new IOException($"Hermes Webapp returned HTTP {(int)status}. Check the URL and Webapp version.");
+        throw UiMessage.Resource("HermesHttpStatus", (int)status).AsException(text => new IOException(text));
     }
 
     async Task<JsonElement> ReadResponseAsync(HttpRequestMessage message, CancellationToken token, bool media = false)
@@ -180,7 +180,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
     static async Task<JsonElement> ReadJsonAsync(Stream content, CancellationToken token)
     {
         try { return await JsonSerializer.DeserializeAsync<JsonElement>(content, cancellationToken: token); }
-        catch (JsonException) { throw new IOException("This address did not return the expected Hermes Gateway Webapp response."); }
+        catch (JsonException) { throw UiMessage.Resource("HermesWrongEndpoint").AsException(text => new IOException(text)); }
     }
 
     internal async Task<JsonElement> ProfileModelAsync(Uri endpoint, string profile, CancellationToken token)
@@ -199,7 +199,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
     {
         var reply = await ReadAsync(endpoint, HttpMethod.Post, "api/webapp/socket-ticket?socket=gateway", token);
         if (reply.Field("ticket") is not { Length: > 0 } ticket || !ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
-            throw new IOException("Hermes did not issue a Webapp socket ticket.");
+            throw UiMessage.Resource("HermesNoTicket").AsException(text => new IOException(text));
         return ticket;
     }
 
@@ -215,7 +215,7 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
             socket.Options.SetRequestHeader("Origin", endpoint.GetLeftPart(UriPartial.Authority));
             var url = new UriBuilder(new Uri(endpoint, "api/ws?native_dial=browser")) { Scheme = endpoint.Scheme == "https" ? "wss" : "ws", Port = endpoint.Port };
             await socket.ConnectAsync(url.Uri, http, token);
-            if (socket.SubProtocol != Protocol) throw new IOException("The endpoint did not negotiate the Hermes Gateway protocol.");
+            if (socket.SubProtocol != Protocol) throw UiMessage.Resource("HermesProtocol").AsException(text => new IOException(text));
             return socket;
         }
         catch { socket.Dispose(); throw; }
@@ -225,16 +225,16 @@ internal sealed class HermesAccess(string directory, HttpMessageHandler? handler
     {
         if (!Uri.TryCreate(link, UriKind.Absolute, out var launch) || !endpoint.IsLoopback ||
             launch.GetLeftPart(UriPartial.Path) != new Uri(endpoint, "webapp/launch").AbsoluteUri ||
-            launch.Query.Length != 0) throw new IOException("Paste a fresh launch link for the selected loopback Webapp.");
+            launch.Query.Length != 0) throw UiMessage.Resource("HermesLocalLink").AsException(text => new IOException(text));
         var ticket = System.Web.HttpUtility.ParseQueryString(launch.Fragment.TrimStart('#'))["ticket"];
         const int LaunchTicketCharacters = 43;
         if (ticket?.Length != LaunchTicketCharacters || !ticket.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
-            throw new IOException("The Hermes launch link is incomplete.");
+            throw UiMessage.Resource("NoHermesLink").AsException(text => new IOException(text));
         using var message = Request(endpoint, HttpMethod.Post, "webapp/window-session");
         message.Headers.Add("X-Hermes-Window-Ticket", ticket);
         var reply = await ReadResponseAsync(message, token);
         if (reply.Field("token") is not { Length: LaunchTicketCharacters } grant || !grant.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'))
-            throw new IOException("Hermes did not confirm the launch link.");
+            throw UiMessage.Resource("HermesLinkUnconfirmed").AsException(text => new IOException(text));
         Directory.CreateDirectory(Folder(endpoint));
         var file = GrantPath(endpoint);
         var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(grant), Encoding.UTF8.GetBytes(endpoint.AbsoluteUri), DataProtectionScope.CurrentUser);

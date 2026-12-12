@@ -82,8 +82,10 @@ internal static class Stage4SelfTest
         Check("completion alone never creates a popup", View() == null);
 
         var browser = new Stage3SelfTest.FakeBrowser();
+        var connection = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "fixture-game") };
         var store = new SettingsStore(Path.Combine(directory, "stage4-settings.json"));
+        Check("new settings show response notifications for seven seconds", store.Load().ResponseNotificationSeconds == 7);
         Check("new settings place the popup at bottom right", store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
         Check("new settings animate response popups", store.Load().AnimateResponsePopup);
         // Existing settings without the new property must retain a valid default.
@@ -91,9 +93,9 @@ internal static class Stage4SelfTest
         Check("legacy settings default to twelve seconds", store.Load().ResponseNotificationSeconds == 12);
         Check("upgraded profiles animate response popups", store.Load().AnimateResponsePopup);
         Check("legacy settings place the popup at bottom right", store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
-        var conversation = new UserConversation(browser, Path.Combine(directory, "stage4-user.json"));
-        using var controller = ControllerFixture.Create(browser, store,
-            services: new ServiceCoordinator(browser, Path.Combine(directory, "stage4-service.json")),
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "stage4-user")));
+        using var controller = ControllerFixture.Create(connection, store, gameplayBrowser: browser,
+            services: new ServiceCoordinator(connection, Path.Combine(directory, "stage4-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "stage4-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
         controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, false, 25);
@@ -125,7 +127,7 @@ internal static class Stage4SelfTest
             chat.Show(); Observe();
             Check("opening chat retains active receipt and draft", shown == null && controller.Busy && conversation.Draft.Contains("second line"));
             var writingTurn = conversation.History.Single();
-            notification.Present(writingTurn, true, "F9", 1920, 1080, "Other agent");
+            notification.Present(writingTurn, true, "F9", 1920, 1080, "Other agent", conversation.Buffer);
             notification.Show(); notification.UpdateLayout(); chat.UpdateLayout();
             string writing = (writingTurn.AgentName ?? controller.AgentName) + " is writing…";
             bool ShowsWriting(System.Windows.DependencyObject window) => MemorySelfTest.Visuals(window)
@@ -139,15 +141,17 @@ internal static class Stage4SelfTest
             controller.SetOverlay(true);
             Check("On resumes current partial response", shown == conversation.History.Single());
             browser.Release.TrySetResult(true); await sending;
-            Check("completed response shares history without new send or handshake", shown?.Complete == true && browser.Sends == 1 && browser.Services == 2 && conversation.Draft.Contains("second line"));
+            Check("completed response shares history without new send or handshake", shown?.Complete == true && browser.Sends == 1 && browser.Services == 0 && connection.Services == 1 && conversation.Draft.Contains("second line"));
 
             var foreground = Native.GetForegroundWindow();
-            notification.Present(new ChatTurn("first-markdown", Chat, "Question") { Response = "Я", ResponseMarkdown = true },
-                true, "F9", 1920, 1080);
+            using var layoutBuffer = new HistoryBuffer(Path.Combine(directory, "popup-layout-buffer"));
+            var firstMarkdown = new ChatTurn("first-markdown", Chat, "Question") { Response = "Я", ResponseMarkdown = true };
+            layoutBuffer.Add(firstMarkdown);
+            notification.Present(firstMarkdown, true, "F9", 1920, 1080, AgentIdentity.Fallback, layoutBuffer);
             notification.Show(); notification.UpdateLayout();
             Check("the first Markdown character is present on initial layout",
                 MemorySelfTest.Visuals(notification).OfType<RichResponseText>().Single().Text == "Я");
-            notification.Present(shown!, false, "Ctrl+Alt+F9", 1920, 1080);
+            notification.Present(shown!, false, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, conversation.Buffer);
             await Task.Delay(40); notification.UpdateLayout();
             var styles = Native.GetWindowLong(notification.Handle, -20);
             Check("response window preserves focus and native passthrough styles", Native.GetForegroundWindow() == foreground && (styles & 0x08000020) == 0x08000020 &&
@@ -155,11 +159,12 @@ internal static class Stage4SelfTest
             Render(notification, Path.Combine(directory, "stage4-response-short.png"));
             double shortHeight = notification.Height;
             var longTurn = new ChatTurn("layout", Chat, "Long response") { Response = string.Join("\n", Enumerable.Range(1, 80).Select(i => $"Step {i}: Preserve the current response and continue playing. Unicode: Привет — 世界.")) };
-            notification.Present(longTurn, true, "Ctrl+Alt+F9", 1920, 1080);
+            layoutBuffer.Add(longTurn);
+            notification.Present(longTurn, true, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, layoutBuffer);
             await Task.Delay(40); notification.UpdateLayout();
             Check("long text grows to bounded height and follows latest text", notification.Height > shortHeight && notification.Height <= 480 && notification.ShowingTail);
             Render(notification, Path.Combine(directory, "stage4-response-long.png"));
-            notification.Present(longTurn, false, "Ctrl+Alt+F9", 640, 480);
+            notification.Present(longTurn, false, "Ctrl+Alt+F9", 640, 480, AgentIdentity.Fallback, layoutBuffer);
             await Task.Delay(40); notification.UpdateLayout();
             Check("small screen bounds contain long response", notification.Width <= 592 && notification.Height <= 264 && notification.ShowingTail);
             Render(notification, Path.Combine(directory, "stage4-response-small.png"));
@@ -170,9 +175,16 @@ internal static class Stage4SelfTest
             shown.ResponseImages = [new("ready", "ready", mediaStream.ToArray()), new("failed", "unavailable")];
             conversation.Buffer.Images.Observe(shown);
             conversation.Draft += " "; // Notify the existing chat view.
-            notification.Present(shown, false, "Ctrl+Alt+F9", 1920, 1080);
-            await Task.Delay(40); notification.UpdateLayout();
-            Check("media presentation preserves decoded pixels and bounded notification", shown.ResponseImages[0].Bitmap != null && notification.Height <= 480);
+            notification.Present(shown, false, "Ctrl+Alt+F9", 1920, 1080, AgentIdentity.Fallback, conversation.Buffer);
+            var mediaSlot = MemorySelfTest.Visuals(notification).OfType<HistoryImageSlot>().First();
+            for (int attempt = 0; attempt < 200 && !mediaSlot.ShowingImage; attempt++) {
+                notification.UpdateLayout();
+                await Task.Delay(10);
+            }
+            var lease = (HistoryImageCache.Lease?)typeof(HistoryImageSlot).GetField("lease", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(mediaSlot);
+            Check("the visible popup holds a turn pin and the cached image lease",
+                lease?.Bitmap != null && typeof(ResponseToast).GetField("historyPin", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(notification) != null);
+            Check("media presentation preserves decoded pixels and bounded notification", mediaSlot.ShowingImage && notification.Height <= 480);
             Render(notification, Path.Combine(directory, "incoming-notification.png"));
             var mediaRender = new RenderTargetBitmap((int)notification.ActualWidth, (int)notification.ActualHeight, 96, 96, PixelFormats.Pbgra32);
             mediaRender.Render(notification); var mediaPixel = new byte[4];
@@ -180,6 +192,8 @@ internal static class Stage4SelfTest
             Check("notification actually renders received image after long-answer scrolling", mediaPixel[0] == 237 && mediaPixel[1] == 149 && mediaPixel[2] == 100);
             chat.Show(); chat.UpdateLayout(); Render(chat, Path.Combine(directory, "incoming-chat.png")); chat.Hide();
             notification.Hide();
+            Check("hiding the popup releases its image lease and turn pin", lease != null && lease.Bitmap == null &&
+                typeof(ResponseToast).GetField("historyPin", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(notification) == null);
 
             browser.Pause = false; browser.Interrupt = true;
             await controller.SendTextAsync("Recover this"); now += 600; Observe();
@@ -188,16 +202,16 @@ internal static class Stage4SelfTest
                 shown is { Complete: false, Response: "First increment", Activity.Kind: AgentActivity.Waiting } &&
                 conversation.Pending != null && controller.State == ConnectionState.ServiceError);
             var interrupted = shown; int sends = browser.Sends, calls = browser.UserCalls;
-            browser.Interrupt = false; await controller.RefreshAsync();
+            browser.Interrupt = false; await controller.ReconnectAsync();
             Check("Reconnect retires the interrupted notification without reading or resending its response",
                 shown == null && interrupted is { Complete: false } && conversation.Pending == null &&
                 !controller.GameReady && controller.Games?.Current == null && controller.LastRecoveryRecord != null &&
-                browser.UserCalls == calls && browser.Sends == sends && browser.Services == 2);
+                browser.UserCalls == calls && browser.Sends == sends && browser.Services == 0 && connection.Services == 2);
         } finally {
             conversation.Changed -= Observe; controller.Changed -= Observe; chat.Close(); notification.Close();
         }
         // Exercise the actual owner using only fixture windows from this test process.
-        await PopupMotionChecks.RunAsync(Check);
+        await PopupMotionChecks.RunAsync(directory, Check);
         await controller.AttachAsync(processes.Process);
         // Seed attachment after capture: production capture intentionally rejects our own HWND.
         controller.SetHotkeys(new(7, (int)Keys.F21), new(7, (int)Keys.F22), false);
@@ -221,12 +235,12 @@ internal static class Stage4SelfTest
         for (int i = 0; i < 200 && !ownerResponse.IsVisible; i++) await Task.Delay(10);
         Check($"owner displays stream on foreground target without taking focus (game foreground={Native.GetForegroundWindow() == game.Handle}, " +
             $"response visible={ownerResponse.IsVisible})", ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
-        Call("Notify", "Synthetic in-game notice", 2);
+        Call("Notify", Hoodwin.Tests.TestProgram.OverlayNotice("Synthetic in-game notice"), 2);
         var client = Native.ClientBounds(game.Handle)!.Value;
         Check("owner places both notices inside the full attached client before reveal",
             ownerStatus.IsVisible && Native.WindowBounds(ownerStatus.Handle) is { } statusFrame && client.Contains(statusFrame) &&
             Native.WindowBounds(ownerResponse.Handle) is { } responseFrame && client.Contains(responseFrame));
-        var preferences = new Hoodwin.Desktop.PreferencesView(controller, () => { });
+        var preferences = new Hoodwin.Desktop.PreferencesView(controller, () => { }, owner.Shortcuts);
         try {
             preferences.OverlayTab.IsSelected = true;
             var group = (System.Windows.Controls.StackPanel)preferences.AutoScroll.Parent;
@@ -249,7 +263,7 @@ internal static class Stage4SelfTest
             var gameBefore = controller.Games!.Current;
             var pendingBefore = conversation.Pending;
             var windowBefore = ownerResponse.Handle;
-            int callsBefore = browser.Services;
+            int callsBefore = connection.Services;
             int sendsBefore = browser.Sends;
             selector.SelectedItem = choices.Single(choice => choice.Tag is ResponsePopupPosition.BottomLeft);
             Check("Preferences moves an active response to the left without reconnecting or reattaching",
@@ -257,7 +271,7 @@ internal static class Stage4SelfTest
                 ownerResponse.IsVisible && ownerResponse.Handle == windowBefore && Native.GetForegroundWindow() == game.Handle &&
                 store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomLeft && pendingBefore != null &&
                 conversation.Pending == pendingBefore && controller.Busy && controller.Games.Current == gameBefore &&
-                Field<AttachedWindow>("target") == targetBefore && browser.Services == callsBefore && browser.Sends == sendsBefore);
+                Field<AttachedWindow>("target") == targetBefore && connection.Services == callsBefore && browser.Services == 0 && browser.Sends == sendsBefore);
             selector.SelectedItem = choices.Single(choice => choice.Tag is ResponsePopupPosition.BottomCenter);
             Check("Preferences centers the same response and saves the choice for restart",
                 Native.WindowBounds(windowBefore) is { } middle && Math.Abs(middle.Left + middle.Right - usable.Left - usable.Right) <= 1 &&
@@ -299,7 +313,7 @@ internal static class Stage4SelfTest
         owner.CloseChat();
         Check("closing chat returns focus and resumes mini window", !ownerChat.IsVisible && ownerResponse.IsVisible && Native.GetForegroundWindow() == game.Handle);
         other.Show(); Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
-        Call("Notify", "Synthetic background notice", 2);
+        Call("Notify", Hoodwin.Tests.TestProgram.OverlayNotice("Synthetic background notice"), 2);
         Check("the background game keeps live response and newly shown status below the other window", !ownerChat.IsVisible &&
             ownerResponse.IsVisible && ownerStatus.IsVisible && controller.Busy && Native.GetForegroundWindow() == other.Handle &&
             Above(other.Handle, ownerResponse.Handle) && Above(ownerResponse.Handle, game.Handle) &&
@@ -319,15 +333,15 @@ internal static class Stage4SelfTest
         Native.SetWindowPos(game.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0416); Call("TrackVisibility");
         Check("zero-size target cannot show overlays", !Native.HasClientArea(game.Handle) && !ownerResponse.IsVisible && !ownerStatus.IsVisible);
         game.ClientSize = new Size(800, 600); Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
-        int ownerSends = browser.Sends, ownerServices = browser.Services;
+        int ownerSends = browser.Sends, ownerServices = connection.Services;
         browser.Release.TrySetResult(true); await active;
-        Check("owner transitions preserve one send and service count", browser.Sends == ownerSends && browser.Services == ownerServices && conversation.History.Last().Complete);
+        Check("owner transitions preserve one send and service count", browser.Sends == ownerSends && connection.Services == ownerServices && browser.Services == 0 && conversation.History.Last().Complete);
         var completed = conversation.History.Where(t => t.Complete).Select(t => t.Id).ToArray();
         game.Close(); Call("TrackTarget");
-        while (conversation.HistoryBusy) await Task.Delay(10);
+        while (conversation.SessionHistory.HistoryBusy) await Task.Delay(10);
         Check("target destruction hides overlays and keeps completed unsaved turns in the process feed",
             !ownerResponse.IsVisible && !ownerChat.IsVisible && !ownerStatus.IsVisible && controller.Games?.Current == null &&
-            completed.Length > 0 && conversation.History.Select(t => t.Id).SequenceEqual(completed) && await conversation.SavedHistorySizeAsync() == 0);
+            completed.Length > 0 && conversation.History.Select(t => t.Id).SequenceEqual(completed) && await conversation.SessionHistory.SavedHistorySizeAsync() == 0);
     }
     static void Render(System.Windows.Window window, string path)
     {

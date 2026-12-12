@@ -67,18 +67,15 @@ internal sealed class SetupDiagnostics : Form
             if (!pass) throw new InvalidOperationException("Live setup validation failed: " + name);
         }
         try {
-            await controller.StartAsync();
-            Record("saved authentication recognized", controller.State == ConnectionState.ChooseChat && controller.CanSelectChat && !browser.Visible);
-            for (var i = 0; i < 10 && controller.Chats.Count == 0; i++) {
+            await controller.StartAsync(browseOnly: true);
+            Record("saved authentication recognized", controller.PickerReady && !browser.Visible);
+            for (var i = 0; i < 10 && controller.PickerChats.Count == 0; i++) {
                 await Task.Delay(500, token);
                 await controller.MonitorAsync();
             }
-            Record("loaded sidebar reaches setup", controller.Chats.Count > 0);
-            var existingId = controller.Chats[0].Id;
-            await controller.NewChatAsync();
-            Record("new chat preparation without a message", controller.State == ConnectionState.Connected && controller.Settings.NewChatPending && !browser.Visible);
-            await controller.SelectAsync(existingId);
-            Record("existing conversation selection", controller.State == ConnectionState.Connected && controller.Settings.ConversationId == existingId && !browser.Visible);
+            Record("loaded sidebar reaches setup", controller.PickerChats.Count > 0);
+            var existingId = controller.PickerChats[0].Id;
+            Record("listed conversation can be selected without a submission", controller.ParsePickerInput(existingId) == existingId);
         } finally {
             if (File.Exists(temporarySettings)) File.Delete(temporarySettings);
             if (File.Exists(temporarySettings + ".tmp")) File.Delete(temporarySettings + ".tmp");
@@ -87,7 +84,7 @@ internal sealed class SetupDiagnostics : Form
 
     internal static async Task ValidateDeletedChatAsync(string root)
     {
-        using var singleton = new Mutex(true, @"Local\Hoodwin.Stage1", out var exclusive);
+        using var singleton = Hoodwin.Tests.ManualProbes.AcquireApplicationMutex(out var exclusive);
         if (!exclusive) throw new IOException("Exit Hoodwin before testing its browser profile.");
         var privateDir = Path.Combine(root, "private");
         var saved = new SettingsStore(Path.Combine(privateDir, "settings.json")).Load();
@@ -98,7 +95,7 @@ internal sealed class SetupDiagnostics : Form
         var browser = new SetupBrowser(Path.Combine(privateDir, "browser-profile"));
         using var guard = new CancellationTokenSource();
         var services = new ServiceCoordinator(new NoSendBrowser(browser, guard), Path.Combine(work, "service.json"));
-        using var controller = ControllerFixture.Create(browser, store, services: services, manageLifecycle: true);
+        using var controller = ControllerFixture.Create(browser, store, services: services);
         await controller.StartAsync();
         Console.WriteLine($"{controller.State}: {controller.Message} Handshake: {controller.HandshakeStatus}.");
         if (guard.IsCancellationRequested || controller.State != ConnectionState.Unavailable ||

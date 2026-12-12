@@ -25,13 +25,14 @@ internal static class SendShortcutChecks
 
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses();
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "conversation.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(directory));
         using var controller = ControllerFixture.Create(browser, store, conversation: conversation,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "games.json")));
         await controller.StartAsync();
         await controller.AttachAsync(processes.Process);
-        var preferences = new PreferencesView(controller, () => { });
+        using var preferencesShortcuts = new OverlayHotkeys();
+        var preferences = new PreferencesView(controller, () => { }, preferencesShortcuts);
         var chat = new ChatOverlay(controller) { Left = -2000, ShowActivated = false };
         var preview = new ScreenshotPreview { Left = -2000, ShowActivated = false };
         try {

@@ -1,19 +1,45 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-internal sealed record GameProcess(int Pid, long StartedUtc, string Executable, bool Foreground = false, bool HasWindow = true)
+internal sealed record GameProcess(int Pid, long StartedUtc, string Executable)
 {
-    public string Key => Pid + ":" + StartedUtc;
+    internal static string Identity(int pid, long startedUtc) => pid + ":" + startedUtc;
+    internal static bool TryParseIdentity(string? key, out int pid)
+    {
+        pid = 0;
+        if (key == null) return false;
+        int separator = key.IndexOf(':');
+        if (separator <= 0) return false;
+        return int.TryParse(key.AsSpan(0, separator), out pid) && pid > 0 &&
+            long.TryParse(key.AsSpan(separator + 1), out var started) && started > 0 && key == Identity(pid, started);
+    }
+    public string Key => Identity(Pid, StartedUtc);
 }
 internal sealed record GameSession(string Id, string ProcessKey, string? Name, int Revision = 0)
 {
     public string ContextKey => Id + ":" + Revision;
 }
-internal interface IGameProcesses { GameProcess? Find(int pid); }
+internal interface IGameProcesses
+{
+    GameProcess? Find(int pid);
+    // Null means Windows could not establish whether the recorded process is still alive.
+    bool? Matches(int pid, string key) => Find(pid)?.Key == key;
+}
 
 // Reads only an explicitly selected process. No enumeration or launch watcher.
 internal sealed class WindowsGameProcesses : IGameProcesses
 {
+    public bool? Matches(int pid, string key)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited && GameProcess.Identity(pid, process.StartTime.ToUniversalTime().Ticks) == key;
+        }
+        catch (ArgumentException) { return false; } // No process has this PID.
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return null; }
+    }
+
     public GameProcess? Find(int pid)
     {
         try
@@ -39,54 +65,86 @@ internal sealed class GameSessions(IGameProcesses processes, string path)
     bool loaded;
     GameProcess? attached;
     public GameSession? Current { get; private set; }
-    // Legacy controllers observe direct detach calls from the external fixtures.
-    public event Action? Detached;
-    public string Status => Current == null ? "No target attached. Use the attachment hotkey in the game."
-        : "Attached: " + Current.Name + " | Session: " + Current.Id[..DisplayedSessionIdLength];
+    public string Status => Current == null ? UiLanguage.Get("NoGameHint")
+        : UiLanguage.Format("AttachedGameStatus", Current.Name, Current.Id[..DisplayedSessionIdLength]);
     void Save(GameSessionData next)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(path + ".tmp", path, true); data = next;
     }
-    void Load()
+    internal bool TryLoad(out UiMessage error)
     {
-        if (loaded) return;
-        if (File.Exists(path))
+        error = default;
+        if (loaded) return true;
+        try
         {
-            data = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path)) ?? throw new InvalidDataException("Empty game-session file.");
-            if (data.Sessions == null) throw new InvalidDataException("Invalid game-session file.");
+            var next = JsonSerializer.Deserialize<GameSessionData>(File.ReadAllText(path));
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var processesSeen = new HashSet<string>(StringComparer.Ordinal);
+            if (next == null) { error = UiMessage.Resource("GameFileEmpty"); return false; }
+            if (next.Sessions == null || next.Sessions.Any(s => s == null || !Guid.TryParseExact(s.Id, "N", out _) ||
+                !GameProcess.TryParseIdentity(s.ProcessKey, out _) || s.Revision < 0 || !ids.Add(s.Id) || !processesSeen.Add(s.ProcessKey)))
+            {
+                error = UiMessage.Resource("BadGameFile");
+                return false;
+            }
+            data = next;
         }
-        // Old selected processes and name mappings are intentionally not restored.
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            error = UiMessage.WithDetail("BadGameFile", ex);
+            return false;
+        }
+        PruneEndedSessions();
         loaded = true;
+        return true;
+    }
+
+    bool CanReattach(GameSession session) =>
+        GameProcess.TryParseIdentity(session.ProcessKey, out int pid) && processes.Matches(pid, session.ProcessKey) != false;
+
+    void PruneEndedSessions(string? endedKey = null)
+    {
+        var retained = endedKey == null ? data.Sessions.Where(CanReattach) :
+            data.Sessions.Where(session => session.ProcessKey != endedKey);
+        var sessions = retained.ToArray();
+        if (sessions.Length == data.Sessions.Count) return;
+        // An unavailable file must not prevent detachment. Next launch or attach retries pruning.
+        try { Save(new() { Sessions = sessions }); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
     public GameSession? Poll()
     {
-        Load();
-        return attached != null && processes.Find(attached.Pid)?.Key != attached.Key ? Detach() : null;
+        if (!TryLoad(out _) || attached == null) return null;
+        var matches = processes.Matches(attached.Pid, attached.Key);
+        return matches == true ? null : FinishDetach(ended: matches == false);
     }
 
     public void Attach(GameProcess process)
     {
-        Load();
+        if (!TryLoad(out var error)) throw error.AsException(text => new InvalidDataException(text));
         var actual = processes.Find(process.Pid);
-        if (actual?.Key != process.Key) throw new InvalidOperationException("The target process exited or cannot be inspected. Attach again.");
+        if (actual?.Key != process.Key) throw UiMessage.Resource("ProcessExited").AsException(text => new InvalidOperationException(text));
         var name = actual.Executable;
-        if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("The target process name is unavailable.");
+        if (string.IsNullOrWhiteSpace(name)) throw UiMessage.Resource("ProcessNoName").AsException(text => new InvalidOperationException(text));
         var old = data.Sessions.FirstOrDefault(s => s.ProcessKey == actual.Key);
         var session = old == null ? new GameSession(Guid.NewGuid().ToString("N"), actual.Key, name)
             : old with { Name = name, Revision = old.Revision + (old.Name == name ? 0 : 1) };
-        var living = data.Sessions.Where(s => s.ProcessKey != actual.Key &&
-            int.TryParse(s.ProcessKey.Split(':')[0], out var pid) && processes.Find(pid)?.Key == s.ProcessKey);
+        var living = data.Sessions.Where(s => s.ProcessKey != actual.Key && CanReattach(s));
         Save(new() { Sessions = [.. living, session] });
         attached = actual; Current = session;
     }
-    public GameSession? Detach(bool notifyLegacy = true)
+    public GameSession? Detach() =>
+        FinishDetach(attached != null && processes.Matches(attached.Pid, attached.Key) == false);
+
+    GameSession? FinishDetach(bool ended)
     {
         var previous = Current;
         attached = null;
         Current = null;
-        if (notifyLegacy && previous != null) Detached?.Invoke();
+        if (ended && previous != null) PruneEndedSessions(previous.ProcessKey);
         return previous;
     }
 }

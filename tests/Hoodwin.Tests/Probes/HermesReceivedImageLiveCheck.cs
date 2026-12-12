@@ -9,6 +9,6 @@ internal static class HermesReceivedImageLiveCheck
         using var access = new HermesAccess(Path.Combine(ManualProbes.ArtifactsRoot, "app", "private"));
         ResponseContent? final = null;
         await HermesResponseImages.PublishAsync("MEDIA:" + path, access, endpoint, value => final = value, default);
-        GatewayImageLiveView.CheckDisplay(directory, "Hermes", final, check, expectedReason);
+        await GatewayImageLiveView.CheckDisplayAsync(directory, "Hermes", final, check, expectedReason);
     }
 }

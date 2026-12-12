@@ -3,8 +3,6 @@ $ErrorActionPreference = 'Stop'
 $hoodwinRoot = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $hoodwinRoot 'src/Hoodwin/Hoodwin.csproj'
 $app = Join-Path $hoodwinRoot 'artifacts/app'
-$private = Join-Path $app 'private'
-$legacyPrivate = Join-Path $hoodwinRoot 'artifacts/private'
 $build = Join-Path $hoodwinRoot 'build/app'
 $work = Join-Path $build 'release-update'
 $candidate = Join-Path $work 'candidate'
@@ -55,9 +53,6 @@ function Restore-PreviousRuntime {
     foreach ($name in $transaction.rollbackOrder) {
         if (!(Test-Path -LiteralPath (Join-Path $candidate $name))) { Move-RuntimeEntry $app $candidate $name }
     }
-    if ($transaction.migrate -and ![IO.Directory]::Exists($legacyPrivate)) {
-        [IO.Directory]::Move($private, $legacyPrivate)
-    }
     foreach ($entry in Get-ChildItem -LiteralPath $previous -Force | Sort-Object { $_.Extension -eq '.exe' }) {
         Move-RuntimeEntry $previous $app $entry.Name
     }
@@ -74,16 +69,13 @@ function Remove-ReleaseScratch {
     }
 }
 
-foreach ($path in @((Split-Path $app), $app, $private, $legacyPrivate, (Split-Path $build), $build,
+foreach ($path in @((Split-Path $app), $app, (Split-Path $build), $build,
         (Join-Path $build 'release.lock'), $work, $previous, $candidate, $pending)) {
     Assert-OrdinaryPath $path
 }
 [IO.Directory]::CreateDirectory($build) | Out-Null
 $lock = [IO.File]::Open((Join-Path $build 'release.lock'), 'OpenOrCreate', 'Write', 'None')
 try {
-    if ((Test-Path -LiteralPath $legacyPrivate) -and (Test-Path -LiteralPath $private)) {
-        throw "Profile conflict: both $legacyPrivate and $private exist. Both have been preserved."
-    }
     if ([IO.File]::Exists($pending)) {
         Assert-AppStopped
         Restore-PreviousRuntime
@@ -105,7 +97,7 @@ try {
         'Hoodwin.pdb',
         'Microsoft.Web.WebView2.Core.xml', 'Microsoft.Web.WebView2.WinForms.xml',
         'Capture.obj', 'HdrCaptureNative.exp', 'HdrCaptureNative.lib')
-    # Remove the old entry point first. Expose the new one only after its data and dependencies are ready.
+    # Remove the old entry point first. Expose the new one only after its dependencies are ready.
     $dependencies = @((Get-ChildItem -Force -LiteralPath $candidate).Name | Where-Object { $_ -ne 'Hoodwin.exe' })
     if ('private' -in $dependencies -or 'bin' -in $dependencies) { throw 'Unexpected data directory in publish output.' }
     $oldNames = @('Hoodwin.exe', 'bin') + $dependencies + $obsolete
@@ -119,8 +111,7 @@ try {
 
     [IO.Directory]::CreateDirectory($app) | Out-Null
     [IO.Directory]::CreateDirectory($previous) | Out-Null
-    $migrate = [IO.Directory]::Exists($legacyPrivate)
-    $transaction = @{ rollbackOrder = @('Hoodwin.exe') + $dependencies; migrate = $migrate }
+    $transaction = @{ rollbackOrder = @('Hoodwin.exe') + $dependencies }
     [IO.File]::WriteAllText("$pending.tmp", ($transaction | ConvertTo-Json))
     [IO.File]::Move("$pending.tmp", $pending)
     try {
@@ -129,11 +120,6 @@ try {
             if (Test-Path -LiteralPath $path) {
                 Move-RuntimeEntry $app $previous $name
             }
-        }
-        if ($migrate) {
-            [IO.Directory]::Move($legacyPrivate, $private)
-        } else {
-            [IO.Directory]::CreateDirectory($private) | Out-Null
         }
         foreach ($name in ($dependencies + 'Hoodwin.exe')) {
             Move-RuntimeEntry $candidate $app $name

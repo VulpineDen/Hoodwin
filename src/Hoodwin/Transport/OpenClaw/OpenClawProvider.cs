@@ -13,11 +13,11 @@ internal sealed class OpenClawProvider(OpenClawAccess access) : ITransportProvid
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         ((OpenClawChannel)picker).AgentsAsync(scope, token);
     public string? ParseConversationId(string input) => string.IsNullOrWhiteSpace(input) ? null : input;
-    public string DescribeProgress(ServiceProgress progress) => progress.Kind == "introduction" ?
-        "Introducing Hoodwin in the new OpenClaw chat…" : "Checking the OpenClaw agent and conversation…";
+    public UiMessage DescribeProgress(ServiceProgress progress) => progress.Kind == "introduction" ?
+        UiMessage.Resource("IntroduceProvider", DisplayName) : UiMessage.Resource("CheckClawChat");
     public Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string directory, CancellationToken token)
     {
-        if (!explicitCreation) throw new DestinationUnavailableException("OpenClaw creation is unconfirmed. Refresh the list before selecting or creating a chat.");
+        if (!explicitCreation) throw UiMessage.Resource("ClawRefreshCreate").AsException(text => new DestinationUnavailableException(text));
         return Task.FromResult(selection.ReasoningEffort);
     }
     public Task<CreatedConversation> CreateConversationAsync(ServiceCoordinator services, ProviderScope scope, string? preparation,
@@ -34,7 +34,7 @@ internal sealed class OpenClawProvider(OpenClawAccess access) : ITransportProvid
         Action<ServiceProgress>? progress, CancellationToken token)
     {
         if (active != null || request.ConversationId == null || request.ConversationId != Channel.SessionKey || request.Scope != Channel.Scope)
-            throw new IOException("The selected OpenClaw conversation is unavailable.");
+            throw UiMessage.Resource("NoClawConversation").AsException(text => new IOException(text));
         using var turn = new OpenClawTurn(Channel, request, checkpoint, update, progress, token);
         active = turn;
         Channel.Exchanging = true;

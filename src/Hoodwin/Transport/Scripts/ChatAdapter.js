@@ -1,4 +1,4 @@
-(() => {
+(createProjection => () => {
   if (location.origin !== 'https://chatgpt.com' || window.top !== window) return;
   if (window.__novaWebViewPoc?.running) return;
   let running = false, abort = () => {}, activeId = '', diagnostics = {};
@@ -6,14 +6,15 @@
   const assistants = () => [...document.querySelectorAll('[data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"]')];
   const key = e => e.getAttribute('data-chatgpt-search-message-ids') || e.getAttribute('data-message-id') || e;
   const normalize = s => (s || '').normalize('NFC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-  const stopped = () => !!document.querySelector('[data-testid="stop-button"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="Остановить генерацию"]');
-  function renderedAnswer(answers) {
-    return answers.map(answer => {
-      const blocks = [...answer.querySelectorAll('.markdown')];
-      return blocks.length ? blocks.map(block => block.innerText).join('\n') :
-        (answer.innerText || '').replace(/^ChatGPT said:\s*/, '');
-    }).join('\n\n');
-  }
+  const stopped = () => dom.stops().length > 0;
+  const projection = createProjection(false, dom.markdownRoot, '[data-response-starting], span[aria-live][data-markdown-copy]');
+  const renderedAnswer = answers => projection.projectText(answers).text;
+  const finalActions = (own, answers) => {
+    const turn = dom.completionScope(own);
+    const next = users().find(user => dom.following(own, user));
+    return answers.some(answer => dom.replyFinished(answer, node =>
+      dom.following(own, node) && dom.completionScope(node) === turn && (!next || dom.following(node, next))));
+  };
   window.__novaWebViewPoc = {
     get running() { return running; },
     get diagnostics() { return diagnostics; },
@@ -27,8 +28,8 @@
       if (!turn) return {accepted:false,reason:'turn_missing'};
       const answers = [...turn.querySelectorAll('[data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"]')];
       const text = renderedAnswer(answers);
-      if (!text || stopped() || !turn.querySelector('.turn-action-controls button[aria-label="Copy"], [data-testid="copy-turn-action-button"]')) return {accepted:false,reason:'reply_not_complete'};
-      window.chrome.webview.postMessage({nova:p.id,kind:'phase',phase:'Восстановлен ответ по ID исходного сообщения; повторной отправки нет'});
+      if (!text || stopped() || !finalActions(own, answers)) return {accepted:false,reason:'reply_not_complete'};
+      window.chrome.webview.postMessage({nova:p.id,kind:'phase',phase:'PhaseRecovered'});
       window.chrome.webview.postMessage({nova:p.id,kind:'reply',text});
       window.chrome.webview.postMessage({nova:p.id,kind:'complete'});
       return {accepted:true};
@@ -42,19 +43,19 @@
       const pollIntervalMs = 250;
       if (running) return {accepted:false, reason:'already_running'};
       if (location.pathname.replace(/\/$/, '') !== '/c/' + p.target) return {accepted:false, reason:'wrong_chat'};
-      const editor = document.querySelector('form[data-composer-placement="thread"] [role="textbox"][contenteditable="true"]') || document.querySelector('#prompt-textarea');
+      const editor = dom.editor();
       if (!editor) return {accepted:false, reason:'composer_missing'};
       if ((editor.innerText || editor.value || '').trim()) return {accepted:false, reason:'existing_draft'};
       const form = editor.closest('form');
       if (!form) return {accepted:false, reason:'composer_form_missing'};
       const hasImage = typeof p.data === 'string' && p.data.length > 0;
       const inputs = [...form.querySelectorAll('input[type=file]')];
-      const fileInput = inputs.find(e=>e.getAttribute('aria-label')==='Attach photos') || inputs.find(e=> /image|\.png|\.jpg/.test(e.accept) && !e.hasAttribute('capture')) || (inputs.length === 1 ? inputs[0] : null);
+      const fileInput = hasImage ? dom.fileInput(form, p.mime).input : null;
       if (hasImage && !fileInput) return {accepted:false, reason:'file_input_missing'};
-      if (inputs.some(input=>input.files?.length)) return {accepted:false, reason:'existing_attachment'};
+      if (inputs.some(input=>input.files?.length) || dom.removeControls(form).length ||
+          form.querySelector(dom.attachmentCards + ', ' + dom.uploadBusy)) return {accepted:false, reason:'existing_attachment'};
       if (stopped()) return {accepted:false, reason:'generation_in_progress'};
       const oldPreviews = new Set([...form.querySelectorAll('img')].map(e=>e.getAttribute('src')));
-      if ([...form.querySelectorAll('button')].some(b=>/^(Remove|Удалить).*(file|attachment|image|файл|вложение|изображение)/i.test(b.getAttribute('aria-label')||''))) return {accepted:false, reason:'existing_attachment'};
       running = true; activeId = p.id;
       let phase = 'upload', sent = false, last = '', sawStop = false, changed = Date.now(), ownKey = null;
       const oldAssistant = new Set(assistants().map(key));
@@ -79,15 +80,15 @@
         const stop = stopped();
         if (!sent) {
           if (Date.now()-started > uploadConfirmationTimeoutMs) return error('upload_not_confirmed_no_send');
-          const send = form.querySelector('[data-testid="send-button"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Отправить сообщение"], button[aria-label="Отправить"]');
+          const send = dom.sendControl(form);
           // Require a visible attachment preview and an enabled native Send control.
           const preview = [...form.querySelectorAll('img')].some(i=>i.getAttribute('src') && !oldPreviews.has(i.getAttribute('src')));
-          const uploading = !!form.querySelector('[role="progressbar"], [aria-busy="true"]');
-          if ((hasImage && !preview) || uploading || !send || send.disabled || send.getAttribute('aria-disabled') === 'true') { uploadReadySince=0; return; }
+          const uploading = !!form.querySelector(dom.uploadBusy);
+          if ((hasImage && !preview) || uploading || !send || !dom.enabled(send)) { uploadReadySince=0; return; }
           if (!uploadReadySince) { uploadReadySince=Date.now(); return; }
           if (Date.now()-uploadReadySince < sendControlStabilityMs) return;
           sent = true; phase = 'waiting';
-          emit('phase',{phase:'Нажимаю штатную отправку страницы'});
+          emit('phase',{phase:'PhaseSend'});
           send.click();
           return;
         }
@@ -97,15 +98,14 @@
         const ownMessage = ownKey ? users().find(e=>key(e)===ownKey) : newUsers.find(e=>normalize(e.innerText).includes(expected));
         if (!ownMessage) return;
         if (!ownKey) { ownKey=key(ownMessage); emit('anchor',{messageId:typeof ownKey==='string'?ownKey:null,exactTextMatch:diagnostics.exactMatch,normalizedTextMatch:diagnostics.normalizedMatch}); }
-        if (phase === 'waiting') { phase='reply'; emit('phase',{phase:'Новое сообщение появилось в целевом чате'}); }
+        if (phase === 'waiting') { phase='reply'; emit('phase',{phase:'PhaseInChat'}); }
         sawStop ||= stop;
         const ownTurn = ownMessage.closest('[data-turn-key]');
         const answers = assistants().filter(e=>!oldAssistant.has(key(e)) && (ownMessage.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) && (!ownTurn || e.closest('[data-turn-key]')===ownTurn));
         const text = renderedAnswer(answers);
         if (text && text !== last) { last=text; changed=Date.now(); emit('reply',{text}); }
         // A stable DOM alone is not proof of completion; require stop->idle or final reply actions.
-        const finalActions = answers.some(e=>(e.closest('[data-turn-key]') || e.closest('article'))?.querySelector('[data-testid="copy-turn-action-button"], .turn-action-controls button[aria-label="Copy"]'));
-        if (last && !stop && (sawStop || finalActions) && Date.now()-changed > completedReplyStabilityMs) { emit('complete'); cleanup(); }
+        if (last && !stop && (sawStop || finalActions(ownMessage, answers)) && Date.now()-changed > completedReplyStabilityMs) { emit('complete'); cleanup(); }
       }
       try {
         if (editor instanceof HTMLTextAreaElement) {
@@ -121,8 +121,8 @@
           transfer.items.add(new File([bytes],p.name,{type:p.mime}));
           fileInput.files = transfer.files;
           fileInput.dispatchEvent(new Event('change',{bubbles:true}));
-          emit('phase',{phase:'Изображение передано штатному полю загрузки'});
-        } else emit('phase',{phase:'Текст подготовлен без вложения'});
+          emit('phase',{phase:'PhaseImage'});
+        } else emit('phase',{phase:'PhaseText'});
         observer = new MutationObserver(() => {
           if (mutationTimer !== undefined) return;
           mutationTimer = setTimeout(() => {
@@ -136,4 +136,4 @@
       } catch(e) { cleanup(); return {accepted:false,reason:'adapter_error',error:String(e)}; }
     }
   };
-})();
+})

@@ -2,6 +2,7 @@ internal static class HermesChecks
 {
     public static async Task RunAsync(string directory, Action<string, bool> check)
     {
+        await GatewayFrameChecks.RunAsync(check);
         check("Remote addresses require HTTPS, with no embedded credentials or launch fragment",
             HermesAccess.Endpoint("http://hermes.example") == null && HermesAccess.Endpoint("https://a:b@hermes.example") == null &&
             HermesAccess.Endpoint("http://localhost:9120/#ticket=secret") == null &&
@@ -21,20 +22,19 @@ internal static class HermesChecks
             var selected = scope with { AgentId = "beta" };
             var processes = new Stage3SelfTest.FakeProcesses();
             var web = new LifecycleSelfTest.FakeBrowser();
+            var clock = new GenerationDeadlineClock();
             SetupController Make(out HermesAccess access, out UserConversation feed)
             {
                 access = new(root, gateway.Handler());
                 var providers = new ProviderCatalog(new ChatGptProvider(web, web, () => new LifecycleSelfTest.FakeBrowser()), new HermesProvider(access));
-                feed = new(providers, Path.Combine(root, "user.json"));
+                feed = clock.Open(providers, TestProfile.Create(root));
                 return new(providers, settings, new ServiceCoordinator(providers, Path.Combine(root, "service.json")),
-                    new GameSessions(processes, Path.Combine(root, "game.json")), feed, manageLifecycle: true);
+                    new GameSessions(processes, Path.Combine(root, "game.json")), feed);
             }
             var controller = Make(out var access, out var feed);
             try
             {
-                await controller.StartAsync();
-                await controller.AttachAsync(processes.Process);
-                await controller.OpenChatPickerAsync();
+                await controller.StartAsync(browseOnly: true);
                 foreach (var mode in new[] { "standalone", "incompatible" })
                 {
                     gateway.Mode = mode;
@@ -68,10 +68,11 @@ internal static class HermesChecks
                     controller.PickerChats.Select(c => c.DisplayTitle).Distinct().Count() == 3 &&
                     gateway.Count("session.resume") == 0 && gateway.Count("prompt.submit") == 0);
                 await controller.CloseChatPickerAsync();
-                Expect("cancel preserves attached game and ChatGPT destination", controller.GameReady && controller.Settings.Scope.ProviderId == "chatgpt");
+                Expect("cancelling preserves the saved ChatGPT destination", !controller.GameReady && controller.Settings.Scope.ProviderId == "chatgpt");
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
                 await controller.BrowseAsync(selected);
-                await controller.SelectAsync("cli");
+                await controller.ConnectFromLauncherAsync(false, "cli");
                 Expect("confirmed change detaches before a verified Hermes handshake", controller.Games?.Current == null &&
                     controller.HandshakeStatus == "Verified · Fixture Hermes" && controller.Settings.Scope == selected);
                 await controller.AttachAsync(processes.Process);
@@ -111,8 +112,9 @@ internal static class HermesChecks
                 const string examples = "Example: `MEDIA:/example.png`\n```text\nMEDIA:/code.png\n```\n" +
                     "MEDIA:https://other.invalid/p.png\nMEDIA://other/share/p.png\nMEDIA:file:///tmp/file.png\nMEDIA:/cache/../outside.png";
                 gateway.MediaAnswer = examples + "\nMEDIA:/missing.png\nMEDIA:/bad.png\nMEDIA:/redirect.png\nMEDIA:" + HermesFixture.MediaPath;
-                await controller.SendTextAsync("Show all pictures");
+                var crossed = await clock.SendAcrossDeadlineAsync(feed, () => controller.SendTextAsync("Show all pictures"));
                 var partial = feed.History.Last();
+                Expect("images settle after the generation deadline", crossed && partial.Complete && partial.Failure == null);
                 Expect("examples and external addresses stay inert while bad images settle independently of the successful one",
                     partial.Response == examples && partial.Failure == null && partial.ResponseImages.Select(i => i.State)
                         .SequenceEqual(["unavailable", "unavailable", "unavailable", "ready"]) &&
@@ -132,8 +134,9 @@ internal static class HermesChecks
                 var archive = new DurableHistory(Path.Combine(root, "image-reasons"));
                 var archived = new ChatTurn("fixture-images", denied.Chat, "Pictures") { Complete = true, ResponseImages = denied.ResponseImages };
                 await archive.SaveAsync(feed.Buffer, [archived]);
+                using var restored = await ArchivedTurnsFixture.LoadAsync(archive, 1);
                 Expect("reopening saved image placeholders preserves each Gateway explanation",
-                    (await archive.RestoreAsync(1)).Single().ResponseImages.Select(i => i.UnavailableReason).SequenceEqual(reasons));
+                    restored.Turns.Single().ResponseImages.Select(i => i.UnavailableReason).SequenceEqual(reasons));
                 var beforeImages = gateway.MediaReads.Count;
                 gateway.MediaAnswer = string.Join('\n', Enumerable.Range(0, 12).Select(n => $"MEDIA:/many-{n}.png"));
                 await controller.SendTextAsync("Image gallery");
@@ -149,20 +152,23 @@ internal static class HermesChecks
                     feed.History.Last().Response == "Caption" && feed.History.Last().ResponseImages is [{ State: "ready" }, { State: "unavailable" }] &&
                     gateway.Count("prompt.cancel") == 0);
                 gateway.MediaAnswer = null;
-                await controller.SetHermesEffortAsync("high");
+                var activeSession = controller.ActiveHermes!;
+                await activeSession.SetEffortAsync("high", default);
                 Expect("reasoning updates one session and leaves its sibling and model alone",
                     gateway.Level("beta", "cli") == "high" && gateway.Level("alpha", "cli") == "medium" && gateway.Level("beta", "gui") == "medium" &&
                     controller.ActiveHermes?.EffectiveEffort == "high");
                 gateway.Mode = "unchanged-level";
-                await controller.SetHermesEffortAsync("medium");
+                string? mismatch = null;
+                try { await activeSession.SetEffortAsync("medium", default); }
+                catch (IOException ex) { mismatch = ex.Message; }
                 Expect("an acknowledgement inconsistent with readback keeps the reported level and explains the failure",
-                    controller.ActiveHermes?.Effort == "high" && controller.Message.Contains("did not report the requested level"));
+                    controller.ActiveHermes?.Effort == "high" && mismatch?.Contains("did not report the requested level") == true);
                 gateway.Mode = "clamped";
-                await controller.SetHermesEffortAsync("xhigh");
+                await activeSession.SetEffortAsync("xhigh", default);
                 Expect("the requested and effective levels remain distinguishable when the owner clamps them",
                     controller.ActiveHermes?.Effort == "xhigh" && controller.ActiveHermes.EffectiveEffort == "medium" && gateway.Level("beta", "gui") == "medium");
                 gateway.Mode = "normal";
-                await controller.SetHermesEffortAsync("reset");
+                await activeSession.SetEffortAsync("reset", default);
                 Expect("profile default can be restored in the active session", gateway.Level("beta", "cli") == "medium");
                 gateway.Mode = "stream-only";
                 await controller.SendTextAsync("streamed");
@@ -190,6 +196,14 @@ internal static class HermesChecks
                         (mode == "unacknowledged" ? gateway.Count("prompt.cancel") == cancelled :
                         gateway.Count("prompt.cancel") == cancelled + 1 && gateway.Requests.Last(r => r.Method == "prompt.cancel").Args.Field("admission_id") == owned));
                 }
+                {
+                    gateway.Mode = "queued";
+                    var overdue = controller.SendTextAsync("Unfinished generation");
+                    await Until(() => feed.Pending?.MessageId != null);
+                    clock.ExpireGeneration();
+                    await overdue;
+                    Expect("unfinished generation still expires", feed.History.Last().Failure == OrdinaryTurnFailure.ReplyInterrupted);
+                }
                 gateway.Mode = "lost-submit";
                 var submissions = gateway.Count("prompt.submit");
                 await controller.SendTextAsync("once");
@@ -199,11 +213,12 @@ internal static class HermesChecks
                 Expect("reconnect reopens only the confirmed destination and sends a fresh handshake",
                     controller.HandshakeStatus == "Verified · Fixture Hermes" &&
                     gateway.Requests.Count(r => r.Method == "prompt.submit" && r.Args.Field("text")?.EndsWith(" once") == true) == 1);
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
-                gateway.Mode = "bad-handshake";
-                await controller.NewChatAsync(reasoningEffort: "low");
+                gateway.Mode = HandshakeFixture.WrongId;
+                await controller.ConnectFromLauncherAsync(true, "", gatewayEffort: "low");
                 var first = settings.Load().ConversationId;
-                Expect("creation persists the ID and chosen effort even when handshake fails with history off",
+                Expect("creation retains the ID and chosen effort when the handshake reply names the wrong request",
                     first?.StartsWith("local-") == true && gateway.Level("beta", first) == "low" && !settings.Load().SaveHistoryEnabled && !controller.HandshakeStatus.StartsWith("Verified"));
                 string[] Prompts(string? chat) => gateway.Requests.Where(r => r.Method == "prompt.submit" &&
                     r.Args.Field("profile") == "beta" && r.Args.Field("session_id") == chat).Select(r => r.Args.Field("text")!).ToArray();
@@ -212,9 +227,11 @@ internal static class HermesChecks
                     !Prompts("cli").Contains(HermesFixture.ExpectedIntroduction));
                 Expect("new and existing Hermes chats both receive the question about the assistant's own name",
                     Prompts(first).Any(IdentitySelfTest.AsksForAssistantName) && Prompts("cli").Any(IdentitySelfTest.AsksForAssistantName));
+                await HandshakeFixture.CheckRejectedRetries(controller, mode => gateway.Mode = mode, () => gateway.Count("prompt.submit"), Expect);
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
                 gateway.Mode = "lost-introduction";
-                await controller.NewChatAsync();
+                await controller.ConnectFromLauncherAsync(true, "");
                 var interrupted = settings.Load().ConversationId;
                 Expect("an unconfirmed introduction leaves the saved chat recoverable and stops before the handshake",
                     interrupted != first && Prompts(interrupted) is [HermesFixture.ExpectedIntroduction] && controller.VerifiedAgentName == null);
@@ -223,9 +240,10 @@ internal static class HermesChecks
                 Expect("reconnecting after the interrupted introduction checks the same chat without greeting it again",
                     controller.VerifiedAgentName == "Fixture Hermes" && settings.Load().ConversationId == interrupted &&
                     Prompts(interrupted) is [HermesFixture.ExpectedIntroduction, var retry] && retry.StartsWith("[Hoodwin service "));
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
                 gateway.Mode = "title-on-handshake";
-                await controller.NewChatAsync();
+                await controller.ConnectFromLauncherAsync(true, "");
                 var second = settings.Load().ConversationId ?? throw new InvalidOperationException("Missing second Hermes chat.");
                 Expect("another explicit New chat gets its own persistent ID and handshake", second != first && controller.HandshakeStatus == "Verified · Fixture Hermes");
                 Expect("the new chat displays its native title as soon as the handshake completes",
@@ -253,7 +271,7 @@ internal static class HermesChecks
                 await controller.StartAsync();
                 Expect("restart restores URL, agent and logical chat; unsupported reasoning leaves chat usable",
                     controller.HandshakeStatus == "Verified · Fixture Hermes" && controller.Settings.Scope == selected && controller.Settings.ConversationId == second &&
-                    !controller.CanSetHermesEffort && feed.History.Count == 0 && Prompts(second).Count(p => p == HermesFixture.ExpectedIntroduction) == 1);
+                    controller.ActiveHermes?.CanChooseEffort == false && feed.History.Count == 0 && Prompts(second).Count(p => p == HermesFixture.ExpectedIntroduction) == 1);
                 await controller.DisconnectAsync();
                 var beforeProbe = gateway.Count("prompt.submit");
                 foreach (var mode in new[] { "missing-profile", "missing-chat", "blocked-queue" })
@@ -266,20 +284,23 @@ internal static class HermesChecks
                 }
                 gateway.Mode = "slow-model-info";
                 await controller.ConnectAsync();
-                Expect("a slow optional model lookup leaves the chat usable", !controller.CanSetHermesEffort &&
+                Expect("a slow optional model lookup leaves the chat usable", controller.ActiveHermes?.CanChooseEffort == false &&
                     controller.HandshakeStatus == "Verified · Fixture Hermes");
                 await controller.DisconnectAsync();
                 gateway.Mode = "no-create-effort";
                 await controller.ConnectAsync();
-                Expect("a Gateway without the reasoning option admits ordinary connections", !controller.CanSetHermesEffort &&
+                Expect("a Gateway without the reasoning option admits ordinary connections", controller.ActiveHermes?.CanChooseEffort == false &&
                     controller.HandshakeStatus == "Verified · Fixture Hermes");
+                if (controller.CanDisconnect) await controller.DisconnectAsync();
                 await controller.OpenChatPickerAsync();
                 Expect("new sessions are independently discoverable after restart", controller.PickerChats.Any(c => c.Id == first) && controller.PickerChats.Any(c => c.Id == second));
                 gateway.Mode = "lost-create";
-                await controller.NewChatAsync();
+                await controller.ConnectFromLauncherAsync(true, "");
                 var creates = gateway.Count("session.create");
                 await controller.ConnectAsync();
-                Expect("ambiguous creation never creates again on Connect", settings.Load().NewChatPending && gateway.Count("session.create") == creates && !controller.HandshakeStatus.StartsWith("Verified"));
+                Expect("reconnect after ambiguous creation reuses the last confirmed chat without creating another",
+                    settings.Load().ConversationId == second && !settings.Load().NewChatPending && gateway.Count("session.create") == creates &&
+                    controller.HandshakeStatus == "Verified · Fixture Hermes");
                 Expect("RPC boundaries exclude old content and model changes", gateway.Requests.All(r =>
                     r.Method != "session.transcript" && r.Args.Member("model").ValueKind == System.Text.Json.JsonValueKind.Undefined &&
                     (r.Method != "session.list" || !r.Args.Flag("picker")) && (r.Method != "session.resume" || r.Args.Flag("omit_messages")) &&
@@ -288,12 +309,14 @@ internal static class HermesChecks
                 if (!tls)
                 {
                     gateway.Mode = "normal";
-                    await controller.OpenChatPickerAsync();
-                    Expect("the picker offers sign-out after restoring a launch-link grant", controller.CanSignOutHermes);
+                    if (controller.CanDisconnect) await controller.DisconnectAsync();
+                await controller.OpenChatPickerAsync();
+                    var selectedProvider = controller.Providers.OfType<HermesProvider>().Single();
+                    Expect("the picker offers sign-out after restoring a launch-link grant", controller.CanSignOut(selectedProvider, controller.PickerScope));
                     using var sibling = new HermesFixture(false) { RequireGrant = true };
                     using var siblingAccess = new HermesAccess(root, sibling.Handler());
                     await siblingAccess.RedeemAsync(sibling.Url, new Uri(sibling.Url, "webapp/launch#ticket=" + HermesFixture.Launch).AbsoluteUri, default);
-                    await controller.SignOutHermesAsync();
+                    await controller.SignOutAsync(selectedProvider, controller.PickerScope);
                     await controller.BrowseAsync(selected);
                     Expect("sign-out forgets the saved grant and a fresh socket requires sign-in", controller.PickerSignInRequired && gateway.Launches == 1);
                     using var siblingSocket = await siblingAccess.DialAsync(sibling.Url, default);

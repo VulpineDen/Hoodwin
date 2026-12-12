@@ -15,7 +15,7 @@ public partial class LauncherView
             codex && threadChoiceEdited ? threadChoice : null, codex && newChoiceEdited ? newChoice : null,
             IsGateway ? rowEffort : null, IsGateway ? newEffort : null);
         try { controller.RememberLauncherChoice(draft); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = "Could not save the launcher choice. " + ex.Message; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { notice = UiMessage.WithDetail("SaveChoiceError", ex); }
     }
 
     ProviderDraft? RestoreProviderChoice()

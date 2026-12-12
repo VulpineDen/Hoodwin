@@ -12,10 +12,24 @@
     <HoodwinRoot Condition="'$(HoodwinRoot)' == ''">$(MSBuildThisFileDirectory)../..</HoodwinRoot>
     <RestorePackagesPath>$(HoodwinRoot)/.cache/nuget</RestorePackagesPath>
   </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Application/HoodwinProfile.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_SHARED_PROFILE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
+    <!-- A test checkout may also be used against an earlier recorded product. -->
+    <Compile Remove="Application/LocalizationChecks.cs" Condition="!Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')" />
     <ProjectReference Include="$(HoodwinRoot)/src/Hoodwin/Hoodwin.csproj" />
     <!-- PowerShell loads these helpers independently of the managed build. -->
-    <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs" />
+    <Compile Remove="Runner/WindowsProcess.cs;Runner/ReportOutput.cs;Probes/InstallerWizardProbe.cs;Probes/InstallerLanguageProbe.cs;Probes/InstallerRejectionProbe.cs;Probes/InstallerX64Probe.cs;Probes/InstallerCatalogDialogs.cs" />
     <Using Include="System.IO" />
   </ItemGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Localization/UiLanguage.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_LOCALIZATION</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Application/ReleaseUpdates.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_RELEASE_UPDATES</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="Exists('$(HoodwinRoot)/src/Hoodwin/Transport/ManualTransportLog.cs')">
+    <DefineConstants>$(DefineConstants);HOODWIN_DATA_MINIMIZATION</DefineConstants>
+  </PropertyGroup>
 </Project>

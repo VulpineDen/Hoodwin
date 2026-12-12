@@ -17,7 +17,7 @@ internal static class OverlayPaletteChecks
         var processes = new Stage3SelfTest.FakeProcesses();
         var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
         settings.Save(new() { ConversationId = chatId });
-        var feed = new UserConversation(browser, Path.Combine(directory, "feed.json"));
+        var feed = new UserConversation(browser, TestProfile.Create(directory));
         using var controller = ControllerFixture.Create(browser, settings, conversation: feed,
             services: new ServiceCoordinator(browser, Path.Combine(directory, "service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "game.json")));
@@ -55,7 +55,7 @@ internal static class OverlayPaletteChecks
                 new ScreenshotSource(capture), correction: true));
             preview.Present(true, "");
             preview.SetCorrection(true, false);
-            popup.Present(turn, false, "Ctrl+Alt+F9", 1920, 1080, turn.AgentName);
+            popup.Present(turn, false, "Ctrl+Alt+F9", 1920, 1080, turn.AgentName ?? AgentIdentity.Fallback, feed.Buffer);
             status.SetText("Hoodwin attached · fixture-game");
             foreach (var (name, window, show) in new (string, W.Window, Action)[] {
                 ("chat", chat, chat.Show), ("preview", preview, preview.Show),
@@ -378,7 +378,8 @@ internal static class OverlayPaletteChecks
         var thumb = bar.Track!.Thumb;
         var thumbCenter = thumb.TranslatePoint(new W.Point(thumb.ActualWidth / 2, thumb.ActualHeight / 2), chat);
         var trackEdge = bar.TranslatePoint(new W.Point(1, bar.ActualHeight / 2), chat);
-        var preferences = new Hoodwin.Desktop.PreferencesView(controller, () => { });
+        using var hotkeys = new OverlayHotkeys();
+        var preferences = new Hoodwin.Desktop.PreferencesView(controller, () => { }, hotkeys);
         try {
             preferences.OverlayTab.IsSelected = true;
             var size = new W.Size(820, 480);

@@ -14,7 +14,7 @@ internal static class HistoryPositionSelfTest
         const string chatId = "12345678-1234-1234-1234-123456789abc";
         var browser = new Stage3SelfTest.FakeBrowser();
         var store = new SettingsStore(Path.Combine(directory, "position-settings.json")); store.Save(new() { ConversationId = chatId });
-        using var user = new UserConversation(browser, Path.Combine(directory, "position-user.json"));
+        using var user = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "position-user")));
         using var controller = ControllerFixture.Create(browser, store, conversation: user);
         await controller.StartAsync();
         for (int i = 0; i < 40; i++) user.Buffer.Add(new("position-" + i, chatId, "Question " + i) {

@@ -31,16 +31,20 @@ internal sealed class HoodwinTray : NativeWindow, IDisposable
     readonly Icon small = new(HoodwinForm.ApplicationIcon, SystemInformation.SmallIconSize);
     readonly Icon large = new(HoodwinForm.ApplicationIcon, SystemInformation.IconSize);
     readonly int taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+    readonly int maintenanceExit = RegisterWindowMessageW("Hoodwin.RequestMaintenanceExit");
     readonly ContextMenuStrip menu;
     readonly Action openLauncher;
-    string tip = "Hoodwin — starting";
+    string tip = UiLanguage.Get("TrayStarting");
     bool registered, versionFour, disposed;
+
+    internal event Action? MaintenanceExitRequested;
 
     internal HoodwinTray(ContextMenuStrip menu, Action openLauncher)
     {
         this.menu = menu;
         this.openLauncher = openLauncher;
-        CreateHandle(new CreateParams());
+        // The installer addresses this hidden window even when every application window is in the tray.
+        CreateHandle(new CreateParams { Caption = HoodwinProfile.SessionMutexName + "|" + Environment.ProcessPath });
         Register();
     }
 
@@ -94,6 +98,7 @@ internal sealed class HoodwinTray : NativeWindow, IDisposable
 
     protected override void WndProc(ref Message message)
     {
+        if (!disposed && maintenanceExit != 0 && message.Msg == maintenanceExit) { MaintenanceExitRequested?.Invoke(); return; }
         if (!disposed && taskbarCreated != 0 && message.Msg == taskbarCreated) { Register(); return; }
         if (!disposed && message.Msg == CallbackMessage)
         {

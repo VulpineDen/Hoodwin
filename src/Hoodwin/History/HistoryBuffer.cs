@@ -73,8 +73,8 @@ internal sealed class HistoryBuffer : IDisposable
         _turns.Add(turn);
         _visible.Add(turn);
     }
-    string? notice;
-    public string? Notice => notice ?? Images.Notice;
+    UiMessage? notice;
+    public string? Notice => notice?.ToString() ?? Images.Notice;
     public event Action? StatusChanged;
     public long TextBytes => Turns.Sum(t => HistoryLimits.TurnBytes(
         t.TextResident ? t.Text.Length : 0, t.TextResident ? t.Response.Length : 0,
@@ -88,16 +88,15 @@ internal sealed class HistoryBuffer : IDisposable
             if (turn.ArchiveSource is { } source) {
                 var saved = await Task.Run(source.Read); return (saved.Text, saved.Response);
             }
-            var file = turn.TextFile ?? throw new IOException("A history page has no local copy.");
+            var file = turn.TextFile ?? throw UiMessage.Resource("NoLocalPage").AsException(text => new IOException(text));
             return await Task.Run(() => SessionHistoryStore.ReadText(file));
         } finally { io.Release(); }
     }
-    // One oversized latest turn is retained rather than truncated. Starting the next turn
-    // makes it eligible for spill. Extra visible pages must still fit the normal budget.
+    // Turn and image descriptors stay in the index after text spills. Above the budget,
+    // the latest turn may still admit its successor once all earlier text is offloaded.
     public bool CanAppend => !disposed && Notice == null && Turns.Count < limits.Turns &&
-        TextBytes <= Math.Max(limits.TextHigh, HistoryLimits.TurnOverheadBytes * Turns.Count +
-            HistoryLimits.TextCodeUnitBytes * ((Turns.LastOrDefault()?.Text.Length ?? 0) + (Turns.LastOrDefault()?.Response.Length ?? 0)));
-    public string? BlockingNotice => Notice ?? (!CanAppend ? "History buffer limit reached. Close chat to release visible pages, or attach again to start a new session." : null);
+        (TextBytes <= limits.TextHigh || !Turns.SkipLast(1).Any(t => t.TextResident && (t.Text.Length != 0 || t.Response.Length != 0)));
+    public string? BlockingNotice => Notice ?? (!CanAppend ? UiLanguage.Get("HistoryBufferFull") : null);
     bool Protected(ChatTurn turn) => !turn.Complete || pins.ContainsKey(turn) || ReferenceEquals(turn, Turns.LastOrDefault());
     public IDisposable Pin(ChatTurn turn)
     {
@@ -120,9 +119,9 @@ internal sealed class HistoryBuffer : IDisposable
         Action? release = action;
         public void Dispose() { var next = release; release = null; next?.Invoke(); }
     }
-    void Report(string? notice)
+    void Report(UiMessage? notice)
     {
-        if (this.notice == notice) return;
+        if (Nullable.Equals(this.notice, notice)) return;
         this.notice = notice; StatusChanged?.Invoke();
     }
     public async Task LoadTextAsync(ChatTurn turn, CancellationToken token)
@@ -203,7 +202,7 @@ internal sealed class HistoryBuffer : IDisposable
             }
             Report(null);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            Report("Temporary history could not be saved. The resident copy is retained; new sends are paused. Free disk space and retry history storage, or start a new attachment.");
+            Report(UiMessage.Resource("TempHistoryFailed"));
         } finally {
             io.Release();
             if (lastCanAppend != CanAppend) { lastCanAppend = CanAppend; StatusChanged?.Invoke(); }
@@ -219,8 +218,12 @@ internal sealed class HistoryBuffer : IDisposable
     {
         await io.WaitAsync();
         try {
-            if (turn.TextFile != null) await DeleteTemporaryAsync(turn.TextFile);
-            await Images.ForgetAsync(turn);
+            if (Turns.Count == 1 && Turns[0] == turn) {
+                await ResetStorageAsync(null);
+            } else {
+                if (turn.TextFile != null) await DeleteTemporaryAsync(turn.TextFile);
+                await Images.ForgetAsync(turn);
+            }
             _turns.Remove(turn); _visible.Remove(turn);
             pins.Remove(turn);
             if (textNodes.Remove(turn, out var node)) textUse.Remove(node);
@@ -228,6 +231,19 @@ internal sealed class HistoryBuffer : IDisposable
         } finally { io.Release(); }
     }
     Task DeleteTemporaryAsync(string file) => Task.Run(() => store?.DeleteOwnedFile(file));
+
+    // Called with text I/O held. Keep the image worker until pruning finishes too.
+    Task ResetStorageAsync(ChatTurn? pending) => Images.ResetAsync(pending, releaseFiles: async retained =>
+    {
+        if (store == null) return;
+        if (pending?.TextFile is { } textFile) retained.Add(textFile);
+        if (retained.Count > 0) {
+            await Task.Run(() => store.RetainOnly(retained));
+        } else {
+            await Task.Run(store.Dispose);
+            store = null;
+        }
+    });
 
     // The caller decides the session disposition. Durable export belongs to GF-DATA-001.
     // Pending turns are carried separately and never serialized into a completed-history page.
@@ -240,22 +256,23 @@ internal sealed class HistoryBuffer : IDisposable
             _turns.Remove(turn); _visible.Remove(turn); pins.Remove(turn);
             turn.ReleaseHistory();
         }
-        await Images.ResetAsync(pending);
         await io.WaitAsync();
-        try { if (store != null) { await Task.Run(store.Dispose); store = null; } Report(null); }
+        try { await ResetStorageAsync(pending); Report(null); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            Report("Temporary history cleanup failed. It will be retried at the next startup.");
+            Report(UiMessage.Resource("HistoryCleanRetry"));
             if (strictCleanup) throw;
         } finally { io.Release(); }
     }
-    public void Dispose()
+    public void Dispose() => _ = CloseAsync();
+    public Task CloseAsync()
     {
-        if (disposed) return;
+        if (disposed) return closing;
         disposed = true;
         foreach (var turn in Turns) turn.ReleaseHistory();
         _turns.Clear(); _visible.Clear(); pins.Clear();
-        _ = DisposeStoreAsync();
+        return closing = DisposeStoreAsync();
     }
+    Task closing = Task.CompletedTask;
     async Task DisposeStoreAsync()
     {
         await Images.ResetAsync(dispose: true);
@@ -281,8 +298,9 @@ internal sealed class SessionHistoryStore : IDisposable
     public SessionHistoryStore(string root, long quota)
     {
         this.quota = quota;
-        root = Path.GetFullPath(root); Directory.CreateDirectory(root);
-        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("History root cannot be a link.");
+        root = Path.GetFullPath(root);
+        DurableHistory.NoLinks(root);
+        Directory.CreateDirectory(root);
         CleanOrphans(root);
         directory = Path.Combine(root, Guid.NewGuid().ToString("N")); Directory.CreateDirectory(directory);
         lease = new(Path.Combine(directory, "lease"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -293,7 +311,9 @@ internal sealed class SessionHistoryStore : IDisposable
         foreach (var candidate in Directory.EnumerateDirectories(root)) {
             if (!Guid.TryParseExact(Path.GetFileName(candidate), "N", out _) || (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0 || !File.Exists(Path.Combine(candidate, "lease"))) continue;
             try {
-                using (new FileStream(Path.Combine(candidate, "lease"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) { }
+                var marker = Path.Combine(candidate, "lease");
+                DurableHistory.NoLinks(marker);
+                using (new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
                 DeleteOwnedDirectory(root, candidate);
             } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
@@ -301,22 +321,26 @@ internal sealed class SessionHistoryStore : IDisposable
     static void DeleteOwnedDirectory(string root, string candidate)
     {
         var full = Path.GetFullPath(candidate);
+        DurableHistory.NoLinks(full);
         if (!string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
             !Guid.TryParseExact(Path.GetFileName(full), "N", out _) || (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("Invalid temporary history directory.");
+            throw UiMessage.Resource("CacheDirInvalid").AsException(text => new IOException(text));
         // Flat, owned directories only. Never recursively follow links or unexpected subdirectories.
-        foreach (var file in Directory.EnumerateFiles(full)) File.Delete(file);
+        var marker = Path.Combine(full, "lease");
+        foreach (var file in Directory.EnumerateFiles(full))
+            if (!file.Equals(marker, StringComparison.OrdinalIgnoreCase)) File.Delete(file);
+        File.Delete(marker);
         Directory.Delete(full);
     }
     string Write(Action<BinaryWriter> write)
     {
         lock (sync) {
-        if (disposed) throw new IOException("History session has ended.");
+        if (disposed) throw UiMessage.Resource("HistoryFinished").AsException(text => new IOException(text));
         var file = Path.Combine(directory, Guid.NewGuid().ToString("N"));
         try {
             using (var stream = new FileStream(file + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 using var writer = new BinaryWriter(stream); write(writer); writer.Flush();
-                if (stream.Length > MaxPageBytes || written + stream.Length > quota) throw new IOException("Session history disk quota or page limit reached.");
+                if (stream.Length > MaxPageBytes || written + stream.Length > quota) throw UiMessage.Resource("DiskLimit").AsException(text => new IOException(text));
                 stream.Flush(true);
             }
             File.Move(file + ".tmp", file); written += new FileInfo(file).Length; return file;
@@ -335,6 +359,13 @@ internal sealed class SessionHistoryStore : IDisposable
             info.Delete(); written -= length;
         }
     }
+    public void RetainOnly(HashSet<string> retained)
+    {
+        lock (sync) {
+            foreach (var file in Directory.EnumerateFiles(directory))
+                if (!retained.Contains(file)) DeleteOwnedFile(file);
+        }
+    }
     public string WriteText(string question, string answer) => Write(w => { w.Write(PageFormatVersion); w.Write(question); w.Write(answer); });
     public static (string Question, string Answer) ReadText(string file)
     {
@@ -347,22 +378,22 @@ internal sealed class SessionHistoryStore : IDisposable
     public static byte[] ReadImageBytes(string file)
     {
         using var reader = Open(file); int length = reader.ReadInt32();
-        if (length <= 0 || length > ImageSelection.MaxBytes) throw new InvalidDataException("Invalid image length.");
+        if (length <= 0 || length > ImageSelection.MaxBytes) throw UiMessage.Resource("ImageLengthInvalid").AsException(text => new InvalidDataException(text));
         var bytes = reader.ReadBytes(length); if (bytes.Length != length) throw new EndOfStreamException(); return bytes;
     }
     static BinaryReader Open(string file)
     {
         var stream = File.OpenRead(file); var reader = new BinaryReader(stream);
         try {
-            if (stream.Length > MaxPageBytes || reader.ReadInt32() != PageFormatVersion) throw new InvalidDataException("Invalid history page.");
+            if (stream.Length > MaxPageBytes || reader.ReadInt32() != PageFormatVersion) throw UiMessage.Resource("HistoryPageInvalid").AsException(text => new InvalidDataException(text));
             return reader;
         } catch { reader.Dispose(); throw; }
     }
     static string ReadString(BinaryReader reader, int maximum = MaxPageBytes)
     {
         int length;
-        try { length = reader.Read7BitEncodedInt(); } catch (FormatException ex) { throw new InvalidDataException("Invalid text length.", ex); }
-        if (length < 0 || length > maximum || length > reader.BaseStream.Length - reader.BaseStream.Position) throw new InvalidDataException("Invalid text length.");
+        try { length = reader.Read7BitEncodedInt(); } catch (FormatException ex) { throw UiMessage.Resource("TextLengthInvalid").AsException(text => new InvalidDataException(text, ex)); }
+        if (length < 0 || length > maximum || length > reader.BaseStream.Length - reader.BaseStream.Position) throw UiMessage.Resource("TextLengthInvalid").AsException(text => new InvalidDataException(text));
         return System.Text.Encoding.UTF8.GetString(reader.ReadBytes(length));
     }
     public void Dispose() { lock (sync) { disposed = true; lease.Dispose(); if (Directory.Exists(directory)) DeleteOwnedDirectory(Path.GetDirectoryName(directory)!, directory); } }

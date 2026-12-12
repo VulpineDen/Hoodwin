@@ -29,7 +29,7 @@ internal static class ChatGptReplyImageLiveCheck
         }
         check("The saved Hoodwin WebView opened the selected ChatGPT chat with an empty composer",
             page.State == "signedIn" && !page.Draft && page.Path.TrimEnd('/') == "/c/" + chat);
-        using var feed = new UserConversation(host, Path.Combine(directory, "live-journal.json")) { SaveHistoryEnabled = false };
+        using var feed = new UserConversation(host, TestProfile.Create(Path.Combine(directory, "live-journal"))) { SessionHistory = { SaveHistoryEnabled = false } };
         await feed.SendAsync(chat, prompt, token, new HistoryOrigin("ChatGPT Web", Game: "Image check"));
         var turn = feed.History.Single();
         Console.WriteLine($"Owned turn: submitted={turn.Submitted} complete={turn.Complete} failure={turn.Failure} textChars={turn.Response.Length}");

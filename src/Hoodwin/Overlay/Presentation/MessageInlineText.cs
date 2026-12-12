@@ -7,13 +7,19 @@ internal static class MessageInlineText
     internal static readonly DependencyProperty SourceTextProperty = DependencyProperty.RegisterAttached("SourceText", typeof(string), typeof(MessageInlineText));
     public static void Add(Paragraph paragraph, RichSpan span, bool color)
     {
-        if (color && !span.Code) ColorEmojiInlines.Add(paragraph, span);
+        if (color && !span.Code && span.ResourceKey == null) ColorEmojiInlines.Add(paragraph, span);
         else AddRun(paragraph, span);
     }
-    internal static void AddRun(Paragraph paragraph, RichSpan span) => paragraph.Inlines.Add(new Run(span.Text) {
-        FontWeight = span.Bold ? FontWeights.Bold : FontWeights.Normal,
-        FontStyle = span.Italic ? FontStyles.Italic : FontStyles.Normal,
-        FontFamily = new(span.Code ? "Consolas" : "Segoe UI") });
+    internal static void AddRun(Paragraph paragraph, RichSpan span)
+    {
+        var run = new Run(span.Text) {
+            FontWeight = span.Bold ? FontWeights.Bold : FontWeights.Normal,
+            FontStyle = span.Italic ? FontStyles.Italic : FontStyles.Normal,
+            FontFamily = new(span.Code ? "Consolas" : "Segoe UI")
+        };
+        if (span.ResourceKey is { } key) run.SetBinding(Run.TextProperty, UiLanguage.Binding(key));
+        paragraph.Inlines.Add(run);
+    }
     static string Source(Inline inline) => inline is Run run ? run.Text : (string?)inline.GetValue(SourceTextProperty) ?? "";
     // Copy-only, transient text projection. Keep WPF's exact selection semantics
     // (including rectangular table selections), replacing glyphs with source Runs.

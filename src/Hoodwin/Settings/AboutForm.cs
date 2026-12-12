@@ -1,15 +1,19 @@
+using System.Reflection;
 using System.Windows.Forms.Integration;
+using System.Windows.Input;
 using Hoodwin.Desktop;
+using TextBlock = System.Windows.Controls.TextBlock;
 
 internal sealed class AboutForm : HoodwinForm
 {
-    static readonly Size ClientSizeDip = new(360, 232);
+    static readonly Size ClientSizeDip = new(360, 366);
+    const string Author = "Vladyslav Merdov";
     readonly LauncherForm launcher;
 
-    internal AboutForm(LauncherForm launcher)
+    internal AboutForm(LauncherForm launcher, Action<Uri>? openPage = null)
     {
         this.launcher = launcher;
-        Text = "Hoodwin — About";
+        Localize(() => Text = "Hoodwin — " + UiLanguage.Get("About"));
         ShowInTaskbar = MinimizeBox = MaximizeBox = false;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         StartPosition = FormStartPosition.Manual;
@@ -20,7 +24,25 @@ internal sealed class AboutForm : HoodwinForm
         var view = new AboutView();
         view.InitializeComponent();
         view.Fox.Source = LauncherView.Artwork("fox-face");
+        view.KoFiBadge.Source = LauncherView.Artwork("ko-fi-button");
+        var assembly = typeof(AboutForm).Assembly;
+        var productVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? assembly.GetName().Version!.ToString();
+        view.VersionText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutVersion", productVersion));
+        view.AuthorText.SetBinding(TextBlock.TextProperty, UiLanguage.Binding("AboutCreatedBy", Author));
+        view.KoFiButton.Click += (_, _) => ProjectLinks.OpenKoFi(this, openPage);
+        view.GitHubLink.Click += (_, _) =>
+        {
+            ClearLinkFocusAfterMouseClick(view.GitHubLink, view.Surface);
+            ProjectLinks.OpenGitHub(this, openPage);
+        };
         view.CloseButton.Click += (_, _) => Close();
+        view.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            Close();
+        };
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         SizeChanged += Recenter;
         launcher.LocationChanged += Recenter;

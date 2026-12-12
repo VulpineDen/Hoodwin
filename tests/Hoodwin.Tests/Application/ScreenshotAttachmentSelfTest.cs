@@ -22,12 +22,16 @@ internal static class ScreenshotAttachmentSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "preview-settings.json")); store.Save(new() { NewChatPending = true });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "preview-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "preview-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
-            games: new GameSessions(processes, Path.Combine(directory, "preview-game.json")), conversation: conversation, manageLifecycle: true);
+            games: new GameSessions(processes, Path.Combine(directory, "preview-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
-        controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
+        const Keys FullShortcut = Keys.F20, RegionShortcut = Keys.F23;
+        controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false,
+            screenshot: new(HotkeySpec.Alt, (int)FullShortcut), region: new(HotkeySpec.Alt, (int)RegionShortcut));
         using var game = new Form { Text = "Hoodwin synthetic preview fixture", ClientSize = new(800, 600) };
+        using var fullscreen = new Form { Text = "Hoodwin synthetic fullscreen game", FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen!.Bounds, TopMost = true };
         int captureCount = 0;
         var captureLog = Path.Combine(directory, "preview-capture.jsonl");
         using var owner = new OverlayController(controller, processes, _ => { }, (window, _) => {
@@ -39,18 +43,27 @@ internal static class ScreenshotAttachmentSelfTest
         T? Field<T>(object value, string name) => (T?)value.GetType().GetField(name, flags)!.GetValue(value);
         void Set(object value, string name, object? field) => value.GetType().GetField(name, flags)!.SetValue(value, field);
         object? Call(string name, params object[] args) => typeof(OverlayController).GetMethod(name, flags)!.Invoke(owner, args);
-        var preview = Field<ScreenshotPreview>(owner, "preview")!;
+        var preview = owner.ImageField<ScreenshotPreview>("preview")!;
         var chat = Field<ChatOverlay>(owner, "chat")!;
         var composer = Field<ComposerText>(chat, "composer")!;
         var attach = Field<C.Button>(preview, "attach")!;
         var cancel = Field<C.Button>(preview, "cancel")!;
         void CurrentPreview() {
-            preview = Field<ScreenshotPreview>(owner, "preview")!;
+            preview = owner.ImageField<ScreenshotPreview>("preview")!;
             attach = Field<C.Button>(preview, "attach")!; cancel = Field<C.Button>(preview, "cancel")!;
+        }
+        static async Task SystemCloseAsync(W.Window window)
+        {
+            const uint systemCommand = 0x0112;
+            const int closeCommand = 0xf060;
+            var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            await FixtureForeground.ActivateExternalAsync(handle);
+            SendMessage(handle, systemCommand, closeCommand, IntPtr.Zero);
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         }
         await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process); Set(owner, "target", target);
-        bool PreviewUsesClientFrame() => Native.ClientBounds(game.Handle) is { } client &&
+        bool PreviewUsesClientFrame(Form targetWindow) => Native.ClientBounds(targetWindow.Handle) is { } client &&
             ScreenshotPreview.Frame(client) is { } frame && Native.WindowBounds(preview.Handle) == frame;
         async Task CheckTracking(string mode)
         {
@@ -62,7 +75,7 @@ internal static class ScreenshotAttachmentSelfTest
             timer.Stop();
             try {
                 game.SetBounds(original.Left + 31, original.Top + 24, original.Width - 56, original.Height - 38);
-                bool Followed() => preview.IsVisible && PreviewUsesClientFrame() &&
+                bool Followed() => preview.IsVisible && PreviewUsesClientFrame(game) &&
                     shield.IsVisible && Native.WindowBounds(shield.Handle) == Native.ClientBounds(game.Handle);
                 for (int attempt = 0; attempt < 50 && !Followed(); attempt++) await Task.Delay(10);
                 Check(mode + " and input shield follow a move and resize without polling",
@@ -79,22 +92,38 @@ internal static class ScreenshotAttachmentSelfTest
         composer.Text = "Keep this capture draft";
         foreach (var (region, openChat, showPopup) in new[] { (false, true, false), (true, true, true), (false, false, true), (true, false, true) }) {
             if (openChat) Call("OpenChat");
-            else Native.SetForegroundWindow(game.Handle);
+            else {
+                await FixtureForeground.ShowAndActivateAsync(fullscreen);
+                Set(owner, "target", new AttachedWindow(fullscreen.Handle, processes.Process));
+            }
+            var captureWindow = openChat ? game : fullscreen;
+            var center = new Point(fullscreen.Left + fullscreen.Width / 2, fullscreen.Top + fullscreen.Height / 2);
             if (showPopup) response.Show();
             var origin = Native.GetForegroundWindow();
             int before = captureCount;
-            CaptureHotkey(region);
+            if (openChat) CaptureHotkey(region);
+            else FixtureForeground.AltShortcutFrom(fullscreen, region ? RegionShortcut : FullShortcut);
             if (region) {
-                for (int i = 0; i < 200 && Field<CaptureOperation>(owner, "activeCapture")?.Selector == null; i++) await Task.Delay(10);
-                var selector = Field<CaptureOperation>(owner, "activeCapture")?.Selector ?? throw new IOException("Region hotkey did not open selection.");
+                for (int i = 0; i < 200 && owner.ImageField<CaptureOperation>("activeCapture")?.Selector == null; i++) await Task.Delay(10);
+                var selector = owner.ImageField<CaptureOperation>("activeCapture")?.Selector ?? throw new IOException("Region hotkey did not open selection.");
+                if (!openChat)
+                    Check("fullscreen region selector receives input above the game", WindowFromPoint(center) == selector.Handle);
                 Field<RegionDrag>(selector, "drag")!.Begin(new(20, 20)); selector.EndDrag(new(120, 100));
             }
             for (int i = 0; i < 200 && !preview.IsVisible; i++) await Task.Delay(10);
             string scenario = $"{(region ? "region" : "full")} capture from {(openChat ? "focused chat" : "game")}{(showPopup ? " with popup" : "")}";
             Check(scenario + " opens preview on the first hotkey",
-                origin == (openChat ? chat.Handle : game.Handle) && captureCount == before + 1 && preview.IsVisible &&
+                origin == (openChat ? chat.Handle : fullscreen.Handle) && captureCount == before + 1 && preview.IsVisible &&
                 !chat.IsVisible && !response.IsVisible && composer.Text == "Keep this capture draft" && browser.Sends == 0);
-            Check(scenario + " centers preview over the visible game client", PreviewUsesClientFrame());
+            Check(scenario + " centers preview over the visible game client", PreviewUsesClientFrame(captureWindow));
+            if (!openChat) {
+                // A borderless game can reassert its topmost position without taking keyboard focus.
+                Native.SetWindowPos(fullscreen.Handle, Native.Topmost, 0, 0, 0, 0, Native.NoMove | Native.NoSize | Native.NoActivate);
+                bool PreviewExposed() => WindowFromPoint(center) == preview.Handle && Native.GetForegroundWindow() == preview.Handle;
+                for (int i = 0; i < 150 && !PreviewExposed(); i++) await Task.Delay(10);
+                Check(scenario + $" exposes the focused preview above a topmost fullscreen game (hit={WindowFromPoint(center)}, " +
+                    $"foreground={Native.GetForegroundWindow()}, preview={preview.Handle}, game={fullscreen.Handle})", PreviewExposed());
+            }
             var phases = File.ReadLines(captureLog).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToList();
             var hiding = phases.Last(p => p.GetProperty("phase").GetString() == "before-hide").GetProperty("ownWindows").EnumerateArray().ToArray();
             var hidden = phases.Last(p => p.GetProperty("phase").GetString() == "after-hide");
@@ -104,15 +133,22 @@ internal static class ScreenshotAttachmentSelfTest
                 hidden.GetProperty("foreground").GetProperty("handle").GetString() == hidden.GetProperty("target").GetProperty("handle").GetString() &&
                 hidden.GetProperty("ownWindows").EnumerateArray().All(w => !w.GetProperty("native").GetProperty("visible").GetBoolean()));
             if (before == 0) await CheckTracking("capture preview");
-            Call("CancelScreenshot");
+            bool escapeSent = Native.SendEscape(preview.Handle);
+            for (int i = 0; i < 50 && preview.IsVisible; i++) await Task.Delay(10);
+            Check(scenario + " closes with one native Escape",
+                escapeSent && !preview.IsVisible && owner.ImageField<ScreenshotDraft>("screenshot") == null &&
+                Native.GetForegroundWindow() == captureWindow.Handle && browser.Sends == 0);
         }
+        fullscreen.Hide();
+        Set(owner, "target", target);
+        await FixtureForeground.ShowAndActivateAsync(game);
         using (var switchedTo = new Form { Text = "Synthetic focus switch" }) {
             Call("OpenChat"); int before = captureCount;
             CaptureHotkey(region: false);
             switchedTo.Show(); switchedTo.Activate(); Native.SetForegroundWindow(switchedTo.Handle);
-            for (int i = 0; i < 200 && Field<CaptureOperation>(owner, "activeCapture") != null; i++) await Task.Delay(10);
+            for (int i = 0; i < 200 && owner.ImageField<CaptureOperation>("activeCapture") != null; i++) await Task.Delay(10);
             Check("switching away during the capture handoff keeps the other window focused and skips the frame",
-                Native.GetForegroundWindow() == switchedTo.Handle && captureCount == before && !preview.IsVisible && Field<ScreenshotDraft>(owner, "screenshot") == null);
+                Native.GetForegroundWindow() == switchedTo.Handle && captureCount == before && !preview.IsVisible && owner.ImageField<ScreenshotDraft>("screenshot") == null);
         }
         if (Environment.GetCommandLineArgs().Contains("--capture-hotkeys-only")) return;
         await conversation.ClearSavedHistoryAsync();
@@ -124,22 +160,22 @@ internal static class ScreenshotAttachmentSelfTest
             owner.CloseChat(); Native.SetForegroundWindow(game.Handle);
             bool correction = controller.Settings.HdrCorrectionEnabled;
             var draft = new ScreenshotDraft(input.Render(correction), controller.InteractionChat!, target, input, correction);
-            Set(owner, "screenshot", draft); preview.SetDraft(draft); preview.Show(); Native.SetForegroundWindow(preview.Handle); preview.FocusActions(); Call("TrackVisibility"); preview.UpdateLayout();
+            owner.SetImageField("screenshot", draft); preview.SetDraft(draft); preview.Show(); Native.SetForegroundWindow(preview.Handle); preview.FocusActions(); Call("TrackVisibility"); preview.UpdateLayout();
             return draft;
         }
         bool Released(ScreenshotDraft draft) => draft.Source == null && Field<ImageSelection>(draft, "image") == null &&
-            Field<ScreenshotDraft>(owner, "screenshot") == null && Field<ScreenshotDraft>(preview, "draft") == null && Field<C.Image>(preview, "image")!.Source == null;
+            owner.ImageField<ScreenshotDraft>("screenshot") == null && Field<ScreenshotDraft>(preview, "draft") == null && Field<C.Image>(preview, "image")!.Source == null;
         async Task<ScreenshotDraft> Capture(bool region) {
             owner.CloseChat(); Native.SetForegroundWindow(game.Handle);
             var operation = (Task)Call("OpenCaptureAsync", game.Handle, region)!;
-            var capture = Field<CaptureOperation>(owner, "activeCapture")!;
+            var capture = owner.ImageField<CaptureOperation>("activeCapture")!;
             if (region) {
                 for (int i = 0; i < 40 && capture.Selector == null && !operation.IsCompleted; i++) await Task.Delay(25);
                 var selector = capture.Selector ?? throw new IOException("Busy region capture did not open.");
                 Field<RegionDrag>(selector, "drag")!.Begin(new(20, 20)); selector.EndDrag(new(120, 100));
             }
             await operation;
-            return Field<ScreenshotDraft>(owner, "screenshot") ?? throw new IOException($"Busy capture did not open preview (cancelled={capture.Canceled}, target={Field<AttachedWindow>(owner, "target") == target}, history={controller.HistoryChat == chatId}, enabled={controller.Settings.OverlayEnabled}, disposed={Field<bool>(owner, "disposed")}).");
+            return owner.ImageField<ScreenshotDraft>("screenshot") ?? throw new IOException($"Busy capture did not open preview (cancelled={capture.Canceled}, target={Field<AttachedWindow>(owner, "target") == target}, history={controller.HistoryChat == chatId}, enabled={controller.Settings.OverlayEnabled}, disposed={Field<bool>(owner, "disposed")}).");
         }
         composer.Text = "Keep text\nSecond line";
         using var oldPixels = new Bitmap(16, 12); using (var g = Graphics.FromImage(oldPixels)) g.Clear(Color.Orange);
@@ -148,12 +184,12 @@ internal static class ScreenshotAttachmentSelfTest
         var assignedImage = new ResponseImage("sent", "ready", oldImage.Bytes);
         var assignedTurn = new ChatTurn("assigned-history-row", chatId, "") { Complete = true, SentImage = assignedImage };
         conversation.Buffer.Add(assignedTurn);
-        var viewType = typeof(OverlayController).GetNestedType("HistoryView", BindingFlags.NonPublic)!;
+        var viewType = owner.ImageSession().GetType().GetNestedType("HistoryView", BindingFlags.NonPublic)!;
         bool OwnsSelectedRow(string localChat)
         {
             var view = Activator.CreateInstance(viewType, assignedTurn, assignedImage, target,
                 controller.Games!.Current!.ContextKey, localChat)!;
-            return (bool)Call("OwnsHistoryView", view)!;
+            return (bool)owner.ImageCommand("OwnsHistoryView", view)!;
         }
         Check("viewer accepts the assigned history row in its original attachment only",
             OwnsSelectedRow(controller.InteractionChat!) && !OwnsSelectedRow("expired-attachment-scope"));
@@ -187,7 +223,7 @@ internal static class ScreenshotAttachmentSelfTest
         preview.HandleKey(I.Key.Enter, I.ModifierKeys.Control); preview.HandleKey(I.Key.Enter, I.ModifierKeys.Shift); preview.HandleKey(I.Key.Enter, I.ModifierKeys.None, repeat: true);
         Check("modified and repeated Enter leave preview and transport untouched", preview.IsVisible && browser.Sends == sends && Field<ImageSelection>(chat, "attachment") == oldImage);
         controller.SetHdrCorrection(true);
-        for (int i = 0; i < 200 && Field<bool>(owner, "correcting"); i++) await Task.Delay(10);
+        for (int i = 0; i < 200 && owner.ImageField<bool>("correcting"); i++) await Task.Delay(10);
         var selected = draft.Image;
         // A paste started earlier must not replace a newer explicit screenshot attachment.
         var pasted = new W.DataObject();
@@ -210,14 +246,14 @@ internal static class ScreenshotAttachmentSelfTest
         attach.RaiseEvent(new W.RoutedEventArgs(C.Primitives.ButtonBase.ClickEvent));
         Check("button transfers encoded SDR crop with text and releases preview resources", Field<ImageSelection>(chat, "attachment") == regionImage && regionImage.Bytes.SequenceEqual(regionSource.Render(false).Bytes) && composer.Text.Contains("Second line") && Released(draft));
         draft = Open(); controller.SetHdrCorrection(false);
-        bool wasCorrecting = Field<bool>(owner, "correcting");
+        bool wasCorrecting = owner.ImageField<bool>("correcting");
         cancel.RaiseEvent(new W.RoutedEventArgs(C.Primitives.ButtonBase.ClickEvent));
-        for (int i = 0; i < 200 && Field<bool>(owner, "correcting"); i++) await Task.Delay(10);
+        for (int i = 0; i < 200 && owner.ImageField<bool>("correcting"); i++) await Task.Delay(10);
         Check("Cancel invalidates pending HDR work and releases capture while preserving previous draft", wasCorrecting && Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line") && browser.Sends == sends);
         draft = Open(); Call("HidePreview"); controller.SetOverlay(false); controller.SetOverlay(true);
-        Check("temporary hiding keeps the retained source and encoded image", Field<ScreenshotDraft>(owner, "screenshot") == draft && draft.Source == source && !preview.IsVisible);
-        preview.Show(); Native.SetForegroundWindow(preview.Handle); Call("TrackVisibility"); preview.HandleKey(I.Key.Escape, I.ModifierKeys.None);
-        Check("Escape fully cancels without changing the chat draft", Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line"));
+        Check("temporary hiding keeps the retained source and encoded image", owner.ImageField<ScreenshotDraft>("screenshot") == draft && draft.Source == source && !preview.IsVisible);
+        preview.Show(); Native.SetForegroundWindow(preview.Handle); Call("TrackVisibility"); preview.HandleKey(I.Key.Escape, I.ModifierKeys.None, repeat: true);
+        Check("an Escape marked as repeated still cancels without changing the chat draft", Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line"));
         browser.UploadReady = new(); browser.Pause = true;
         var send = chat.SendComposerAsync(); var pending = conversation.Pending;
         draft = await Capture(false); bool fullOpened = preview.IsVisible;
@@ -228,12 +264,30 @@ internal static class ScreenshotAttachmentSelfTest
         draft = await Capture(true); var next = draft.Image; attach.RaiseEvent(new W.RoutedEventArgs(C.Primitives.ButtonBase.ClickEvent)); composer.Text = "Next draft";
         bool sendBlocked = controller.Busy && !Field<C.Button>(chat, "send")!.IsEnabled;
         await chat.SendComposerAsync();
+        var receiving = conversation.Pending;
+        var chatHandle = chat.Handle;
+        await SystemCloseAsync(chat);
+        Check("system close hides the chat, returns focus to the game and preserves the next draft and active receipt",
+            !chat.IsVisible && Native.IsWindow(chatHandle) && Native.GetForegroundWindow() == game.Handle &&
+            receiving?.MessageId != null && conversation.Pending == receiving && !send.IsCompleted &&
+            Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
+        Call("OnHotkey", OverlayHotkeys.ChatId, game.Handle);
+        Check("the same chat reopens with its staged image and text",
+            chat.IsVisible && chat.Handle == chatHandle && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
+        var cancelled = await Capture(false);
+        var captureHandle = preview.Handle;
+        await SystemCloseAsync(preview);
+        Check("system close cancels the capture, returns game focus and leaves the independent send and chat draft intact",
+            Released(cancelled) && !preview.IsVisible && Native.IsWindow(captureHandle) && Native.GetForegroundWindow() == game.Handle &&
+            conversation.Pending == receiving && !send.IsCompleted && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft");
         browser.Release.TrySetResult(true); await send;
         Check("region capture attaches during streaming while shared Send stays blocked and preserves both payloads", sendBlocked && browser.Sends == sends + 1 && browser.LastRequest?.ImageBytes == regionImage.Bytes &&
             browser.LastRequest.SubmittedText == "[Hoodwin | game=preview-fixture] Keep text\nSecond line" && Field<ImageSelection>(chat, "attachment") == next && composer.Text == "Next draft" && Released(draft));
-        draft = Open(); Set(owner, "target", target with { Handle = IntPtr.Zero }); Call("AttachScreenshot", false);
-        Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && Field<ScreenshotDraft>(owner, "screenshot") == draft && browser.Sends == sends + 1);
-        Set(owner, "target", target); Call("CancelScreenshot");
+        draft = Open();
+        Check("the capture preview reopens after system close", preview.IsVisible && preview.Handle == captureHandle);
+        Set(owner, "target", target with { Handle = IntPtr.Zero }); owner.ImageCommand("AttachScreenshot", false);
+        Check("stale target cannot replace the current attachment", Field<ImageSelection>(chat, "attachment") == next && owner.ImageField<ScreenshotDraft>("screenshot") == draft && browser.Sends == sends + 1);
+        Set(owner, "target", target); owner.ImageCommand("CancelDraft");
 
         // Shared-window viewing uses the same isolated game/transport and real history cache.
         var history = Field<ChatHistoryView>(chat, "history")!;
@@ -283,8 +337,8 @@ internal static class ScreenshotAttachmentSelfTest
             Check("viewing selects " + selectedImage.Id + " only on double click without capture, HDR or Attach", singleClosed && preview.IsVisible && chat.IsVisible &&
                 preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == selectedImage.CachedBitmap &&
                 attach.Visibility == W.Visibility.Collapsed && Field<C.CheckBox>(preview, "correction")!.Visibility == W.Visibility.Collapsed &&
-                (string)cancel.Content == "Close · Esc" && Field<ScreenshotDraft>(owner, "screenshot") == null && browser.Sends == viewerSends);
-            Check("viewing centers " + selectedImage.Id + " over the visible game client", PreviewUsesClientFrame());
+                (string)cancel.Content == "Close · Esc" && owner.ImageField<ScreenshotDraft>("screenshot") == null && browser.Sends == viewerSends);
+            Check("viewing centers " + selectedImage.Id + " over the visible game client", PreviewUsesClientFrame(game));
             preview.HandleKey(I.Key.Escape, I.ModifierKeys.None); await Task.Delay(30);
             Check($"viewing close releases {selectedImage.Id} while preserving history, draft and reading position (opening drift={openedY - readingY:F2}, closing drift={slot.TranslatePoint(new(), history).Y - openedY:F2}, offset change={scroll.VerticalOffset - reading:F2})", !preview.IsVisible && chat.IsVisible &&
                 !preview.ViewingHistory && Field<HistoryImageCache.Lease>(preview, "imageLease") == null && Field<C.Image>(preview, "image")!.Source == null &&
@@ -323,13 +377,13 @@ internal static class ScreenshotAttachmentSelfTest
             await OpenImage(turn.ResponseImages[1]);
             var captureTask = (Task)Call("OpenCaptureAsync", preview.Handle, region)!;
             if (region) {
-                for (int i = 0; i < 80 && Field<CaptureOperation>(owner, "activeCapture")?.Selector == null && !captureTask.IsCompleted; i++) await Task.Delay(10);
-                var selector = Field<CaptureOperation>(owner, "activeCapture")?.Selector ?? throw new IOException("Viewer-to-region capture did not open.");
+                for (int i = 0; i < 80 && owner.ImageField<CaptureOperation>("activeCapture")?.Selector == null && !captureTask.IsCompleted; i++) await Task.Delay(10);
+                var selector = owner.ImageField<CaptureOperation>("activeCapture")?.Selector ?? throw new IOException("Viewer-to-region capture did not open.");
                 Field<RegionDrag>(selector, "drag")!.Begin(new(20, 20)); selector.EndDrag(new(120, 100));
             }
             await captureTask;
             CurrentPreview();
-            var captured = Field<ScreenshotDraft>(owner, "screenshot")!;
+            var captured = owner.ImageField<ScreenshotDraft>("screenshot")!;
             Check((region ? "region" : "full") + " capture replaces viewing and hides chat without mutating its draft", preview.IsVisible && !preview.ViewingHistory && !chat.IsVisible &&
                 captured != null && Field<HistoryImageCache.Lease>(preview, "imageLease") == null && attach.Visibility == W.Visibility.Visible &&
                 Field<ImageSelection>(chat, "attachment") == expectedDraft && composer.Text == "Next draft" && browser.Sends == viewerSends);
@@ -339,9 +393,9 @@ internal static class ScreenshotAttachmentSelfTest
         CurrentPreview(); draft = Open(); controller.SetHdrCorrection(!controller.Settings.HdrCorrectionEnabled);
         Call("OnHotkey", 2, preview.Handle);
         await OpenImage(turn.SentImage!);
-        for (int i = 0; i < 200 && Field<bool>(owner, "correcting"); i++) await Task.Delay(10);
+        for (int i = 0; i < 200 && owner.ImageField<bool>("correcting"); i++) await Task.Delay(10);
         Check("opening chat cancels capture and late HDR work cannot replace history viewing", draft.Source == null && Field<ImageSelection>(draft, "image") == null &&
-            Field<ScreenshotDraft>(owner, "screenshot") == null && preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
+            owner.ImageField<ScreenshotDraft>("screenshot") == null && preview.ViewingHistory && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
         controller.SetChatAutoScroll(true);
         browser.Release = new(); browser.Pause = true;
         var active = conversation.SendAsync(chatId, "Synthetic viewer streaming", CancellationToken.None, new(Game: "fixture-game"));
@@ -352,6 +406,15 @@ internal static class ScreenshotAttachmentSelfTest
         conversation.History.Last().Response += "\nAnother synthetic increment"; history.Refresh(); chat.UpdateLayout(); await Task.Delay(30);
         Check("streaming while viewing keeps the reading anchor and receipt independent", preview.ViewingHistory && activeTurn != null && conversation.Pending == activeTurn &&
             anchorY != null && Math.Abs(imageSlot!.TranslatePoint(new(), history).Y - anchorY.Value) < 1 && controller.Settings.ChatAutoScrollEnabled);
+        var viewerHandle = preview.Handle;
+        await SystemCloseAsync(preview);
+        Check("system close retires the focused viewer, returns to chat and preserves the active receipt and draft",
+            !Native.IsWindow(viewerHandle) && chat.IsVisible && Native.GetForegroundWindow() == chat.Handle &&
+            conversation.Pending == activeTurn && !active.IsCompleted && composer.Text == "Next draft" &&
+            Field<ImageSelection>(chat, "attachment") == expectedDraft);
+        await OpenImage(turn.SentImage!);
+        Check("the viewer reopens the same history image after system close",
+            preview.ViewingHistory && preview.IsVisible && Field<C.Image>(preview, "image")!.Source == turn.SentImage!.CachedBitmap);
         preview.HandleKey(I.Key.Escape, I.ModifierKeys.None);
         browser.Release.TrySetResult(true); await active;
         Check("viewer Escape does not cancel the in-flight exchange or next draft", conversation.Pending == null && conversation.History.Last().Complete &&
@@ -388,6 +451,11 @@ internal static class ScreenshotAttachmentSelfTest
                 using var file = File.Create(Path.Combine(directory, "viewer-" + size.Width + ".png")); encoder.Save(file);
             }
         } finally { viewer.Close(); await isolatedCache.ResetAsync(dispose: true); }
+        CurrentPreview();
+        var finalPreview = new System.Windows.Interop.WindowInteropHelper(preview).EnsureHandle();
+        owner.Dispose();
+        Check("normal overlay shutdown destroys the reusable chat and preview windows",
+            !Native.IsWindow(chatHandle) && !Native.IsWindow(finalPreview));
     }
     static async Task RunNativeAsync(string directory, Action<string, bool> check)
     {
@@ -401,7 +469,7 @@ internal static class ScreenshotAttachmentSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "native-preview-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "native-preview-settings.json")); store.Save(new() { ConversationId = chatId });
-        using var conversation = new UserConversation(browser, Path.Combine(directory, "native-preview-user.json"));
+        using var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "native-preview-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "native-preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "native-preview-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -419,11 +487,11 @@ internal static class ScreenshotAttachmentSelfTest
             var target = new AttachedWindow(game.Handle, processes.Process);
             typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target);
             controller.SetOverlay(true); Call("OnHotkey", 2, game.Handle);
-            var chat = Field<ChatOverlay>(owner, "chat"); var preview = Field<ScreenshotPreview>(owner, "preview");
+            var chat = Field<ChatOverlay>(owner, "chat"); var preview = owner.ImageField<ScreenshotPreview>("preview");
             var turn = new ChatTurn("native", chatId, "Native order probe") { Complete = true, SentImage = new("sent", "ready", Pixels(Color.Red)) };
             conversation.Buffer.Add(turn); conversation.Buffer.Images.Observe(turn);
             Native.SetForegroundWindow(chat.Handle); Call("OpenHistoryImage", turn, turn.SentImage);
-            preview = Field<ScreenshotPreview>(owner, "preview");
+            preview = owner.ImageField<ScreenshotPreview>("preview");
             for (int i = 0; i < 100 && (!preview.IsVisible || Field<bool>(preview, "preparingNativeShow")); i++) await Task.Delay(10);
             if (!preview.IsVisible || Field<bool>(preview, "preparingNativeShow")) throw new IOException("Native order probe did not open its viewer.");
             var overlap = Rectangle.Intersect(Native.ClientBounds(chat.Handle)!.Value, Native.ClientBounds(preview.Handle)!.Value);
@@ -466,20 +534,20 @@ internal static class ScreenshotAttachmentSelfTest
                 foreach (var (selected, expected) in new[] { (turn.ResponseImages[0], Color.Lime), (turn.ResponseImages[1], Color.Blue),
                     (turn.SentImage!, Color.Red), (turn.ResponseImages[0], Color.Lime) }) {
                     int previous = SamplePixel(); var oldHandle = preview.Handle;
-                    Call("CloseHistoryImage", true);
+                    owner.ImageCommand("CloseHistoryImage", true);
                     oldWindowsReleased &= !Native.IsWindow(oldHandle);
                     Native.SetForegroundWindow(chat.Handle); Call("OpenHistoryImage", turn, selected);
-                    preview = Field<ScreenshotPreview>(owner, "preview");
+                    preview = owner.ImageField<ScreenshotPreview>("preview");
                     for (int i = 0; i < 40; i++) {
                         int pixel = SamplePixel(); chatSwitchFrames++; if (pixel == previous) chatSwitchOldFrames++;
                         await Task.Delay(8);
                     }
                     switchedPixelsReady &= preview.IsVisible && SamplePixel() == expected.ToArgb();
                 }
-                Call("CloseHistoryImage", true);
+                owner.ImageCommand("CloseHistoryImage", true);
                 Native.SetForegroundWindow(chat.Handle); Call("OpenHistoryImage", turn, turn.SentImage!);
-                Call("CloseHistoryImage", true); await Task.Delay(80);
-                pendingOpenCancelled = !Field<ScreenshotPreview>(owner, "preview").IsVisible;
+                owner.ImageCommand("CloseHistoryImage", true); await Task.Delay(80);
+                pendingOpenCancelled = !owner.ImageField<ScreenshotPreview>("preview").IsVisible;
             } finally { chat.IsVisibleChanged -= visibility; }
             owner.CloseChat();
         }

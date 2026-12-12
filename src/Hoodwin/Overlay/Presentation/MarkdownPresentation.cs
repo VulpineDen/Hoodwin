@@ -4,7 +4,7 @@ using Markdig.Syntax.Inlines;
 using Markdig.Extensions.Tables;
 
 // Data-only presentation model: no WPF objects or remote resources on the parser worker.
-internal sealed record RichSpan(string Text, bool Bold = false, bool Italic = false, bool Code = false);
+internal sealed record RichSpan(string Text, bool Bold = false, bool Italic = false, bool Code = false, string? ResourceKey = null);
 internal sealed record RichBlock(string Kind, RichSpan[] Spans, int Level = 0, RichSpan[][][]? Rows = null)
 {
     public string Text => string.Concat(Spans.Select(s => s.Text));
@@ -83,7 +83,7 @@ internal static class MarkdownPresentation
                     case Markdig.Extensions.Tables.Table table:
                         const int maxTableRows = 500;
                         const int maxTableColumns = 24;
-                        if (light) { output.Add(new("paragraph", [new("Table · open full chat", Italic:true)])); break; }
+                        if (light) { output.Add(new("paragraph", [new(UiLanguage.Get("OpenTable"), Italic: true, ResourceKey: "OpenTable")])); break; }
                         var rows = table.Cast<TableRow>().Select(row => row.Cast<Markdig.Extensions.Tables.TableCell>().Select(Cell).ToArray()).ToArray();
                         if (rows.Length > maxTableRows || rows.Any(row => row.Length > maxTableColumns)) throw new InvalidDataException("Table layout limit");
                         output.Add(new("table", [], Rows:rows)); break;
@@ -108,6 +108,6 @@ internal static class MarkdownPresentation
         catch (Exception ex) when (ex is InvalidDataException or ArgumentException) { return Fallback(source, light); }
     }
     static RichMessage Fallback(string source, bool light) => new(light
-        ? [new("paragraph", [new("Large response · open full chat", Italic:true)])]
-        : [new("paragraph", [new("Large response shown as source to preserve all content.", Italic:true)]), new("source", [new(source, Code:true)])], true);
+        ? [new("paragraph", [new(UiLanguage.Get("LongReply"), Italic: true, ResourceKey: "LongReply")])]
+        : [new("paragraph", [new(UiLanguage.Get("LongSource"), Italic: true, ResourceKey: "LongSource")]), new("source", [new(source, Code:true)])], true);
 }

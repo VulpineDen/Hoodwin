@@ -31,7 +31,7 @@ internal static class StreamScrollFrames
         var transport = new ScrollSelfTest.StreamingBrowser();
         var store = new SettingsStore(Path.Combine(root, "settings.json"));
         store.Save(new() { ConversationId = chat, HistoryDepth = seedCount, ExperimentalTextRender = kind == "short" });
-        using var user = new UserConversation(transport, Path.Combine(root, "user.json"));
+        using var user = new UserConversation(transport, TestProfile.Create(root));
         var processes = new Stage3SelfTest.FakeProcesses();
         using var controller = ControllerFixture.Create(setup, store, conversation: user,
             services: new ServiceCoordinator(setup, Path.Combine(root, "service.json")),

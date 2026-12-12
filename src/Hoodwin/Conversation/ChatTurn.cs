@@ -29,7 +29,7 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     internal ActivitySignal Activity { get; private set; }
     internal void ClearActivity() => Activity = default;
     internal string? ActivityText(string fallbackName) => Activity.Describe(AgentName ?? fallbackName);
-    internal string ProgressText(string fallbackName) => ActivityText(fallbackName) ?? $"Waiting for {AgentName ?? fallbackName}…";
+    internal string ProgressText(string fallbackName) => ActivityText(fallbackName) ?? UiLanguage.Format("WaitingForAgent", AgentName ?? fallbackName);
     public bool Complete { get; set; }
     // Complete ends the local row. Failure distinguishes it from a received reply.
     public OrdinaryTurnFailure? Failure { get; set; }
@@ -47,9 +47,9 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     public bool SessionOnly { get; set; }
     public HistoryOrigin? Origin { get; set; }
     public string? AgentName { get; set; }
-    public string? SubmissionError { get; set; }
+    internal UiMessage? SubmissionNotice { get; set; }
+    public string? SubmissionError => SubmissionNotice?.ToString();
     public ResponseImage? SentImage { get; set; }
-    public long MediaBytes => (SentImage?.ResidentBytes ?? 0) + ResponseImages.Sum(i => i.ResidentBytes);
     public void ReleaseText() { Text = ""; Response = ""; TextResident = false; }
     public void RecordSpill(string? file, bool evictText)
     {
@@ -107,7 +107,7 @@ internal sealed class ChatTurn(string id, string chat, string text, string? gene
     {
         Chat = chat;
         AgentName = agentName;
-        SubmissionError = null;
+        SubmissionNotice = null;
     }
     // Exact submitted payload; completed media may move into the temporary session store.
     [System.Text.Json.Serialization.JsonIgnore]

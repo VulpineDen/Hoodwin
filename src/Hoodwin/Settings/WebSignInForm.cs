@@ -17,13 +17,13 @@ internal abstract class WebSignInForm : HoodwinForm
 
     protected void HideSignInHeader() => headerHost?.Hide();
 
-    protected void PrepareSignInWindow(string title, Form? owner, Size preferredSizeDip)
+    protected void PrepareSignInWindow(string providerName, Form? owner, Size preferredSizeDip)
     {
         if (headerHost == null)
         {
             header = new ProviderSignInHeader();
             header.InitializeComponent();
-            header.ProviderTitle.Text = title;
+            Localize(() => header.ProviderTitle.Text = UiLanguage.Format("ProviderLogin", providerName));
             header.Fox.Source = LauncherView.Artwork("fox-header-preferences");
             header.CloseButton.Click += (_, _) => Close();
             headerHost = new ElementHost { Dock = DockStyle.Top, Child = header };

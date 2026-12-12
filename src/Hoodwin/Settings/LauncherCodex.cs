@@ -130,6 +130,6 @@ public partial class LauncherView
             (Conversation.SelectedItem as ChatChoice)?.WorkingDirectory ??
             (settings.Scope.ProviderId == CodexProvider.Id && selectedId == RememberedId &&
                 (!Authorized || controller.PickerScope == settings.Scope) ? settings.WorkingDirectory : null);
-        CodexWorkspace.Text = signedIn && folder != null ? "Workspace: " + folder : "";
+        CodexWorkspace.Text = signedIn && folder != null ? UiLanguage.Format("Workspace", folder) : "";
     }
 }

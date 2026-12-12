@@ -36,6 +36,7 @@ internal sealed class HermesFixture : IDisposable
     public bool RequireGrant;
     public bool GrantExpired;
     public Func<string, Task>? BeforeReply;
+    public Task? HoldHandshakeReply;
     public string ProfileDefault = "medium";
     public const string Grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     public const string ExpectedIntroduction = "This chat is dedicated to Hoodwin.\nSuggested title: Hoodwin Chat.\nReply only with OK.";
@@ -308,6 +309,7 @@ internal sealed class HermesFixture : IDisposable
                     }
                     await Result(new { admission_id = admission, @ref = new { session_id = sid, profile_id = "/profiles/" + profile }, authority_epoch = 19,
                         execution_generation = (int?)null, status = "queued" });
+                    if (service && HoldHandshakeReply is { } heldReply) await heldReply.WaitAsync(stopping.Token);
                     if (!service && Mode == "queued") break;
                     // The live Hermes model retried a silent introduction beyond the handshake deadline.
                     if (body == ServiceCoordinator.Introduction) break;
@@ -322,7 +324,7 @@ internal sealed class HermesFixture : IDisposable
                         await Write(new { jsonrpc = "2.0", method = "event", @params = new { type = "message.delta", session_id = sid,
                             admission_id = admission, authority_epoch = 19, execution_generation = 4, payload = new { text = "unsequenced" } } });
                     var name = AssistantNames.GetValueOrDefault((profile, sid), "Fixture Hermes");
-                    var answer = service && Mode != "bad-handshake" ? $"HOODWIN_OK {submission}\nHOODWIN_NAME {JsonSerializer.Serialize(name)}" :
+                    var answer = service ? HandshakeFixture.Reply(Mode, submission, name) :
                         intro ? "OK" : Mode == "stream-only" ? "" : MediaAnswer ?? "Owned answer";
                     await Event("message.complete", new { text = answer, status = "complete", outcome = "completed", admission_id = admission,
                         persisted_turn = new { submission_id = submission } }, sid, admission, 4); break;

@@ -42,14 +42,14 @@ internal sealed partial class SetupController
                 {
                     _accessibleChat = null;
                     _sessionAvailable = false;
-                    HandshakeStatus = "Not checked";
-                    Set(ConnectionState.Disconnected, "Disconnected.");
+                    handshakeNotice = UiMessage.Resource("NotChecked");
+                    Set(ConnectionState.Disconnected, UiMessage.Resource("DisconnectedState"));
                 }
                 if (selected is HermesProvider or OpenClawProvider) scope = scope with { AgentId = null };
                 PickerOpen = PickerSignInRequired = true;
                 _pickerProvider = selected;
                 _pickerScope = scope;
-                PickerMessage = "Sign in required.";
+                pickerNotice = UiMessage.Resource("SignInSentence");
             }
             var draft = Settings.LauncherChoice(scope.ProviderId);
             if (draft == null || draft.Scope.AccountOrEndpoint == scope.AccountOrEndpoint)
@@ -60,7 +60,7 @@ internal sealed partial class SetupController
                 {
                     Settings = Settings.WithLauncherChoice(cleared);
                     PickerFailed = true;
-                    PickerMessage = "Signed out. The cleared launcher choice could not be saved. " + ex.Message;
+                    pickerNotice = UiMessage.WithDetail("SignedOutUnsaved", ex);
                 }
             }
         }
@@ -119,7 +119,7 @@ internal sealed partial class SetupController
         // Retire its resources while preserving all recovery journals.
         _connectionActive = _sessionAvailable = _initialized = false;
         _accessibleChat = null;
-        HandshakeStatus = "Not checked";
+        handshakeNotice = UiMessage.Resource("NotChecked");
         try
         {
             if (games?.Current != null) ReleaseGameAttachment();
@@ -128,6 +128,6 @@ internal sealed partial class SetupController
         catch (Exception) { /* Continue retiring the connection. */ }
         try { await Connection.ReleaseAsync(_lifetime.Token); _browserTouched = false; }
         catch (Exception) { /* The provider can still clear its authorization. */ }
-        Set(ConnectionState.Disconnected, "Disconnected.");
+        Set(ConnectionState.Disconnected, UiMessage.Resource("DisconnectedState"));
     }
 }

@@ -6,13 +6,13 @@ run directory and its `report.json` for review.
 
 [Run a test](#run-a-test) · [Review the result](#review-the-result) · [Investigate a problem](#investigate-a-problem) · [Choose a group](#fixture-map)
 
-## Accepted 0.8.0 baseline
+## Accepted 1.0.0 baseline
 
-On 2026-12-07 the full Windows regression passed on clean product and runner
-revision `94a305c`. The x64 Release build succeeded, all 44 groups finished
-successfully and all 2,161 checks passed. The preceding run on `4ef0dcf`
-had 2,260 checks in the same 44 groups. The difference comes from retiring
-legacy layout assertions and consolidating checks on the current UI.
+On 2026-12-12 the full Windows regression passed on clean product and runner
+revision `34f26c7`. The x64 Release build completed with zero warnings and
+zero errors. All 44 groups and 2,762 checks passed. The previous 0.8.0
+baseline at `94a305c` covered 2,161 checks in the same 44 groups.
+Installer and package probes run separately from the application suite.
 
 ## Run a test
 
@@ -100,7 +100,7 @@ This PowerShell command lists the five newest run directories for the target che
 
 ```powershell
 Get-ChildItem -Directory '.\artifacts\test-runs' |
-    Sort-Object Name -Descending |
+    Sort-Object LastWriteTime -Descending |
     Select-Object -First 5 Name, FullName
 ```
 
@@ -185,11 +185,11 @@ Choose any group in the middle column with `-Group`.
 
 | Fixture origin | External groups | Windows requirements and coverage |
 | --- | --- | --- |
-| Local build layout | `runtime-assets` | Headless. Compares all four scripts read through the product loader with the target checkout's source text and checks executable-relative storage and the absence of loose scripts. |
+| Local build layout | `runtime-assets` | Headless. Checks the embedded browser scripts and shared modules against source, verifies the Windows user profile path and checks for loose scripts. |
 | NovaForm layout mode | `layout` | Interactive desktop. Five minimized, normal, minimum-size and restored cases on the actual transport form. The browser stays uninitialized. |
 | SetupSelfTest controller and journal fixtures | `connection-failures`, `recovery-actions` | No interactive desktop required. Deadline cancellation, log redaction and file locks, interrupted receipts and explicit recovery using local files and fake transports. |
-| Launcher and owned windows | `setup`, `startup`, `preferences`, `gear` | Desktop. Provider cards, Codex file and folder selection, connection, tray, settings persistence, shortcuts, About and sign-out. Provider UI uses isolated CLI, Gateway and sign-in fixtures. |
-| Service, attachment, identity and lifecycle | `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Connection and session checks use synthetic processes, journals and exchanges. Attachment exercises hotkeys. Identity also uses a mapped WebView. |
+| Launcher and owned windows | `setup`, `startup`, `preferences`, `gear` | Desktop. Provider selection, startup, tray, settings, shortcuts, live language changes, update checks, About links and sign-out. Local fixtures simulate providers and GitHub responses. |
+| Service, attachment, identity and lifecycle | `service`, `attachment`, `identity`, `lifecycle`, `reconnect` | Desktop. Synthetic processes and exchanges exercise switching games during a reply, repeat Attach, connection warnings and recovery. Identity also uses a mapped WebView. |
 | Overlay display and input | `preview-placement`, `notice-placement`, `overlay-palette`, `send-shortcut` | Desktop. Preview and notification placement, overlay rendering, message backgrounds and composer shortcuts. |
 | History, selection and presentation | `data`, `memory`, `scroll`, `history-position`, `reopen`, `placement`, `selection`, `markdown`, `text-render` | Desktop. Realized WinForms/WPF controls, layout, selection, focus and popup positioning. Markdown includes local DOM extraction. Text rendering includes the composer fixture. |
 | Image, region, native capture, stages 4 and 5 | `hdr`, `hdr-native`, `clipboard`, `preview`, `region`, `capture`, `notification` | Desktop. Synthetic frames and clipboard providers, region selection and overlays. Foreground, minimize/restore and pixel capture need an available display. `hdr-native` also needs desktop duplication. |
@@ -208,3 +208,16 @@ are outside the synthetic suite. The explicit probe root holds its own `private/
 and evidence. Use a separate fixture directory for these probes so that their
 outputs stay outside the local application bundle. Agree personal-history reads, real games,
 handshakes and sends separately.
+
+## Windows package checks
+
+The [installer builder](../scripts/build-installer.ps1) produces the x64
+installer and application ZIP. The [package probes](../tests/Hoodwin.Tests/Probes/)
+cover source and payload integrity, prerequisites, setup languages, upgrade
+and rollback, file ownership, shortcuts and profile removal. Use disposable
+profiles for removal checks. Installed, ZIP and source copies normally
+share the same Windows user's data.
+
+Record the build revision and package hashes with the probe results. Report
+interactive setup, repair, removal and clean-Windows observations separately
+so the tested download and environment are identifiable.

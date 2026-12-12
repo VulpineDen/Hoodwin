@@ -20,6 +20,9 @@ internal sealed record HoodwinSettings
 {
     const int CurrentVersion = 1;
     public int Version { get; init; } = CurrentVersion;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UiLanguage { get; init; }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? AdditionalSettings { get; init; }
     public ProviderScope Scope { get; init; } = ChatGptProvider.SignedInAccount;
     public string? LastLauncherProvider { get; init; }
     public Dictionary<string, ProviderDraft> LauncherChoices { get; init; } = [];
@@ -30,6 +33,7 @@ internal sealed record HoodwinSettings
     public bool NewChatPending { get; init; }
     public bool ConnectOnStartup { get; init; }
     public bool MinimizeToTrayWhenReady { get; init; } = true;
+    public bool UseWindowsGraphicsCapture { get; init; }
     public string? OpenClawSessionId { get; init; }
     public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }
@@ -40,6 +44,8 @@ internal sealed record HoodwinSettings
     public bool ConversationTitlePending { get; init; }
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
+    public bool DebugChatGptHandshakeEnabled { get; init; }
+    public bool DebugChatGptDomEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
     public bool CompressImagesBeforeSending { get; init; } = true;
     public bool ChatAutoScrollEnabled { get; init; } = true;
@@ -55,10 +61,10 @@ internal sealed record HoodwinSettings
     public int HistoryPreload { get; init; } = HistoryLimits.DefaultPreload;
     public int HistoryTextMemoryMiB { get; init; } = HistoryLimits.DefaultTextMiB;
     public int HistoryImageMemoryMiB { get; init; } = HistoryLimits.DefaultImageMiB;
-    public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F8);
-    public HotkeySpec ChatHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F9);
-    public HotkeySpec ScreenshotHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F10);
-    public HotkeySpec RegionHotkey { get; init; } = new(HotkeySpec.DefaultModifiers, (int)Keys.F11);
+    public HotkeySpec AttachHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.H);
+    public HotkeySpec ChatHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.C);
+    public HotkeySpec ScreenshotHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.S);
+    public HotkeySpec RegionHotkey { get; init; } = new(HotkeySpec.Alt, (int)Keys.T);
     public int RegionDimmingPercent { get; init; } = RegionSelection.DefaultDimmingPercent;
     public bool HdrCorrectionEnabled { get; init; }
     public bool SendEscapeToGame { get; init; }
@@ -132,57 +138,73 @@ internal sealed record HoodwinSettings
     public void Validate()
     {
         if (HandshakeTimeoutSeconds is < HandshakeLimits.MinSeconds or > HandshakeLimits.MaxSeconds)
-            throw new InvalidDataException($"Handshake timeout must be between {HandshakeLimits.MinSeconds} and {HandshakeLimits.MaxSeconds} seconds.");
+            throw UiMessage.Resource("HandshakeRange", HandshakeLimits.MinSeconds, HandshakeLimits.MaxSeconds).AsException(text => new InvalidDataException(text));
         if (HistoryDepth is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns ||
             HistoryPreload is < HistoryLimits.MinHistoryTurns or > HistoryLimits.MaxHistoryTurns)
-            throw new InvalidDataException($"History depth and initial load must be between {HistoryLimits.MinHistoryTurns} and {HistoryLimits.MaxHistoryTurns} turns.");
+            throw UiMessage.Resource("HistoryRange", HistoryLimits.MinHistoryTurns, HistoryLimits.MaxHistoryTurns).AsException(text => new InvalidDataException(text));
         if (HistoryTextMemoryMiB is < HistoryLimits.MinTextMiB or > HistoryLimits.MaxTextMiB ||
             HistoryImageMemoryMiB is < HistoryLimits.MinImageMiB or > HistoryLimits.MaxImageMiB)
-            throw new InvalidDataException($"History memory limits must be {HistoryLimits.MinTextMiB}–{HistoryLimits.MaxTextMiB} MiB for text and {HistoryLimits.MinImageMiB}–{HistoryLimits.MaxImageMiB} MiB for images.");
+            throw UiMessage.Resource("CacheRange", HistoryLimits.MinTextMiB, HistoryLimits.MaxTextMiB, HistoryLimits.MinImageMiB, HistoryLimits.MaxImageMiB).AsException(text => new InvalidDataException(text));
         if (RegionDimmingPercent is < RegionSelection.MinDimmingPercent or > RegionSelection.MaxDimmingPercent)
-            throw new InvalidDataException($"Region selection dimming must be between {RegionSelection.MinDimmingPercent} and {RegionSelection.MaxDimmingPercent} percent.");
+            throw UiMessage.Resource("DimRange", RegionSelection.MinDimmingPercent, RegionSelection.MaxDimmingPercent).AsException(text => new InvalidDataException(text));
         if (ResponseNotificationSeconds is < ResponseNotification.MinSeconds or > ResponseNotification.MaxSeconds)
-            throw new InvalidDataException($"Response notification duration must be between {ResponseNotification.MinSeconds} and {ResponseNotification.MaxSeconds} seconds.");
+            throw UiMessage.Resource("PopupSecondsRange", ResponseNotification.MinSeconds, ResponseNotification.MaxSeconds).AsException(text => new InvalidDataException(text));
         if (!Enum.IsDefined(ResponsePopupPosition))
-            throw new InvalidDataException("Invalid response popup position.");
+            throw UiMessage.Resource("PopupInvalid").AsException(text => new InvalidDataException(text));
         HotkeySpec[] hotkeys = [AttachHotkey, ChatHotkey, ScreenshotHotkey, RegionHotkey];
         if (hotkeys.Any(key => key == null || !key.Valid) || hotkeys.Distinct().Count() != hotkeys.Length)
-            throw new InvalidDataException("Choose four distinct hotkeys with Ctrl, Alt, Shift or Win and a letter, digit or function key.");
+            throw UiMessage.Resource("FourHotkeys").AsException(text => new InvalidDataException(text));
         if (Version != CurrentVersion || Scope?.AcceptsConversationId(ConversationId) != true || ConversationId != null && NewChatPending)
-            throw new InvalidDataException("Invalid Hoodwin settings. Select a conversation again.");
+            throw UiMessage.Resource("BadProfileSelection").AsException(text => new InvalidDataException(text));
         if ((Scope.ProviderId == OpenClawProvider.Id && ConversationId != null) != !string.IsNullOrWhiteSpace(OpenClawSessionId))
-            throw new InvalidDataException("The OpenClaw destination is incomplete. Choose the conversation again.");
+            throw UiMessage.Resource("ClawDestinationIncomplete").AsException(text => new InvalidDataException(text));
         if (HermesCreationEffort != null && (Scope.ProviderId != HermesProvider.Id || !NewChatPending || !HermesProvider.Efforts.Contains(HermesCreationEffort)))
-            throw new InvalidDataException("Invalid reasoning level for the new Hermes chat.");
+            throw UiMessage.Resource("BadHermesChatLevel").AsException(text => new InvalidDataException(text));
         if (ProvisionalCodexThread != null && (Scope.ProviderId != CodexProvider.Id || !NewChatPending || !Guid.TryParseExact(ProvisionalCodexThread, "D", out _)))
-            throw new InvalidDataException("Invalid provisional Codex chat. Choose a conversation again.");
+            throw UiMessage.Resource("BadProvisional").AsException(text => new InvalidDataException(text));
     }
 }
 
 internal sealed class SettingsStore(string path)
 {
+    internal string? ReadLanguage()
+    {
+        if (!File.Exists(path)) return null;
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty(nameof(HoodwinSettings.UiLanguage), out var tag) &&
+            tag.ValueKind == JsonValueKind.String ? tag.GetString() : null;
+    }
+
+    // Called while holding the same profile lease as an interactive launch.
+    internal void SetInstallerLanguage(string tag, bool confirmedChoice)
+    {
+        if (!File.Exists(path)) { Save(new HoodwinSettings { UiLanguage = tag }); return; }
+        var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as System.Text.Json.Nodes.JsonObject
+            ?? throw UiMessage.Resource("BadSettingsDoc").AsException(text => new InvalidDataException(text));
+        var saved = document[nameof(HoodwinSettings.UiLanguage)];
+        if (saved != null && !confirmedChoice) return;
+        if (saved?.GetValueKind() == JsonValueKind.String && saved.GetValue<string>() == tag) return;
+        document[nameof(HoodwinSettings.UiLanguage)] = tag;
+        File.WriteAllText(path + ".tmp", document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        WindowsFileReplacement.Commit(path);
+    }
     public string DataDirectory => Path.GetDirectoryName(Path.GetFullPath(path))!;
     public HoodwinSettings Load()
     {
         if (!File.Exists(path)) return new();
         var json = File.ReadAllText(path);
-        var value = JsonSerializer.Deserialize<HoodwinSettings>(json) ?? throw new InvalidDataException("Empty settings file.");
+        var value = JsonSerializer.Deserialize<HoodwinSettings>(json) ?? throw UiMessage.Resource("SettingsEmpty").AsException(text => new InvalidDataException(text));
         using var document = JsonDocument.Parse(json);
         if (value.LauncherChoices == null) value = value with { LauncherChoices = [] };
         if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.SaveHistoryEnabled), out _))
             value = value with { SaveHistoryEnabled = false };
-        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.ScreenshotHotkey), out _))
+        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.ResponseNotificationSeconds), out _))
         {
-            var available = MigrationHotkeysFrom(Keys.F10)
-                .First(key => key != value.AttachHotkey && key != value.ChatHotkey);
-            value = value with { ScreenshotHotkey = available };
+            const int LegacyResponseNotificationSeconds = 12;
+            value = value with { ResponseNotificationSeconds = LegacyResponseNotificationSeconds };
         }
-        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.RegionHotkey), out _))
-        {
-            var available = MigrationHotkeysFrom(Keys.F11)
-                .First(key => key != value.AttachHotkey && key != value.ChatHotkey && key != value.ScreenshotHotkey);
-            value = value with { RegionHotkey = available };
-        }
+        value = ResolveMissingHotkeyConflicts(value, document.RootElement);
         if (value.ChatPosition is { Valid: false }) value = value with { ChatPosition = null };
         if (!double.IsFinite(value.ChatHeightDip) || value.ChatHeightDip < ChatPlacement.MinimumHeightDip)
             value = value with { ChatHeightDip = ChatPlacement.MinimumHeightDip };
@@ -198,9 +220,30 @@ internal sealed class SettingsStore(string path)
         return value;
     }
 
-    static IEnumerable<HotkeySpec> MigrationHotkeysFrom(Keys first) =>
-        Enumerable.Range((int)first, (int)HotkeySpec.LastFunctionKey - (int)first + 1)
-            .Select(key => new HotkeySpec(HotkeySpec.DefaultModifiers, key));
+    static HoodwinSettings ResolveMissingHotkeyConflicts(HoodwinSettings settings, JsonElement saved)
+    {
+        // Deserialization supplies today's defaults for missing fields. A saved shortcut
+        // can already own one of those defaults in a partially populated profile.
+        HotkeySpec[] bindings = [settings.AttachHotkey, settings.ChatHotkey, settings.ScreenshotHotkey, settings.RegionHotkey];
+        var occupied = bindings.ToHashSet();
+        if (occupied.Count == bindings.Length) return settings;
+
+        HotkeySpec Resolve(string property, HotkeySpec binding, Keys fallback)
+        {
+            if (saved.TryGetProperty(property, out _) || bindings.Count(key => key == binding) == 1) return binding;
+            return Enumerable.Range((int)fallback, (int)HotkeySpec.LastFunctionKey - (int)fallback + 1)
+                .Select(key => new HotkeySpec(HotkeySpec.LegacyFunctionKeyModifiers, key))
+                .First(occupied.Add);
+        }
+
+        return settings with
+        {
+            AttachHotkey = Resolve(nameof(settings.AttachHotkey), settings.AttachHotkey, Keys.F8),
+            ChatHotkey = Resolve(nameof(settings.ChatHotkey), settings.ChatHotkey, Keys.F9),
+            ScreenshotHotkey = Resolve(nameof(settings.ScreenshotHotkey), settings.ScreenshotHotkey, Keys.F10),
+            RegionHotkey = Resolve(nameof(settings.RegionHotkey), settings.RegionHotkey, Keys.F11)
+        };
+    }
 
     public HoodwinSettings Save(HoodwinSettings settings)
     {

@@ -22,46 +22,47 @@ internal sealed class UserConversation : IDisposable
     public ProviderScope Scope { get; set; } = ChatGptProvider.SignedInAccount;
     readonly IUserBrowser _browser;
     readonly System.Net.Http.HttpClient? _imageClient;
+    readonly TimeProvider _clock;
+    static readonly TimeSpan GenerationTimeout = TimeSpan.FromMinutes(8);
     readonly string _path;
     readonly string _historyRoot;
     long _sessionRevision;
-    public HistoryBuffer Buffer { get; }
-    public DurableHistory Archive { get; }
-    internal int HistoryDepth { get; private set; } = HistoryLimits.DefaultDepth;
-    internal int Preload { get; private set; } = HistoryLimits.DefaultPreload;
-    bool _saveHistoryEnabled = true;
-    public bool SaveHistoryEnabled {
-        get => _saveHistoryEnabled;
-        set { _saveHistoryEnabled = value; if (!value) ArchiveNotice = null; }
-    }
-    public string? ArchiveNotice { get; private set; }
-    int _archiveOperations;
-    public bool HistoryBusy => _archiveOperations > 0;
-    public int ArchiveRevision { get; private set; }
-    public int HistoryWindowRevision { get; private set; }
-    bool _awaitingFirstView;
-    public void MarkHistoryOpened() => _awaitingFirstView = false;
-    public ChatTurn? RestoredHistoryTail { get; private set; }
-    readonly SemaphoreSlim _archiveGate = new(1);
-    public UserConversation(IUserBrowser browser, string path, HistoryLimits? limits = null, Func<string, Task<byte[]>>? readImage = null, System.Net.Http.HttpClient? imageClient = null)
+    internal SessionHistory SessionHistory { get; }
+    public HistoryBuffer Buffer => SessionHistory.Buffer;
+    public DurableHistory Archive => SessionHistory.Archive;
+
+    public UserConversation(IUserBrowser browser, HoodwinProfile profile, HistoryLimits? limits = null,
+        Func<string, Task<byte[]>>? readImage = null, System.Net.Http.HttpClient? imageClient = null,
+        TimeProvider? clock = null)
     {
         _browser = browser;
         _imageClient = imageClient;
-        _path = path;
-        _historyRoot = _path + ".history";
-        Buffer = new(_historyRoot, limits, readImage); Buffer.StatusChanged += Notify;
-        Archive = DurableHistory.ForProfile(Path.GetDirectoryName(Path.GetFullPath(_path))!);
+        _clock = clock ?? TimeProvider.System;
+        _path = profile.UserJournal;
+        _historyRoot = profile.HistorySpill;
+        SessionHistory = new(new HistoryBuffer(_historyRoot, limits, readImage), DurableHistory.ForProfile(profile.Root), Notify);
+        Buffer.StatusChanged += Notify;
     }
     void Notify() => Changed?.Invoke();
     internal void RefreshPresentation() => Notify();
     public ServiceRequest? Pending { get; private set; }
     public QueuedMessage? Waiting { get; private set; }
+    (string Id, ImageSelection Image, UiMessage Notice)? _returnableImage;
+    internal string? ReturnableImageId => _returnableImage?.Id;
+    internal UiMessage? ReturnableImageNotice => _returnableImage?.Notice;
     public System.Collections.ObjectModel.ReadOnlyObservableCollection<ChatTurn> History => Buffer.Turns;
-    public string? RestartNotice { get; private set; }
+    internal UiMessage? RestartMessage { get; private set; }
+    public string? RestartNotice => RestartMessage?.ToString();
+    internal void DismissRestartNotice()
+    {
+        if (RestartMessage == null) return;
+        RestartMessage = null;
+        Notify();
+    }
     string _draft = "";
     public string Draft { get => _draft; set { if (_draft == value) return; _draft = value; Changed?.Invoke(); } }
     public event Action? Changed;
-    public void Load(bool preserveInterruptedImage = false)
+    public void Load()
     {
         SessionHistoryStore.CleanOrphans(_historyRoot);
         if (!File.Exists(_path)) return;
@@ -69,15 +70,14 @@ internal sealed class UserConversation : IDisposable
         if (Pending != null && (Pending.Kind != "user" || !Guid.TryParseExact(Pending.Id, "N", out _) ||
             Pending.ConversationId == null || Pending.Scope?.AcceptsConversationId(Pending.ConversationId) != true ||
             (string.IsNullOrWhiteSpace(Pending.Text) && Pending.ImageName == null)))
-            throw new InvalidDataException("Invalid ordinary-message journal. Preserve it for recovery.");
+            throw UiMessage.Resource("BadOrdinaryLog").AsException(text => new InvalidDataException(text));
         if (Pending is { ImageName: not null, MayHaveSent: false })
         {
-            RestartNotice = "The unsent screenshot was released on exit. Capture again; any browser draft is preserved.";
-            if (!preserveInterruptedImage) Save(null);
+            RestartMessage = UiMessage.Resource("UnsentOnExit");
         }
         else if (Pending?.ImageName != null)
         {
-            RestartNotice = "The interrupted screenshot receipt is retained locally. Its image was held only in memory and is unavailable after restart.";
+            RestartMessage = UiMessage.Resource("ImageReceiptAfterRestart");
         }
         if (Pending is { } receipt && !History.Any(turn => turn.Id == receipt.Id))
             Buffer.Add(new(receipt.Id, receipt.ConversationId!, receipt.Text, receipt.GeneratedPrefix)
@@ -94,6 +94,7 @@ internal sealed class UserConversation : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         File.WriteAllText(_path + ".tmp", JsonSerializer.Serialize(request));
         WindowsFileReplacement.Commit(_path); Pending = request;
+        if (request?.Id != _returnableImage?.Id) _returnableImage = null;
     }
     public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted, HistoryOrigin origin) =>
         AcceptMessage(chat, text, image, origin, agentName: null, accepted, waitingContext: context);
@@ -114,6 +115,7 @@ internal sealed class UserConversation : IDisposable
         // Ownership transfers before either editor releases its draft and before
         // any asynchronous trimming, upload or observation can yield to input.
         if (image == null || accepted != null || waitingContext != null) _draft = "";
+        RestartMessage = null;
         accepted?.Invoke();
         Buffer.Add(turn);
         Notify();
@@ -131,14 +133,14 @@ internal sealed class UserConversation : IDisposable
 
     public void BindWaiting(string chat, string? agentName) => Waiting?.Turn.BindToChat(chat, agentName);
 
-    public void SetWaitingError(string reason)
+    public void SetWaitingError(UiMessage reason)
     {
-        if (Waiting != null) Waiting.Turn.SubmissionError = reason;
+        if (Waiting != null) Waiting.Turn.SubmissionNotice = reason;
     }
 
-    public void RetireWaiting(string? reason = null)
+    public void RetireWaiting(UiMessage? reason = null)
     {
-        if (reason != null) SetWaitingError(reason);
+        if (reason is { } message) SetWaitingError(message);
         Waiting = null;
     }
 
@@ -162,13 +164,12 @@ internal sealed class UserConversation : IDisposable
         ChatTurn? preparedTurn = null, string? agentName = null, Action? accepted = null)
     {
         if (Pending != null || Waiting?.Turn != preparedTurn)
-            throw new IOException("The previous request was interrupted. Press FOX IT!; its old response will not be read and it will not be resent.");
+            throw UiMessage.Resource("PreviousRequest").AsException(text => new IOException(text));
         if (preparedTurn != null && preparedTurn.Chat != chat)
-            throw new InvalidOperationException("The waiting message belongs to a different conversation.");
+            throw UiMessage.Resource("QueuedOtherChat").AsException(text => new InvalidOperationException(text));
         if (string.IsNullOrWhiteSpace(text) && image == null) return;
-        const int OrdinaryExchangeTimeoutMinutes = 8;
-        using var observation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        observation.CancelAfter(TimeSpan.FromMinutes(OrdinaryExchangeTimeoutMinutes));
+        using var generationDeadline = new CancellationTokenSource(GenerationTimeout, _clock);
+        using var observation = CancellationTokenSource.CreateLinkedTokenSource(token, generationDeadline.Token);
         var session = _sessionRevision;
         token.ThrowIfCancellationRequested();
         var turn = preparedTurn ?? AcceptMessage(chat, text ?? "", image, origin, agentName, accepted);
@@ -180,7 +181,7 @@ internal sealed class UserConversation : IDisposable
         var request = Pending!;
         await Buffer.TrimAsync();
         token.ThrowIfCancellationRequested();
-        if (session != _sessionRevision) throw new IOException("The attachment ended before this message could be submitted. Attach again.");
+        if (session != _sessionRevision) throw UiMessage.Resource("AttachmentEnded").AsException(text => new IOException(text));
         if (Buffer.Notice is { } storageError) throw new IOException(storageError);
         OrdinaryTurnException? failure = null;
         ResponseContent? latest = null;
@@ -188,6 +189,9 @@ internal sealed class UserConversation : IDisposable
         void Publish(ResponseContent response)
         {
             if (!observing || observation.IsCancellationRequested || Pending?.Id != request.Id) return;
+            // Both gateways validate the terminal event before publishing the first media placeholder.
+            if (response.GenerationComplete && request.Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id)
+                generationDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
             latest = response;
             var images = response.Images.Select(image => Buffer.Images.Receive(turn,
                 image.PublicSource == null ? image : new ReceivedImage(image.Id, "loading"))).ToArray();
@@ -203,11 +207,19 @@ internal sealed class UserConversation : IDisposable
             }, Publish, observation.Token, async mediaToken => {
                 if (latest == null || Pending?.Id != request.Id) return;
                 // Generation has finished. Each queued image now has its own deadline.
-                observation.CancelAfter(Timeout.InfiniteTimeSpan);
+                generationDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
                 await PublicReplyImages.ResolveAsync(latest, request.Scope, Publish, mediaToken, _imageClient);
             });
             observation.Token.ThrowIfCancellationRequested();
-        } catch (OrdinaryTurnException ex) { failure = ex; }
+        } catch (UnsentImageException ex) when (image != null &&
+            Pending is { MayHaveSent: false, MessageId: null } unsent && unsent.Id == request.Id)
+        {
+            var notice = UiMessage.From(ex);
+            _returnableImage = (request.Id, image, notice);
+            turn.SubmissionNotice = notice;
+            throw;
+        }
+        catch (OrdinaryTurnException ex) { failure = ex; }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && observation.IsCancellationRequested && Pending?.MayHaveSent == true)
         {
             failure = new(turn.Submitted ? OrdinaryTurnFailure.ReplyInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed);
@@ -217,13 +229,9 @@ internal sealed class UserConversation : IDisposable
         if (failure != null) SettleInterruptedImages(turn);
         Save(null); turn.Complete = true;
         turn.Failure = failure?.Failure;
-        turn.SessionOnly = !SaveHistoryEnabled;
+        turn.SessionOnly = !SessionHistory.SaveHistoryEnabled;
         try {
-            await ArchiveOperationAsync(async () => {
-                if (turn.ArchiveExcluded) { await Buffer.RemoveAsync(turn); return; }
-                await SaveCompletedAsync();
-                if (turn.DiscardOnComplete && !History.Any(t => t.SessionOnly)) await Buffer.RemoveAsync(turn);
-            });
+            await SessionHistory.SaveFinishedTurnAsync(turn);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
             // The browser already completed this request. Retry only its local history write.
         }
@@ -233,9 +241,33 @@ internal sealed class UserConversation : IDisposable
     public async Task DiscardImageAsync(CancellationToken token)
     {
         if (Pending is not { ImageName: not null, MayHaveSent: false } request)
-            throw new InvalidOperationException("An uncertain send must be recovered, not discarded.");
+            throw UiMessage.Resource("UncertainDiscard").AsException(text => new InvalidOperationException(text));
         await _browser.DiscardUserDraftAsync(request, token);
         Save(null); foreach (var turn in History.Where(t => t.Id == request.Id).ToArray()) await Buffer.RemoveAsync(turn); Changed?.Invoke();
+    }
+
+    internal async Task ReturnImageDraftAsync(Action<ImageSelection, UiMessage> restore, Func<bool> canRestore,
+        CancellationToken token, CancellationToken cleanupToken)
+    {
+        if (_returnableImage is not { } returned || Pending is not { MayHaveSent: false, MessageId: null } request ||
+            request.Id != returned.Id || !canRestore()) return;
+        var notice = returned.Notice;
+        try { await _browser.DiscardUserDraftAsync(request, cleanupToken); }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or OperationCanceledException or InvalidOperationException)
+        {
+            // The local payload is certainly unsent. Let the player recover it
+            // even if the old document could not confirm its own draft cleanup.
+            notice = UiMessage.WithDetail("DraftRemoveFailed", ex);
+        }
+        token.ThrowIfCancellationRequested();
+        if (Pending?.Id != request.Id || !canRestore()) return;
+        Save(null);
+        if (Waiting?.Turn.Id == request.Id) RetireWaiting();
+        _draft = request.Text;
+        restore(returned.Image, notice);
+        foreach (var turn in History.Where(t => t.Id == request.Id).ToArray())
+            await Buffer.RemoveAsync(turn);
+        Notify();
     }
     void SettleInterruptedImages(ChatTurn turn)
     {
@@ -244,13 +276,12 @@ internal sealed class UserConversation : IDisposable
             ? Buffer.Images.Receive(turn, new(i.Id, "unavailable")) : i).ToArray();
     }
 
-    internal void StopWaiting(bool changingDestination = false)
+    internal async Task StopWaitingAsync(bool changingDestination = false)
     {
-        if (Pending is not { } request) return;
-        // This is an explicit end to receipt observation, never delivery evidence.
-        // Save first: a failed journal replacement must keep the active blocker.
-        Save(null);
-        if (History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
+        var request = Pending;
+        // End observation only after the journal replacement succeeds.
+        if (request != null) Save(null);
+        if (request != null && History.FirstOrDefault(t => t.Id == request.Id) is { } turn)
         {
             turn.ClearActivity();
             if (changingDestination && (request.MayHaveSent || turn.Submitted))
@@ -258,136 +289,35 @@ internal sealed class UserConversation : IDisposable
                 SettleInterruptedImages(turn);
                 turn.Failure = turn.Submitted ? OrdinaryTurnFailure.ObservationInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed;
                 turn.Complete = true;
-                turn.SessionOnly = !SaveHistoryEnabled;
+                turn.SessionOnly = !SessionHistory.SaveHistoryEnabled;
             }
-            turn.SubmissionError = request.MayHaveSent
-                ? "Waiting stopped. Delivery or completion is unconfirmed; this message was not resent."
-                : "Waiting stopped. This message was not sent.";
+            turn.SubmissionNotice = request.MayHaveSent
+                ? UiMessage.Resource("StopDeliveryUnclear")
+                : UiMessage.Resource("StopNoSend");
         }
+        // Recovery evidence is committed. A retry can finish releasing files even after the receipt was cleared.
+        foreach (var stopped in History.Where(t => t.ArchiveExcluded || (t.DiscardOnComplete && !t.Complete)).ToArray())
+            await Buffer.RemoveAsync(stopped);
         Changed?.Invoke();
-    }
-    async Task ArchiveOperationAsync(Func<Task> action)
-    {
-        _archiveOperations++; Notify();
-        await _archiveGate.WaitAsync();
-        try { await action(); ArchiveNotice = null; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
-            ArchiveNotice = "Saved history needs attention. " + ex.Message; throw;
-        } finally { _archiveGate.Release(); _archiveOperations--; ArchiveRevision++; Notify(); }
-    }
-    async Task SaveCompletedAsync(bool applyDiskLimit = false)
-    {
-        var completed = History.Where(t => t.Complete && !t.ArchiveExcluded).ToArray();
-        var expired = completed.Take(Math.Max(0, completed.Length - HistoryDepth)).ToArray();
-        if (!SaveHistoryEnabled)
-            foreach (var turn in completed.Where(t => t.ArchiveSource == null && !t.Saved)) turn.SessionOnly = true;
-        var retained = completed.Skip(expired.Length).ToArray();
-        var dirty = retained.Where(t => !t.SessionOnly && !t.Saved && t.ArchiveSource == null).ToArray();
-        // Removing a previously saved turn from a mixed volatile/durable feed also
-        // removes its disk entry, even when this particular completion is volatile.
-        if (SaveHistoryEnabled || applyDiskLimit || expired.Any(t => !t.SessionOnly)) {
-            var removed = expired.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
-            await Archive.SaveAsync(Buffer, dirty, HistoryDepth, removed);
-            foreach (var turn in dirty) turn.Saved = true;
-        }
-        foreach (var turn in expired) await Buffer.RemoveAsync(turn);
-    }
-    public Task SaveHistoryAsync() => ArchiveOperationAsync(() => SaveCompletedAsync());
-    public async Task InitializeHistoryAsync(int depth, int preload)
-    {
-        try {
-            await ArchiveOperationAsync(async () => {
-                HistoryDepth = depth;
-                Preload = preload;
-                await Task.Run(Archive.FinishClear);
-                // Finish interrupted depth/cleanup operations using only the index.
-                await SaveCompletedAsync(applyDiskLimit: true);
-            });
-        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
-            // Settings and receipt recovery remain usable, including explicit Clear and Retry.
-        }
-    }
-    public Task ConfigureHistoryAsync(int depth, int preload, (int TextMiB, int ImageMiB)? budgets = null) => ArchiveOperationAsync(async () => {
-        HistoryDepth = depth;
-        Preload = preload;
-        await SaveCompletedAsync(applyDiskLimit: true);
-        if (_awaitingFirstView) SetInitialWindow();
-        if (budgets is { } limits) await Buffer.ConfigureAsync(limits.TextMiB, limits.ImageMiB);
-    });
-    async Task MergeArchiveAsync()
-    {
-        var restored = await Archive.RestoreAsync(HistoryDepth, Preload);
-        var known = History.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
-        // Missing disk entries precede the locally observed turns. Never replace a
-        // live object that owns a response, draft, temporary file or image lease.
-        foreach (var turn in restored.AsEnumerable().Reverse())
-            if (known.Add(turn.Id)) Buffer.PrependArchived(turn);
-    }
-    public Task RestoreAfterEnablingAsync() => ArchiveOperationAsync(async () => {
-        await MergeArchiveAsync();
-        await SaveCompletedAsync();
-        SetInitialWindow();
-    });
-    void SetInitialWindow()
-    {
-        // A pending or queued row is independent of the completed preload count.
-        Buffer.ShowRecent(Preload + History.Count(t => !t.Complete));
-        RestoredHistoryTail = History.LastOrDefault(t => t.Complete);
-        _awaitingFirstView = true;
-        HistoryWindowRevision++;
     }
     public Task BeginSessionAsync()
     {
-        if (Pending != null) throw new InvalidOperationException("Recover the pending response before starting another history session.");
+        if (Pending != null) throw UiMessage.Resource("RecoverBeforeHistory").AsException(text => new InvalidOperationException(text));
         _sessionRevision++;
-        return ArchiveOperationAsync(async () => {
-            await SaveCompletedAsync();
-            await ReleaseSessionAsync(null);
-            if (SaveHistoryEnabled) {
-                await MergeArchiveAsync();
-                if (History.Count > HistoryDepth) await SaveCompletedAsync();
-            }
-            SetInitialWindow();
-        });
+        return SessionHistory.BeginSessionAsync();
     }
-    async Task ReleaseSessionAsync(ChatTurn? pending)
-    {
-        _awaitingFirstView = false;
-        RestoredHistoryTail = null;
-        if (SaveHistoryEnabled && !History.Any(t => t.SessionOnly && t.Complete && !t.ArchiveExcluded)) {
-            await Buffer.ResetAsync(pending);
-            return;
-        }
-        // Temporary exchanges live until process exit. Keep their chronological
-        // neighbors in place and release abandoned rows from the ended attachment.
-        foreach (var turn in History.Where(t => t != pending && (!t.Complete || t.ArchiveExcluded)).ToArray())
-            await Buffer.RemoveAsync(turn);
-    }
+
     public Task EndSessionAsync()
     {
         _sessionRevision++;
-        var pending = History.FirstOrDefault(t => t.Id == Pending?.Id);
-        if (pending != null) { pending.DiscardOnComplete = true; pending.ClearActivity(); }
-        return ArchiveOperationAsync(async () => {
-            await SaveCompletedAsync();
-            await ReleaseSessionAsync(pending);
-        });
+        return SessionHistory.EndSessionAsync(History.FirstOrDefault(turn => turn.Id == Pending?.Id));
     }
-    public Task ClearSavedHistoryAsync() => ArchiveOperationAsync(async () => {
-        // Deleted history must not survive in RAM, temporary pages or lazy archive
-        // references. The unfinished operation retains its separate receipt ownership.
-        if (Pending != null) Save(Pending with { ExcludeFromHistory = true });
-        var active = Pending != null ? History.FirstOrDefault(t => t.Id == Pending.Id) : Waiting?.Turn;
-        if (active != null) active.ArchiveExcluded = true;
-        await Archive.ClearAsync();
-        _awaitingFirstView = false;
-        RestoredHistoryTail = null;
-        await Buffer.ResetAsync(active is { Complete: false } ? active : null, strictCleanup: true);
+
+    public Task ClearSavedHistoryAsync() => SessionHistory.ClearSavedHistoryAsync(() => {
+        if (Pending == null) return Waiting?.Turn;
+        Save(Pending with { ExcludeFromHistory = true });
+        return History.FirstOrDefault(turn => turn.Id == Pending?.Id);
     });
-    public async Task<long> SavedHistorySizeAsync()
-    {
-        await _archiveGate.WaitAsync();
-        try { return await Archive.SizeAsync(); } finally { _archiveGate.Release(); }
-    }
+
     public void Dispose() { Buffer.StatusChanged -= Notify; Buffer.Dispose(); }
 }

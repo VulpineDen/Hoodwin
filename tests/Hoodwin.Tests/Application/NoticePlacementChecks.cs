@@ -25,6 +25,7 @@ internal static class NoticePlacementChecks
         using var target = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "Hoodwin.Tests.exe"), "attachment-window") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
         })!;
+        using var popupBuffer = new HistoryBuffer(Path.Combine(directory, "popup-buffer"));
         var response = new ResponseToast();
         var status = new StatusToast();
         try {
@@ -34,6 +35,7 @@ internal static class NoticePlacementChecks
             Move(initial);
             status.SetText("Hoodwin attached · synthetic game");
             var turn = new ChatTurn("notice", "synthetic", "Question") { Response = "Follow the river.", ResponseMarkdown = true };
+            popupBuffer.Add(turn);
             var position = ResponsePopupPosition.BottomRight;
             System.Windows.Size previousFit = default;
             int updates = 0;
@@ -157,11 +159,13 @@ internal static class NoticePlacementChecks
                     Aligned() && Native.WindowBounds(response.Handle)?.Top < start.Top);
                 turn.Response = "Image reply";
                 turn.ResponseImages = [new("delayed", "loading")];
+                popupBuffer.Images.Observe(turn);
                 previousFit = default;
                 PlaceNotices();
                 await Task.Delay(40);
                 var loaded = new ResponseImage("delayed", "ready", bytes);
                 turn.ResponseImages = [loaded];
+                popupBuffer.Images.Observe(turn);
                 previousFit = default;
                 PlaceNotices();
                 await WaitFor(() => loaded.CachedBitmap != null);
@@ -190,7 +194,7 @@ internal static class NoticePlacementChecks
                 var fit = response.FitIn(area, position);
                 if (fit != previousFit || !response.IsVisible) {
                     previousFit = fit;
-                    response.Present(turn, true, "F9", fit.Width, fit.Height);
+                    response.Present(turn, true, "F9", fit.Width, fit.Height, AgentIdentity.Fallback, popupBuffer);
                 }
                 status.FitContent(status.FitIn(area));
                 response.ApplyPlacement(); status.ApplyPlacement();

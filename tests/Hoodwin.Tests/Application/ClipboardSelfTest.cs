@@ -47,7 +47,7 @@ internal static class ClipboardSelfTest
         var browser = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "clipboard-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "clipboard-settings.json")); store.Save(new() { ConversationId = chatId });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "clipboard-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "clipboard-user")));
         var games = new GameSessions(processes, Path.Combine(directory, "clipboard-game.json"));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "clipboard-service.json")), games: games, conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -193,8 +193,52 @@ internal static class ClipboardSelfTest
             Check("discard clears only the known-unsent previous receipt", conversation.Pending == null && ReferenceEquals(nextDraft, Field<ImageSelection>("attachment")) && composer.Text == "Keep after removal");
             controller.SetOverlay(false); controller.SetOverlay(true);
             Check("Overlay Off/On retains unsent attachment", Field<ImageSelection>("attachment") != null);
-            games.Detach();
-            for (int i = 0; i < 100 && controller.Busy; i++) await Task.Delay(10);
+
+            await controller.ReconnectAsync();
+            Check("attachment is ready for the failed-screenshot recovery test", await controller.AttachAsync(processes.Process));
+            if (!window.IsVisible) window.Show();
+            window.TryPasteImage(); await window.PasteOperation; composer.Text = "Region question";
+            var returnedImage = Field<ImageSelection>("attachment");
+            int safeSends = browser.Sends;
+            browser.ReturnUnsentImage = true;
+            await window.SendComposerAsync();
+            for (int attempt = 0; attempt < 100 && !controller.CanSend; attempt++) await Task.Delay(20);
+            Check($"known pre-send failure restores the caption and bytes and keeps the connection usable (ready={controller.GameReady}, canSend={controller.CanSend}, pending={conversation.Pending != null}, returned={Field<ImageSelection>("attachment") == returnedImage}, caption={composer.Text == "Region question"}, returnable={conversation.ReturnableImageId != null}, allowed={controller.CanReturnImageDraft}, visible={window.IsVisible}, scheduled={Field<string>("scheduledImageReturn") != null}, composerEmpty={composer.Text.Length == 0}, state={controller.State}, status={controller.Message})",
+                browser.Sends == safeSends && conversation.Pending == null && Field<ImageSelection>("attachment") == returnedImage &&
+                composer.Text == "Region question" && controller.CanSend);
+            browser.ReturnUnsentImage = false;
+            await window.SendComposerAsync();
+            Check("only the explicit retry sends the restored screenshot", browser.Sends == safeSends + 1 &&
+                browser.LastRequest?.Text == "Region question" && ReferenceEquals(browser.LastRequest.ImageBytes, returnedImage!.Bytes));
+
+            window.TryPasteImage(); await window.PasteOperation; composer.Text = "Older question";
+            returnedImage = Field<ImageSelection>("attachment");
+            browser.UploadReady = new();
+            browser.ReturnUnsentImage = true;
+            var rejected = window.SendComposerAsync();
+            window.TryPasteImage(); await window.PasteOperation; composer.Text = "Newer draft";
+            nextDraft = Field<ImageSelection>("attachment");
+            browser.UploadReady.SetResult(true);
+            await rejected;
+            browser.UploadReady = null; browser.ReturnUnsentImage = false;
+            Check("the returned image never replaces a newer draft", conversation.ReturnableImageId != null &&
+                Field<ImageSelection>("attachment") == nextDraft && composer.Text == "Newer draft");
+            await window.RemoveAttachmentAsync();
+            composer.Text = "";
+            for (int attempt = 0; attempt < 100 && !controller.CanSend; attempt++) await Task.Delay(20);
+            Check("clearing the newer composer restores the previous screenshot and question", conversation.Pending == null &&
+                Field<ImageSelection>("attachment") == returnedImage && composer.Text == "Older question" &&
+                browser.Sends == safeSends + 1 && controller.CanSend);
+            browser.ReturnUnsentImage = browser.FailDraftCleanup = true;
+            await window.SendComposerAsync();
+            for (int attempt = 0; attempt < 100 && !controller.CanSend; attempt++) await Task.Delay(20);
+            Check("refused WebView cleanup does not lock the restored local screenshot",
+                conversation.Pending == null && Field<ImageSelection>("attachment") == returnedImage &&
+                composer.Text == "Older question" && controller.CanSend && browser.Sends == safeSends + 1 &&
+                Field<C.TextBlock>("status")!.Text.Contains("Simulated browser cleanup refusal"));
+            browser.ReturnUnsentImage = browser.FailDraftCleanup = false;
+            composer.Text = "Keep after removal";
+            await controller.CheckLostWindowAsync(processes.Process);
             Check("game detachment releases unsent image without clearing text", Field<ImageSelection>("attachment") == null && Field<C.Image>("attachmentImage")!.Source == null && composer.Text == "Keep after removal");
         } finally { controller.SessionResourcesReleased -= window.ReleaseSessionDraft; window.Close(); }
     }

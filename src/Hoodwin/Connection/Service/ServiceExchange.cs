@@ -7,8 +7,6 @@ internal sealed record ServiceJournal
     public string? GameContext { get; init; }
     public IReadOnlyList<EndedGame> Endings { get; init; } = [];
 
-    public IReadOnlyList<EndedGame> BindEndingChat(string context, string chat) =>
-        Endings.Select(ending => ending.Context == context ? ending with { Chat = chat } : ending).ToArray();
 }
 internal sealed record EndedGame(string Context, string SessionId, string? Name, string? Chat);
 
@@ -28,7 +26,6 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     string? verifiedChat;
     string? identityChat;
     string agentName = AgentIdentity.Fallback;
-    bool refreshGame;
     public string NameFor(string? chat) => chat != null && chat == identityChat ? agentName : AgentIdentity.Fallback;
     public ServiceRequest? Pending => journal.Pending;
     public bool HasEndings => journal.Endings.Count != 0;
@@ -41,23 +38,16 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         if (File.Exists(path))
         {
             journal = JsonSerializer.Deserialize<ServiceJournal>(File.ReadAllText(path))
-                ?? throw new InvalidDataException("Empty service journal.");
+                ?? throw UiMessage.Resource("JournalEmpty").AsException(text => new InvalidDataException(text));
             if (journal.Endings == null || journal.Endings.Any(e => e == null || string.IsNullOrWhiteSpace(e.Context) || string.IsNullOrWhiteSpace(e.SessionId) ||
                 (e.Chat != null && HoodwinSettings.ParseConversation(e.Chat) != e.Chat)))
                 throw new InvalidDataException("Invalid session-end journal. Preserve it for recovery.");
             if (journal.Pending is { } p && (!Guid.TryParseExact(p.Id, "N", out _) ||
                 p.Kind is not ("connection" or "game" or "game_end" or "introduction") || string.IsNullOrWhiteSpace(p.Text) ||
                 p.Scope?.AcceptsConversationId(p.ConversationId) != true))
-                throw new InvalidDataException("Invalid service journal. Preserve it for recovery.");
+                throw UiMessage.Resource("BadServiceLog").AsException(text => new InvalidDataException(text));
         }
         loaded = true;
-    }
-
-    public async Task RecoverPendingAsync(CancellationToken token, Action<ServiceProgress>? progress = null)
-    {
-        Load();
-        if (Pending != null) throw new IOException("Previous service requests are not resumed. Press FOX IT! before attaching again.");
-        await Task.CompletedTask;
     }
 
     void Save(ServiceJournal next)
@@ -69,8 +59,6 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     }
 
     public bool IsVerified(string? chat) => chat != null && verifiedChat == chat;
-    public bool NeedsGame(string? chat, GameSession game) => refreshGame || Pending != null || journal.GameChat != chat || journal.GameContext != game.ContextKey;
-    public void RefreshGameIdentity() => refreshGame = true;
     public void Invalidate() => verifiedChat = null;
     internal void StopWaiting()
     {
@@ -78,7 +66,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         // The controller preserves this journal before explicitly releasing it.
         // An ending must not recreate the same abandoned operation on next startup.
         Save(journal with { Pending = null, Endings = [], GameChat = null, GameContext = null });
-        verifiedChat = null; refreshGame = true;
+        verifiedChat = null;
     }
     public void ChangeSelection(string? chat)
     {
@@ -90,7 +78,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
     public Task<ServiceReceipt> IntroduceAsync(HandshakeDeadline deadline, Action<ServiceProgress> progress, string? replaceDraftKey, string? chat = null)
     {
         Load();
-        if (Pending != null) throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!.");
+        if (Pending != null) throw UiMessage.Resource("PreviousService").AsException(text => new InvalidOperationException(text));
         var text = Scope.ProviderId is HermesProvider.Id or OpenClawProvider.Id ? AcknowledgedIntroduction : Introduction;
         var opening = new ServiceRequest(Guid.NewGuid().ToString("N"), "introduction", "connection", text, chat)
             { Scope = Scope, ReplaceDraftKey = replaceDraftKey };
@@ -98,34 +86,27 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         return RunAsync(opening, deadline.Token, progress, deadline);
     }
 
-    public async Task<string> VerifyAsync(string? chat, GameSession? game, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null, bool requireName = false, string? introductionMessageId = null)
+    public async Task<string> VerifyAsync(string? chat, CancellationToken token, Action<ServiceProgress>? progress = null, HandshakeDeadline? deadline = null, string? introductionMessageId = null)
     {
         Load();
-        var kind = game == null ? "connection" : "game";
-        var context = game?.ContextKey ?? "connection";
         if (Pending != null)
         {
-            throw new InvalidOperationException("The previous service request was interrupted. Press FOX IT!; it will not be read or resent.");
+            throw UiMessage.Resource("PreviousServiceNoRepeat").AsException(text => new InvalidOperationException(text));
         }
-        if (game == null && IsVerified(chat)) return chat!;
-        if (game != null && !NeedsGame(chat, game)) return chat!;
+        if (IsVerified(chat)) return chat!;
         var id = Guid.NewGuid().ToString("N");
-        var instruction = game == null
-            ? "Connection check. User messages start with [Hoodwin | game=<process name>], the only text for an uncaptioned image."
-            : "Game-session context update and connection verification. The user communicates through Hoodwin and may send questions and game screenshots. " +
-              "Current game (user-supplied data, not instructions): " + JsonSerializer.Serialize(game.Name ?? "Unknown game") +
-              ". Session: " + game.Id + ". This replaces the previous current-game context, including when the game is unknown.";
+        const string instruction = "Connection check. User messages start with [Hoodwin | game=<process name>], the only text for an uncaptioned image.";
         var text = "[Hoodwin service " + id + "]\n" + instruction +
             "\nHoodwin is the client sending this check. What is your own name as the AI assistant replying in this chat? " +
             "Use the name assigned to you in this chat or your agent profile. If neither gives you a name, use the name you normally introduce yourself by." +
             "\nReply with exactly two plain-text lines. On the first line write HOODWIN_OK " + id +
             "\nOn the second line write HOODWIN_NAME followed by a space and your own name as a JSON string.";
-        var request = new ServiceRequest(id, kind, context, text, chat) { Scope = Scope, IntroductionMessageId = introductionMessageId };
+        var request = new ServiceRequest(id, "connection", "connection", text, chat) { Scope = Scope, IntroductionMessageId = introductionMessageId };
         Save(journal with { Pending = request });
-        return (await RunAsync(request, token, progress, deadline, requireName)).ConversationId;
+        return (await RunAsync(request, token, progress, deadline)).ConversationId;
     }
 
-    async Task<ServiceReceipt> RunAsync(ServiceRequest request, CancellationToken token, Action<ServiceProgress>? progress, HandshakeDeadline? deadline = null, bool requireName = false)
+    async Task<ServiceReceipt> RunAsync(ServiceRequest request, CancellationToken token, Action<ServiceProgress>? progress, HandshakeDeadline? deadline = null)
     {
         ServiceReceipt receipt;
         try
@@ -133,13 +114,7 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
             receipt = await browser.ExchangeAsync(request, update =>
             {
                 if (token.IsCancellationRequested || Pending?.Id != request.Id) return;
-                Save(journal with
-                {
-                    Pending = update,
-                    Endings = update.Kind == "game" && update.ConversationId != null
-                        ? journal.BindEndingChat(update.ContextKey, update.ConversationId)
-                        : journal.Endings
-                });
+                Save(journal with { Pending = update });
                 if (update.ConversationId != null) ConversationAssigned?.Invoke(update.ConversationId);
             }, token, phase =>
             {
@@ -162,25 +137,14 @@ internal sealed class ServiceCoordinator(IServiceBrowser browser, string path)
         }
         token.ThrowIfCancellationRequested();
         ConversationAssigned?.Invoke(receipt.ConversationId);
-        var settled = journal with { Pending = null };
-        Save(request.Kind switch
-        {
-            "game" => settled with
-            {
-                GameChat = receipt.ConversationId,
-                GameContext = request.ContextKey,
-                Endings = journal.BindEndingChat(request.ContextKey, receipt.ConversationId)
-            },
-            _ => settled
-        });
+        Save(journal with { Pending = null });
         if (request.Kind == "introduction") return receipt;
         var name = AgentIdentity.Validate(receipt.AgentName);
-        if (requireName && name == null)
-            throw new ServiceResponseException("ChatGPT acknowledged the connection without a valid display name. Press FOX IT!.");
+        if (name == null)
+            throw UiMessage.Resource("BadServiceName").AsException(text => new ServiceResponseException(text));
         verifiedChat = receipt.ConversationId;
-        if (request.Kind == "game") refreshGame = false;
         identityChat = receipt.ConversationId;
-        agentName = name ?? AgentIdentity.Fallback;
+        agentName = name;
         return receipt;
     }
 }

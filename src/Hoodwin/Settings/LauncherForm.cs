@@ -2,23 +2,27 @@ using System.Windows.Forms.Integration;
 using System.Runtime.InteropServices;
 using Hoodwin.Desktop;
 
-internal sealed class LauncherForm : HoodwinForm
+internal sealed partial class LauncherForm : HoodwinForm
 {
     static readonly Size MinimumClientSizeDip = new(554, 600);
     readonly LauncherView view;
     readonly SetupController controller;
+    readonly Func<SetupBrowser>? createChatGptLanguageTestBrowser;
     HoodwinForm? codexLogin;
     PreferencesForm? preferences;
     AboutForm? about;
+    SetupBrowser? chatGptLanguageTestBrowser;
     bool minimumUpdateQueued;
     event Action<string>? StartupFailed;
     bool captionClose;
     bool hiddenForHandshake;
 
-    internal LauncherForm(SetupController controller, Action exit,
-        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null, OverlayHotkeys? hotkeys = null)
+    internal LauncherForm(SetupController controller, Action exit, OverlayHotkeys hotkeys,
+        Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null,
+        Action<Uri>? openProjectPage = null, Func<SetupBrowser>? createChatGptLanguageTestBrowser = null)
     {
         this.controller = controller;
+        this.createChatGptLanguageTestBrowser = createChatGptLanguageTestBrowser;
         Text = "Hoodwin";
         AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -33,9 +37,14 @@ internal sealed class LauncherForm : HoodwinForm
             preferences.Activate();
         }, () =>
         {
-            if (about == null || about.IsDisposed) about = new AboutForm(this);
+            if (about == null || about.IsDisposed) about = new AboutForm(this, openProjectPage);
             about.Open();
         }, exit, ChooseCodexFolder, BrowseCodexAsync);
+        view.KoFiLink.Click += (_, _) =>
+        {
+            ClearLinkFocusAfterMouseClick(view.KoFiLink, view.Page);
+            ProjectLinks.OpenKoFi(this, openProjectPage);
+        };
         Controls.Add(new ElementHost { Dock = DockStyle.Fill, Child = view });
         view.Page.SizeChanged += (_, _) => QueueMinimumSizeUpdate();
         controller.Changed += ShowCodexLogin;
@@ -46,7 +55,7 @@ internal sealed class LauncherForm : HoodwinForm
         {
             using var dialog = new FolderBrowserDialog
             {
-                Description = "Working folder for the new Codex chat",
+                Description = UiLanguage.Get("SelectWorkspace"),
                 UseDescriptionForTitle = true
             };
             return ShowOwned(dialog) == DialogResult.OK ? dialog.SelectedPath : null;
@@ -56,7 +65,7 @@ internal sealed class LauncherForm : HoodwinForm
         {
             using var dialog = new OpenFileDialog
             {
-                Title = "Select the local Codex CLI",
+                Title = UiLanguage.Get("SelectCodexFile"),
                 Filter = "Codex CLI (codex.exe)|codex.exe",
                 CheckFileExists = true,
                 RestoreDirectory = true
@@ -66,23 +75,55 @@ internal sealed class LauncherForm : HoodwinForm
         }
     }
 
+    internal async Task OpenChatGptLanguageTestAsync()
+    {
+        if (createChatGptLanguageTestBrowser == null || !Visible || !view.ChatGptSelected ||
+            controller.EndingApplication || controller.SigningOut) return;
+        if (chatGptLanguageTestBrowser is { } existing)
+        {
+            if (existing.Visible) existing.Activate();
+            return;
+        }
+
+        SetupBrowser? browser = null;
+        try
+        {
+            browser = createChatGptLanguageTestBrowser();
+            chatGptLanguageTestBrowser = browser;
+            browser.Disposed += (_, _) => chatGptLanguageTestBrowser = null;
+            await browser.InitializeLanguageTestWindowAsync();
+            if (Visible && view.ChatGptSelected && !controller.EndingApplication && !controller.SigningOut)
+                browser.ShowSignIn();
+            else
+                browser.Dispose();
+        }
+        catch (Exception ex)
+        {
+            browser?.Dispose();
+            if (!IsDisposed && !Disposing && !controller.EndingApplication)
+                MessageBox.Show(this, UiMessage.WithDetail("ChatPageFailed", ex).ToString(),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     internal async Task StartAsync()
     {
         OpenLauncher();
         var failure = await view.StartAsync();
-        if (failure == null || IsDisposed || controller.EndingApplication) return;
+        if (failure is not { } reason || IsDisposed || controller.EndingApplication) return;
         OpenLauncher();
-        StartupFailed?.Invoke(failure);
-        using var dialog = new StartupErrorForm(failure);
+        StartupFailed?.Invoke(reason.ToString());
+        using var dialog = new StartupErrorForm(reason);
         dialog.ShowDialog(this);
     }
 
     internal void OpenLauncher() { hiddenForHandshake = false; Show(); WindowState = FormWindowState.Normal; Activate(); }
-    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning)
+    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning, Action<string> notifySlowHandshake)
     {
         ConnectionState lastState = controller.State;
         controller.ReadyForAttachment += OnReady;
         controller.ConnectionVerified += FinishHandshake;
+        controller.SlowHandshake += OnSlowHandshake;
         controller.Changed += OnStateChanged;
         StartupFailed += notifyAttention;
         FormClosing += OnClose;
@@ -90,6 +131,7 @@ internal sealed class LauncherForm : HoodwinForm
         {
             controller.ReadyForAttachment -= OnReady;
             controller.ConnectionVerified -= FinishHandshake;
+            controller.SlowHandshake -= OnSlowHandshake;
             controller.Changed -= OnStateChanged;
             StartupFailed -= notifyAttention;
             FormClosing -= OnClose;
@@ -105,6 +147,10 @@ internal sealed class LauncherForm : HoodwinForm
             }
         }
         void FinishHandshake() => hiddenForHandshake = false;
+        void OnSlowHandshake(UiMessage warning)
+        {
+            if (!Visible || WindowState == FormWindowState.Minimized) notifySlowHandshake(warning.ToString());
+        }
         void OnStateChanged()
         {
             var previous = lastState;
@@ -197,16 +243,22 @@ internal sealed class LauncherForm : HoodwinForm
         }
         if (codexLogin != null) return;
         const int MessagePaddingPixels = 20;
-        codexLogin = new HoodwinForm { Text = "Sign in to local Codex", StartPosition = FormStartPosition.CenterParent,
+        codexLogin = new HoodwinForm { StartPosition = FormStartPosition.CenterParent,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, BackColor = BackColor, ForeColor = Color.White };
-        codexLogin.Controls.Add(new Label { AutoSize = true, Padding = new Padding(MessagePaddingPixels),
-            Text = "Complete sign-in in the browser opened by local Codex.\nThis window closes when Codex reports the result." });
+        var instructions = new Label { AutoSize = true, Padding = new Padding(MessagePaddingPixels) };
+        codexLogin.Controls.Add(instructions);
+        var login = codexLogin;
+        login.Localize(() =>
+        {
+            login.Text = UiLanguage.Get("LocalCodexLogin");
+            instructions.Text = UiLanguage.Get("CodexLoginHelp");
+        });
         codexLogin.FormClosing += (_, e) =>
         {
             if (e.CloseReason != CloseReason.UserClosing || !controller.SigningIn) return;
             e.Cancel = true;
-            controller.CancelCodexLogin();
+            controller.CancelPickerSignIn();
         };
         codexLogin.FormClosed += (_, _) => codexLogin = null;
         codexLogin.Show(this);
@@ -221,7 +273,16 @@ internal sealed class LauncherForm : HoodwinForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
+        if (disposing && !IsDisposed)
+        {
+            CloseUpdates();
+            controller.Changed -= ShowCodexLogin;
+            codexLogin?.Dispose();
+            chatGptLanguageTestBrowser?.Dispose();
+            view.Release();
+            preferences?.Dispose();
+            about?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

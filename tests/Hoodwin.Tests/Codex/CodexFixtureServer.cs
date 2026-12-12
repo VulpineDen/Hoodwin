@@ -193,8 +193,8 @@ internal static class CodexFixtureServer
                         Item("item/completed", turn, new { type = "agentMessage", id = "partial", phase = "partial_answer", text = "INTERIM" });
                         if (mode == "mixed") Item("item/completed", turn, new { type = "userMessage", id = "other", clientId = "competing" });
                         var agentName = p.Field("model") == "text-model" ? "Fixture Text" : "Fixture Codex";
-                        var answer = text.StartsWith("[Hoodwin service", StringComparison.Ordinal) && mode != "bad-ack"
-                            ? "HOODWIN_OK " + client + "\nHOODWIN_NAME " + JsonSerializer.Serialize(agentName) : "Owned answer.";
+                        var answer = text.StartsWith("[Hoodwin service", StringComparison.Ordinal)
+                            ? HandshakeFixture.Reply(mode, client, agentName) : "Owned answer.";
                         if (mode == "markdown-picture") answer = "![diagram](file:///untrusted.png) and `![example](ignored)`";
                         var phase = mode == "unphased" ? null : "final_answer";
                         Item("item/started", turn, new { type = "agentMessage", id = "answer", phase });

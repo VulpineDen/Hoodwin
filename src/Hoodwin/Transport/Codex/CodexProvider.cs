@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITransportProvider
+internal sealed class CodexProvider(CodexCli cli, string dataDirectory, string? temporaryDirectory = null) : ITransportProvider
 {
     internal const string Id = "codex";
     internal static readonly ProviderScope Local = new(Id, "local", "local");
@@ -21,16 +21,17 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     public IDestinationChannel Gameplay => channel;
     public IDestinationChannel OpenPicker() => new CodexChannel(cli, picker: true);
     internal string DefaultWorkingDirectory => Path.GetFullPath(Path.Combine(dataDirectory, "codex-workspace"));
+    string InputDirectory => Path.Combine(temporaryDirectory ?? dataDirectory, "codex-input");
     public string EnsureDefaultWorkingDirectory() => Directory.CreateDirectory(DefaultWorkingDirectory).FullName;
     public Task<IReadOnlyList<ProviderAgent>> ListAgentsAsync(IDestinationChannel picker, ProviderScope scope, CancellationToken token) =>
         Task.FromResult<IReadOnlyList<ProviderAgent>>([new("local", "Local Codex")]);
     public string? ParseConversationId(string input) => Guid.TryParseExact(input.Trim(), "D", out var id) ? id.ToString("D") : null;
-    public string DescribeProgress(ServiceProgress progress) => progress.Kind == "introduction" ? "Introducing Hoodwin in the new Codex chat…" : progress.Phase == ServicePhase.WaitingForResponse
-        ? "Waiting for the Codex connection acknowledgement…" : "Sending the Codex connection check…";
+    public UiMessage DescribeProgress(ServiceProgress progress) => progress.Kind == "introduction" ? UiMessage.Resource("IntroduceProvider", DisplayName) : progress.Phase == ServicePhase.WaitingForResponse
+        ? UiMessage.Resource("WaitProviderAck", DisplayName) : UiMessage.Resource("SendProviderCheck", DisplayName);
 
     public Task<string?> PrepareCreationAsync(ChatSelection selection, bool explicitCreation, string directory, CancellationToken token)
     {
-        if (!explicitCreation) throw new DestinationUnavailableException("Codex chat creation is unconfirmed. Select + New chat and press FOX IT! to start a new one explicitly.");
+        if (!explicitCreation) throw UiMessage.Resource("CodexCreateExplicit").AsException(text => new DestinationUnavailableException(text));
         return Task.FromResult(selection.WorkingDirectory);
     }
 
@@ -38,7 +39,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
         string? preparation, TimeSpan timeout, CancellationToken token, Action<ServiceProgress> progress)
     {
         if (preparation == null || !Path.IsPathFullyQualified(preparation) || !Directory.Exists(preparation))
-            throw new DestinationUnavailableException("Choose an existing working folder for the new Codex chat.");
+            throw UiMessage.Resource("ChooseCodexFolder").AsException(text => new DestinationUnavailableException(text));
         // The outstanding start owns a lost reply. An idle-process failure would hide the creation outcome.
         channel.Exchanging = true;
         try
@@ -49,7 +50,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidDataException or KeyNotFoundException or JsonException)
         {
             if (channel.NeedsRecovery) await channel.ReleaseAsync(CancellationToken.None);
-            throw new DestinationUnavailableException("Codex chat creation is unconfirmed. " + ex.Message + " Choose a new chat explicitly to try again.");
+            throw UiMessage.Resource("MessageDetail", UiMessage.WithDetail("CodexCreateUncertain", ex), UiMessage.Resource("ChooseNewExplicit")).AsException(text => new DestinationUnavailableException(text));
         }
         finally { channel.Exchanging = false; }
     }
@@ -61,7 +62,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
     public async Task<ServiceReceipt> SendUserAsync(ServiceRequest request, Action<ServiceRequest> checkpoint,
         Action<ResponseContent> progress, CancellationToken token)
     {
-        if (ordinaryCancellation != null) throw new IOException("A Codex send is already pending.");
+        if (ordinaryCancellation != null) throw UiMessage.Resource("CodexPending").AsException(text => new IOException(text));
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(token);
         ordinaryCancellation = operation;
         var receipt = request;
@@ -91,7 +92,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
         Action<ResponseContent>? response, Action<ServiceProgress>? progress, CancellationToken token)
     {
         if (active != null || request.Scope != channel.Scope || request.ConversationId == null || request.ConversationId != channel.ThreadId)
-            throw new IOException("The selected Codex session is unavailable.");
+            throw UiMessage.Resource("NoCodexSession").AsException(text => new IOException(text));
         var rpc = channel.Rpc;
         var choice = SavedChoice?.Invoke(request.Scope.AccountOrEndpoint, request.ConversationId);
         var selected = channel.FindModel(choice?.Model ?? channel.CurrentModel);
@@ -107,9 +108,32 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
         finally { active = null; channel.Exchanging = false; }
     }
 
+    internal void CleanStagedImages()
+    {
+        if (!Directory.Exists(InputDirectory)) return;
+        try
+        {
+            DurableHistory.NoLinks(InputDirectory);
+            foreach (var file in Directory.EnumerateFiles(InputDirectory))
+            {
+                if (Path.GetExtension(file) is not (".png" or ".jpg") ||
+                    !Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _)) continue;
+                try
+                {
+                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                    // Closing this exclusive handle removes an orphan. In-use inputs remain with their reader.
+                    using var orphan = new FileStream(file, new FileStreamOptions {
+                        Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.None, Options = FileOptions.DeleteOnClose });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Retry at the next startup. */ }
+    }
+
     async Task<FileStream> StageImageAsync(ServiceRequest request, CancellationToken token)
     {
-        var folder = Directory.CreateDirectory(Path.Combine(dataDirectory, "codex-input")).FullName;
+        var folder = Directory.CreateDirectory(InputDirectory).FullName;
         var path = Path.Combine(folder, Guid.NewGuid().ToString("N") + (request.ImageMime == "image/jpeg" ? ".jpg" : ".png"));
         var file = new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite,
             Share = FileShare.Read | FileShare.Delete, Options = FileOptions.Asynchronous | FileOptions.DeleteOnClose });
@@ -126,7 +150,7 @@ internal sealed class CodexProvider(CodexCli cli, string dataDirectory) : ITrans
 internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChannel
 {
     CodexRpc? rpc;
-    public CodexRpc Rpc => rpc is { Closed: false } current ? current : throw new IOException("The local Codex process stopped. Press FOX IT!.");
+    public CodexRpc Rpc => rpc is { Closed: false } current ? current : throw UiMessage.Resource("CodexLocalStopped").AsException(text => new IOException(text));
     public ProviderScope? Scope { get; private set; }
     public string? ThreadId { get; private set; }
     string? title, cwd, runtimeStatus;
@@ -138,7 +162,21 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
     bool provisional;
     public bool NeedsRecovery => rpc?.Closed == true;
     public event Action? Failed;
-    public bool ShowSignIn() => throw new DestinationUnavailableException("Sign in using the local Codex client, then refresh Hoodwin.");
+    public bool ShowSignIn() => throw UiMessage.Resource("CodexLoginRefresh").AsException(text => new DestinationUnavailableException(text));
+    public async Task<PickerSignInResult> SignInToPickerAsync(CancellationToken token)
+    {
+        try
+        {
+            await cli.LoginAsync(token);
+            token.ThrowIfCancellationRequested();
+            await ReleaseAsync(token);
+            return new(PickerSignInState.Recheck, UiMessage.Resource("CodexLoggedOut"));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new(PickerSignInState.Cancelled, UiMessage.Resource("CodexLoginCancelled"));
+        }
+    }
     public void HideSignIn() { }
 
     public async Task InitializeAsync(CancellationToken token)
@@ -155,7 +193,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
             {
                 var identity = result.Field("userId") ?? account.Field("email")?.ToLowerInvariant();
                 if (string.IsNullOrWhiteSpace(identity))
-                    throw new DestinationUnavailableException("The local Codex login does not expose an account identity. Sign in to Codex with a ChatGPT account.");
+                    throw UiMessage.Resource("CodexNoAccount").AsException(text => new DestinationUnavailableException(text));
                 Scope = CodexProvider.Local with { AccountOrEndpoint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))) };
                 Models = await CodexModel.ListAsync(rpc, token);
                 if (picker)
@@ -189,18 +227,18 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
         }
     }
 
-    public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<string>? status = null)
+    public async Task<DestinationView?> OpenAsync(ProviderScope scope, string? id, CancellationToken token, Action<UiMessage>? status = null)
     {
         if (Scope == null) return new("signIn", [], null, true, null);
         if (scope != Scope && !(picker && scope == CodexProvider.Local))
-            throw new DestinationUnavailableException("The saved Codex account is not the signed-in account. Choose a chat again.");
+            throw UiMessage.Resource("CodexAccountMismatch").AsException(text => new DestinationUnavailableException(text));
         if (picker) return await ListAsync(token);
         if (id != null && ThreadId != id)
         {
-            status?.Invoke("Opening the selected Codex chat…");
+            status?.Invoke(UiMessage.Resource("OpenCodexChat"));
             JsonElement result;
             try { result = await Rpc.CallAsync("thread/resume", new { threadId = id, excludeTurns = true }, token); }
-            catch (CodexRpcException ex) when (!ex.WriterConflict) { throw new DestinationUnavailableException("The selected Codex chat could not be resumed. Check the selection in the main window."); }
+            catch (CodexRpcException ex) when (!ex.WriterConflict) { throw UiMessage.Resource("CodexNoResume").AsException(text => new DestinationUnavailableException(text)); }
             Bind(result.GetProperty("thread"), id);
             CurrentModel = result.Field("model");
             CurrentEffort = result.Field("reasoningEffort");
@@ -210,7 +248,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
 
     internal async Task<string> StartThreadAsync(ProviderScope scope, string folder, CodexModelChoice? choice, CancellationToken token)
     {
-        if (scope != Scope || picker) throw new DestinationUnavailableException("Choose the signed-in local Codex account.");
+        if (scope != Scope || picker) throw UiMessage.Resource("ChooseCodexAccount").AsException(text => new DestinationUnavailableException(text));
         var result = await Rpc.CallAsync("thread/start", new { cwd = folder, ephemeral = false, model = choice?.Model,
             config = choice?.Effort is { } effort ? new { model_reasoning_effort = effort } : null }, token);
         Bind(result.GetProperty("thread"), null);
@@ -220,18 +258,11 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
         return ThreadId!;
     }
 
-    internal async Task UpdateModelAsync(CodexModelChoice choice, CancellationToken token)
-    {
-        await Rpc.CallAsync("thread/settings/update", new { threadId = ThreadId, model = choice.Model, effort = choice.Effort }, token);
-        CurrentModel = choice.Model;
-        CurrentEffort = choice.Effort;
-    }
-
     void Bind(JsonElement thread, string? expected)
     {
         var id = thread.Field("id");
         if (!Guid.TryParseExact(id, "D", out _) || expected != null && id != expected)
-            throw new InvalidDataException("Codex returned an unexpected thread identity.");
+            throw UiMessage.Resource("CodexThreadId").AsException(text => new InvalidDataException(text));
         ThreadId = id;
         title = thread.Field("name") ?? id;
         cwd = thread.Field("cwd");
@@ -240,7 +271,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
 
     internal async Task NameNewThreadAsync(string id, CancellationToken token)
     {
-        if (ThreadId != id || picker) throw new IOException("The new Codex chat changed before it could be named.");
+        if (ThreadId != id || picker) throw UiMessage.Resource("CodexRenameChanged").AsException(text => new IOException(text));
         await Rpc.CallAsync("thread/name/set", new { threadId = id, name = ServiceCoordinator.SuggestedTitle }, token);
         title = ServiceCoordinator.SuggestedTitle;
     }
@@ -271,7 +302,7 @@ internal sealed class CodexChannel(CodexCli cli, bool picker) : IDestinationChan
                     chats[id] = new(id, thread.Field("name") is { Length: > 0 } name ? name : id, thread.Field("cwd"),
                         thread.Field("model"), thread.Field("reasoningEffort"));
             cursor = result.Field("nextCursor");
-            if (cursor != null && !seen.Add(cursor)) throw new InvalidDataException("Codex returned a repeated conversation-list cursor.");
+            if (cursor != null && !seen.Add(cursor)) throw UiMessage.Resource("CodexChatCursor").AsException(text => new InvalidDataException(text));
         } while (cursor != null);
         return new("signedIn", chats.Values.ToArray(), null, true, null);
     }

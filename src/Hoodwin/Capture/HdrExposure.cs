@@ -1,25 +1,22 @@
 // Accepted highlight-v2 metering of an already rendered HDR frame (GF-CAP-001).
 // These are not Unreal defaults or a calibrated camera EV100 implementation.
-internal sealed record HdrExposure(bool Applicable, float Ev, double MeterNits,
-    double TargetNits, int Samples, int InvalidSamples, int SampleColumns, int SampleRows,
-    double LowPercent, double HighPercent, int[] Histogram)
+internal static class HdrExposure
 {
-    public string Strategy => "highlight-v2";
     internal const int BinCount=256;
     internal const double MinLogNits=-12, MaxLogNits=24;
     internal const double Low=.90, High=.99;
     internal const float MinEv=-6, MaxEv=0;
 
-    internal static HdrExposure Measure(HdrFrame frame)
+    internal static float Measure(HdrFrame frame)
     {
         const int MaxMeteringSamples = 250_000;
         const double TargetSdrWhiteFraction = .50;
         var counts=new int[BinCount];
         var logSums=new double[BinCount];
         if(!frame.Info.Hdr || frame.Info.Format!=HdrNative.DxgiFormatR16G16B16A16Float)
-            return new(false,0,0,0,0,0,0,0,Low*100,High*100,counts);
+            return 0;
         if(!float.IsFinite(frame.Info.SdrWhiteNits) || frame.Info.SdrWhiteNits<=0)
-            throw new InvalidDataException("Automatic exposure requires a valid SDR reference white.");
+            throw UiMessage.Resource("SdrWhite").AsException(text => new InvalidDataException(text));
 
         // A bounded spatial grid, with centers spread across both dimensions.
         int cols=Math.Min(frame.Width,Math.Clamp((int)Math.Sqrt((double)MaxMeteringSamples*frame.Width/frame.Height),1,MaxMeteringSamples));
@@ -34,7 +31,7 @@ internal sealed record HdrExposure(bool Applicable, float Ev, double MeterNits,
             int bin=Math.Clamp((int)((log-MinLogNits)/(MaxLogNits-MinLogNits)*BinCount),0,BinCount-1);
             ++counts[bin]; logSums[bin]+=log; ++valid;
         }
-        if(valid==0) throw new InvalidDataException("No finite HDR samples for automatic exposure.");
+        if(valid==0) throw UiMessage.Resource("NoExposureSamples").AsException(text => new InvalidDataException(text));
 
         // Meter bright surfaces rather than the composition-dependent middle tones.
         // Exclude the brightest 1% as outliers. Keep actual log sums so uniform
@@ -52,6 +49,6 @@ internal sealed record HdrExposure(bool Applicable, float Ev, double MeterNits,
         // Do not brighten intentionally dark frames.
         double target=TargetSdrWhiteFraction*frame.Info.SdrWhiteNits;
         float ev=(float)Math.Clamp(Math.Log2(target/meter),MinEv,MaxEv);
-        return new(true,ev,meter,target,valid,invalid,cols,rows,Low*100,High*100,counts);
+        return ev;
     }
 }

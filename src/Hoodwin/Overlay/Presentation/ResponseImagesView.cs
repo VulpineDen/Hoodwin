@@ -14,16 +14,23 @@ internal sealed class ResponseImagesView(double maxHeight) : C.StackPanel
         foreach (var slot in Children.OfType<HistoryImageSlot>()) slot.SetAvailableWidth(availableSize.Width);
         return base.MeasureOverride(availableSize);
     }
-    public void Present(ResponseImage[] images, HistoryImageCache? manager = null, string provider = "ChatGPT")
+    public void Present(ResponseImage[] images, HistoryImageCache manager, string provider)
     {
         if (cache == manager && shown.SequenceEqual(images)) return;
-        foreach (var slot in Children.OfType<HistoryImageSlot>()) slot.Dispose();
-        shown = images.ToArray(); cache = manager; Children.Clear();
+        Clear();
+        shown = images.ToArray(); cache = manager;
         foreach (var image in images) {
             var slot = new HistoryImageSlot(image, manager, maxHeight, provider);
             slot.OpenRequested += selected => OpenRequested?.Invoke(selected);
             Children.Add(slot);
         }
+    }
+    public void Clear()
+    {
+        foreach (var slot in Children.OfType<HistoryImageSlot>()) slot.Dispose();
+        Children.Clear();
+        shown = [];
+        cache = null;
     }
 }
 
@@ -40,13 +47,13 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
 
     readonly ResponseImage image;
     readonly string provider;
-    readonly HistoryImageCache? cache;
+    readonly HistoryImageCache cache;
     readonly double maxHeight;
     readonly C.Image pixels = new() { Stretch = M.Stretch.Uniform, StretchDirection = C.StretchDirection.DownOnly };
     readonly C.Image fox = new() { Source = Placeholder, Width = PlaceholderSizeDip, Height = PlaceholderSizeDip, Stretch = M.Stretch.Uniform };
     readonly C.TextBlock caption = new() { TextWrapping = W.TextWrapping.Wrap, TextAlignment = W.TextAlignment.Center, FontSize = CaptionFontSizeDip,
         Foreground = OverlayChrome.SecondaryText, Margin = CaptionMargin };
-    readonly C.Button retry = new() { Content = "Retry image", HorizontalAlignment = W.HorizontalAlignment.Center, Visibility = W.Visibility.Collapsed };
+    readonly C.Button retry = new() { Content = UiLanguage.Get("RetryImage"), HorizontalAlignment = W.HorizontalAlignment.Center, Visibility = W.Visibility.Collapsed };
     readonly C.StackPanel pending = new() { VerticalAlignment = W.VerticalAlignment.Center };
     HistoryImageCache.Lease? lease;
     bool disposed;
@@ -57,7 +64,7 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
     internal bool ShowingImage => pixels.Source != null;
     internal bool ShowingPlaceholder => pending.Visibility == W.Visibility.Visible;
     public event Action<ResponseImage>? OpenRequested;
-    public HistoryImageSlot(ResponseImage image, HistoryImageCache? cache, double maxHeight, string provider)
+    public HistoryImageSlot(ResponseImage image, HistoryImageCache cache, double maxHeight, string provider)
     {
         const int openImageClickCount = 2;
         const int slotCornerRadiusDip = 8;
@@ -74,6 +81,8 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         };
         Loaded += (_, _) => UpdateViewport(); Unloaded += (_, _) => { if (!holdingPresentation) Release(); };
         IsVisibleChanged += (_, _) => UpdateViewport(); LayoutUpdated += OnLayout;
+        retry.SetBinding(C.Button.ContentProperty, UiLanguage.Binding("RetryImage"));
+        UiLanguage.Current.Changed += Display;
         Display();
     }
     void OnLayout(object? sender, EventArgs e) => UpdateViewport();
@@ -122,31 +131,31 @@ internal sealed class HistoryImageSlot : C.Border, IDisposable
         if (disposed || holdingPresentation) return;
         SizeSlot();
         if (!NearViewport()) { Release(); return; }
-        if (cache != null && cache.Contains(image) && lease == null) lease = cache.Acquire(image, Display);
+        if (cache.Contains(image) && lease == null) lease = cache.Acquire(image, Display);
         Display();
     }
     void Display()
     {
         if (disposed) return;
         SizeSlot();
-        var bitmap = cache == null ? image.Bitmap : lease?.Bitmap;
+        var bitmap = lease?.Bitmap;
         pixels.Source = bitmap;
         pending.Visibility = bitmap == null ? W.Visibility.Visible : W.Visibility.Collapsed;
-        caption.Text = lease?.Error ?? (lease?.Waiting == true ? "Waiting for image cache space…" :
-            image.State is "ready" or "loading" ? "Loading image…" : image.UnavailableReason ?? "Image unavailable · view it in " + provider);
+        caption.Text = lease?.Error ?? (lease?.Waiting == true ? UiLanguage.Get("WaitCache") :
+            image.State is "ready" or "loading" ? UiLanguage.Get("LoadingImage") : image.Notice?.Render(image.UnavailableReason) ?? image.UnavailableReason ?? UiLanguage.Format("ChatImageFallback", provider));
         retry.Visibility = lease?.Error != null ? W.Visibility.Visible : W.Visibility.Collapsed;
     }
     void Release()
     {
         pixels.Source = null; lease?.Dispose(); lease = null; pending.Visibility = W.Visibility.Visible;
     }
-    public void Dispose() { disposed = true; LayoutUpdated -= OnLayout; Release(); }
+    public void Dispose() { disposed = true; UiLanguage.Current.Changed -= Display; LayoutUpdated -= OnLayout; Release(); }
     static B.BitmapSource LoadPlaceholder()
     {
         const int placeholderDecodePixels = 192;
         var assembly = typeof(HistoryImageSlot).Assembly;
         using var stream = assembly.GetManifestResourceStream("Hoodwin.Assets.fox-image-placeholder.png")
-            ?? throw new InvalidOperationException("Missing fox placeholder resource.");
+            ?? throw UiMessage.Resource("MissingFoxImage").AsException(text => new InvalidOperationException(text));
         var bitmap = new B.BitmapImage(); bitmap.BeginInit(); bitmap.CacheOption = B.BitmapCacheOption.OnLoad;
         bitmap.DecodePixelWidth = placeholderDecodePixels; bitmap.StreamSource = stream; bitmap.EndInit(); bitmap.Freeze(); return bitmap;
     }

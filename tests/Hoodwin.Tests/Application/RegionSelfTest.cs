@@ -40,7 +40,7 @@ internal static class RegionSelfTest
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "region-fixture") };
         var store = new SettingsStore(Path.Combine(directory, "region-settings.json"));
         store.Save(new() { ConversationId = chatId });
-        var conversation = new UserConversation(browser, Path.Combine(directory, "region-user.json"));
+        var conversation = new UserConversation(browser, TestProfile.Create(Path.Combine(directory, "region-user")));
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "region-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "region-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
@@ -67,8 +67,8 @@ internal static class RegionSelfTest
         {
             Native.SetForegroundWindow(game.Handle);
             var task = (Task)typeof(OverlayController).GetMethod("OpenCaptureAsync", flags)!.Invoke(owner, [game.Handle, true])!;
-            for (int i = 0; i < 40 && Field<CaptureOperation>("activeCapture")?.Selector == null && !task.IsCompleted; i++) await Task.Delay(25);
-            return (task, Field<CaptureOperation>("activeCapture")?.Selector ?? throw new IOException("Selection did not open."));
+            for (int i = 0; i < 40 && owner.ImageField<CaptureOperation>("activeCapture")?.Selector == null && !task.IsCompleted; i++) await Task.Delay(25);
+            return (task, owner.ImageField<CaptureOperation>("activeCapture")?.Selector ?? throw new IOException("Selection did not open."));
         }
         RegionDrag Drag(RegionSelection selector) => (RegionDrag)typeof(RegionSelection).GetField("drag", flags)!.GetValue(selector)!;
         var first = await Open();
@@ -94,12 +94,12 @@ internal static class RegionSelfTest
         first.selector.RaiseEvent(new I.KeyEventArgs(I.Keyboard.PrimaryDevice, W.PresentationSource.FromVisual(first.selector), 0, I.Key.Escape) { RoutedEvent = I.Keyboard.PreviewKeyDownEvent });
         first.selector.RaiseEvent(new I.MouseButtonEventArgs(I.Mouse.PrimaryDevice, 0, I.MouseButton.Left) { RoutedEvent = I.Mouse.PreviewMouseUpEvent });
         await first.task;
-        Check("Esc during capture releases mouse and ignores later release without preview", await first.selector.Result == null && !first.selector.IsMouseCaptured && !Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
+        Check("Esc during capture releases mouse and ignores later release without preview", await first.selector.Result == null && !first.selector.IsMouseCaptured && !owner.ImageField<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
 
         var second = await Open(); Drag(second.selector).Begin(new(80, 60)); second.selector.EndDrag(new(280, 160)); await second.task;
-        var draft = Field<ScreenshotDraft>("screenshot");
-        Check("selection hands cropped memory to existing preview without Send", draft?.Image.Source == "region" && Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
-        typeof(OverlayController).GetMethod("CancelScreenshot", flags)!.Invoke(owner, null);
+        var draft = owner.ImageField<ScreenshotDraft>("screenshot");
+        Check("selection hands cropped memory to existing preview without Send", draft?.Image.Source == "region" && owner.ImageField<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
+        owner.ImageCommand("CancelDraft");
         var moved = await Open();
         var gameBounds = game.Bounds;
         var timer = Field<System.Windows.Forms.Timer>("timer")!;
@@ -108,12 +108,12 @@ internal static class RegionSelfTest
         try {
             await moved.task.WaitAsync(TimeSpan.FromSeconds(2));
             Check("moving the game cancels the frozen selection without polling or opening preview",
-                await moved.selector.Result == null && !moved.selector.IsVisible && !Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
+                await moved.selector.Result == null && !moved.selector.IsVisible && !owner.ImageField<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
         } finally { game.Bounds = gameBounds; timer.Start(); }
         var off = await Open(); controller.SetOverlay(false); await off.task;
-        Check("Overlay Off cancels selection and releases temporary image", await off.selector.Result == null && Field<CaptureOperation>("activeCapture") == null && Field<ScreenshotDraft>("screenshot") == null && !off.selector.IsVisible);
+        Check("Overlay Off cancels selection and releases temporary image", await off.selector.Result == null && owner.ImageField<CaptureOperation>("activeCapture") == null && owner.ImageField<ScreenshotDraft>("screenshot") == null && !off.selector.IsVisible);
         controller.SetOverlay(true);
         var switched = await Open(); other.Show(); Native.SetForegroundWindow(other.Handle); await switched.task;
-        Check("Alt+Tab cancellation never opens preview or sends", await switched.selector.Result == null && !Field<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
+        Check("Alt+Tab cancellation never opens preview or sends", await switched.selector.Result == null && !owner.ImageField<ScreenshotPreview>("preview")!.IsVisible && browser.Sends == 0);
     }
 }

@@ -34,14 +34,15 @@ internal static partial class LauncherChecks
             var services = new ServiceCoordinator(catalog, Path.Combine(root, "service.json"));
             using var controller = new SetupController(catalog, store, services,
                 new GameSessions(new Stage3SelfTest.FakeProcesses(), Path.Combine(root, "games.json")),
-                new UserConversation(catalog, Path.Combine(root, "feed.json")), manageLifecycle: true);
+                new UserConversation(catalog, TestProfile.Create(root)));
             string? chosen = null, chosenCli = null;
             IWin32Window? dialogOwner = null;
             int filePrompts = 0, folderPrompts = 0;
             bool fileOptions = false, folderOptions = false;
             using var nativeDialogs = new CodexDialogDriver();
             Task<bool>? nativeCancellation = null;
-            using var window = new LauncherForm(controller, () => { }, (dialog, owner) =>
+            using var windowShortcuts = new OverlayHotkeys();
+            using var window = new LauncherForm(controller, () => { }, hotkeys: windowShortcuts, showDialog: (dialog, owner) =>
             {
                 dialogOwner = owner;
                 if (dialog is OpenFileDialog file)
@@ -216,10 +217,9 @@ internal static partial class LauncherChecks
             check("Codex card shows the handshake name", view.CardState.Text == "Assistant · Fixture Codex");
             check("Connected Codex and its startup preference fit together", LauncherFits(view, view));
             check("Sign Out is disabled while Codex is connected", !view.SignOutItem.IsEnabled);
-            await controller.SetChatModelAsync(new("text-model", "low"));
             await controller.SelectExecutableAsync(executable + ".missing", false);
-            check("Connected session retains the confirmed pair and guards alternate editing entry points",
-                Locked() && !controller.CanChooseChatModel && controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "medium") &&
+            check("Connected session retains the confirmed pair and keeps editing controls disabled",
+                Locked() && !controller.CanEditDestination && controller.ChatModelChoice == new CodexModelChoice("fixture-vision", "medium") &&
                 Count("choice " + existing + " fixture-vision medium") == 1 && view.Status.Text == "Connected to Codex" &&
                 store.Load().CodexExecutable == executable);
             Invoke(view.Primary);

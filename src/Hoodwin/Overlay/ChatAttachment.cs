@@ -17,13 +17,14 @@ internal sealed partial class ChatOverlay
     readonly C.Border attachmentPanel = new() { Visibility = W.Visibility.Collapsed, Margin = AttachmentBottomSpacing, Padding = AttachmentPadding,
         Background = OverlayChrome.Surface, CornerRadius = AttachmentCorners };
     readonly C.Image attachmentImage = new() { Height = AttachmentHeightDip, MaxWidth = AttachmentMaxWidthDip, Stretch = M.Stretch.Uniform, HorizontalAlignment = W.HorizontalAlignment.Left };
-    readonly C.Button removeAttachment = new() { Content = "×", ToolTip = "Remove image", Padding = OverlayChrome.CompactButtonPadding, VerticalAlignment = W.VerticalAlignment.Center };
-    readonly C.Button discardPreviousImage = new() { Content = "Discard previous image", Padding = OverlayChrome.CompactButtonPadding, Margin = AttachmentBottomSpacing,
+    readonly C.Button removeAttachment = new() { Content = "×", ToolTip = UiLanguage.Get("RemoveImage"), Padding = OverlayChrome.CompactButtonPadding, VerticalAlignment = W.VerticalAlignment.Center };
+    readonly C.Button discardPreviousImage = new() { Content = UiLanguage.Get("DiscardPrevious"), Padding = OverlayChrome.CompactButtonPadding, Margin = AttachmentBottomSpacing,
         HorizontalAlignment = W.HorizontalAlignment.Right, Visibility = W.Visibility.Collapsed };
     ImageSelection? attachment;
     string? attachmentChat, attachmentSession;
-    string attachmentNotice = "";
+    UiMessage attachmentNotice;
     bool attachmentClosed;
+    string? scheduledImageReturn;
     int attachmentVersion;
     internal Task PasteOperation { get; private set; } = Task.CompletedTask;
     bool AttachmentScopeMatches => attachmentChat == controller.InteractionChat && attachmentSession == controller.Games?.Current?.ContextKey;
@@ -48,11 +49,11 @@ internal sealed partial class ChatOverlay
             if (!ClipboardImage.ContainsImage(data)) return false;
             if (repeat || controller.PreparingComposerImage) return true;
             if (!controller.Settings.OverlayEnabled || controller.Games?.Current == null) {
-                attachmentNotice = "Attach a game before pasting an image."; Render(); return true;
+                attachmentNotice = UiMessage.Resource("AttachBeforePaste"); Render(); return true;
             }
             PasteOperation = PrepareAttachmentAsync(data!);
         } catch (Exception ex) {
-            attachmentNotice = "Could not paste the image. " + ex.Message; Render();
+            attachmentNotice = UiMessage.WithDetail("PasteError", ex); Render();
         }
         return true;
     }
@@ -60,7 +61,7 @@ internal sealed partial class ChatOverlay
     {
         int version = ++attachmentVersion;
         string? chat = controller.InteractionChat, session = controller.Games?.Current?.ContextKey;
-        attachmentNotice = "Preparing image…";
+        attachmentNotice = UiMessage.Resource("PreparingImage");
         controller.SetPreparingComposerImage(true);
         bool StillCurrent() => version == attachmentVersion && !attachmentClosed && chat == controller.InteractionChat &&
             session == controller.Games?.Current?.ContextKey && controller.Settings.OverlayEnabled;
@@ -83,7 +84,7 @@ internal sealed partial class ChatOverlay
                 }
                 break;
             }
-        } catch (Exception ex) { if (version == attachmentVersion) attachmentNotice = "Could not paste the image. " + ex.Message; }
+        } catch (Exception ex) { if (version == attachmentVersion) attachmentNotice = UiMessage.WithDetail("PasteError", ex); }
         finally { if (version == attachmentVersion) controller.SetPreparingComposerImage(false); if (!attachmentClosed) Render(); }
     }
     void SetAttachment(ImageSelection image, string chat, string session)
@@ -135,10 +136,48 @@ internal sealed partial class ChatOverlay
         if (attachment == null) { await controller.SendTextAsync(composer.Text); return; }
         if (!AttachmentScopeMatches) return;
         await controller.SendImageAsync(attachmentChat!, composer.Text, attachment, ClearAttachment);
+        if (CanReceiveReturnedImage && controller.Conversation?.ReturnableImageId is { } id)
+            await ReturnImageDraftAsync(id);
     }
     internal async Task RetryComposerAsync()
     {
+        if (controller.CanReturnImageDraft && controller.Conversation?.ReturnableImageId is { } id)
+        {
+            await ReturnImageDraftAsync(id);
+            return;
+        }
         await controller.ConnectAsync();
+    }
+
+    bool CanReceiveReturnedImage => !attachmentClosed && !controller.PreparingComposerImage &&
+        attachment == null && composer.Text.Length == 0;
+
+    async Task ReturnImageDraftAsync(string id)
+    {
+        var chat = controller.InteractionChat;
+        var session = controller.Games?.Current?.ContextKey;
+        if (chat == null || session == null) return;
+        await controller.ReturnImageDraftAsync(id,
+            () => CanReceiveReturnedImage && controller.InteractionChat == chat && controller.Games?.Current?.ContextKey == session,
+            (image, notice) => {
+                SetAttachment(image, chat, session);
+                attachmentVersion++;
+                attachmentNotice = notice;
+            });
+    }
+
+    void ScheduleImageDraftReturn(string id)
+    {
+        if (!IsVisible || !CanReceiveReturnedImage || !controller.CanReturnImageDraft || scheduledImageReturn == id) return;
+        scheduledImageReturn = id;
+        _ = Dispatcher.InvokeAsync(async () => {
+            if (!IsVisible || !CanReceiveReturnedImage || !controller.CanReturnImageDraft)
+            {
+                scheduledImageReturn = null;
+                return;
+            }
+            await ReturnImageDraftAsync(id);
+        });
     }
     internal async Task DiscardPreviousImageAsync()
     {
@@ -154,16 +193,24 @@ internal sealed partial class ChatOverlay
         attachmentPanel.Visibility = attachment == null ? W.Visibility.Collapsed : W.Visibility.Visible;
         removeAttachment.IsEnabled = !controller.PreparingComposerImage;
         send.IsEnabled = controller.CanSend;
-        send.Content = controller.Settings.UseCtrlEnterToSend ? "Send  ·  Ctrl+Enter" : "Send  ·  Enter";
+        send.Content = UiLanguage.Get("Send") + (controller.Settings.UseCtrlEnterToSend ? "  ·  Ctrl+Enter" : "  ·  Enter");
         var pending = controller.Conversation?.Pending;
         bool unsent = pending is { ImageName: not null, MayHaveSent: false };
-        discardPreviousImage.Content = controller.HasQueuedMessage ? "Discard waiting message" : "Discard previous image";
+        var returning = controller.Conversation?.ReturnableImageId;
+        bool restoreAction = returning != null && !controller.CanConnect;
+        discardPreviousImage.Content = controller.HasQueuedMessage ? UiLanguage.Get("DiscardWaiting") : UiLanguage.Get("DiscardPrevious");
         discardPreviousImage.Visibility = (unsent || controller.HasQueuedMessage) && !controller.Busy ? W.Visibility.Visible : W.Visibility.Collapsed;
-        retry.Content = "Connect";
-        retry.IsEnabled = controller.CanConnect;
+        retry.Content = UiLanguage.Get(restoreAction ? "RestoreImageDraft" : "Connect");
+        retry.IsEnabled = restoreAction ? controller.CanReturnImageDraft && CanReceiveReturnedImage : controller.CanConnect;
         retry.Visibility = !controller.Busy && (controller.HasQueuedMessage || pending != null) ? W.Visibility.Visible : W.Visibility.Collapsed;
-        if (unsent && !controller.Busy) status.Text += "\nPrevious image not sent. Press FOX IT! or discard the image. It will stay unsent.";
-        else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\nConnection interrupted. Connect will not resend the message or read its old response.";
-        if (attachmentNotice.Length > 0) status.Text += "\n" + attachmentNotice;
+        if (returning != null && !controller.Busy)
+        {
+            status.Text += "\n" + (controller.Message.Length > 0 ? controller.Message : controller.Conversation?.ReturnableImageNotice?.ToString());
+            if (!CanReceiveReturnedImage) status.Text += "\n" + UiLanguage.Get("RestoreImageDraftHelp");
+            ScheduleImageDraftReturn(returning);
+        }
+        else if (unsent && !controller.Busy) status.Text += "\n" + UiLanguage.Get("PreviousImage");
+        else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\n" + UiLanguage.Get("OldResponse");
+        if (attachmentNotice.ToString() is { Length: > 0 } notice) status.Text += "\n" + notice;
     }
 }

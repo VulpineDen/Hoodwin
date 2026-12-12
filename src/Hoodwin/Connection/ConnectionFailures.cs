@@ -1,23 +1,34 @@
 using System.Collections.Frozen;
 using System.Text.Json;
 
-internal sealed class HandshakeTimeoutException(TimeSpan? timeout = null) : IOException(
-    "The handshake did not finish within " + (timeout ?? HandshakeDeadline.Timeout).TotalSeconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) +
-    ((timeout ?? HandshakeDeadline.Timeout).TotalSeconds == 1 ? " second." : " seconds.") +
-    " Press FOX IT!, then attach again when ready. No message was resent.")
+internal sealed class HandshakeTimeoutException : IOException
 {
     public const string ReasonCode = "handshake_timeout";
-    public TimeSpan Timeout { get; } = timeout ?? HandshakeDeadline.Timeout;
+    public TimeSpan Timeout { get; }
+    readonly UiMessage description;
+    public override string Message => description.ToString();
+
+    public HandshakeTimeoutException(TimeSpan? timeout = null)
+    {
+        Timeout = timeout ?? HandshakeDeadline.Timeout;
+        var seconds = Timeout.TotalSeconds;
+        var limit = seconds == 1 ? UiMessage.Resource("HandshakeSecond") :
+            UiMessage.Resource("HandshakeLimit", seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+        description = UiMessage.Resource("MessageDetail", limit, UiMessage.Resource("NoResend"));
+        description.AttachTo(this);
+    }
 }
 
 internal sealed class HandshakeDeadline
 {
-    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(HandshakeLimits.DefaultSeconds);
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(HandshakeLimits.IntroductionTimeoutSeconds);
+    private readonly CancellationTokenSource _timer;
     private readonly CancellationToken _caller;
 
-    private HandshakeDeadline(CancellationToken token, CancellationToken caller, TimeSpan duration)
+    private HandshakeDeadline(CancellationTokenSource timer, CancellationToken caller, TimeSpan duration)
     {
-        Token = token;
+        _timer = timer;
+        Token = timer.Token;
         _caller = caller;
         Duration = duration;
         DeadlineUnixMilliseconds = DateTimeOffset.UtcNow.Add(duration).ToUnixTimeMilliseconds();
@@ -25,14 +36,20 @@ internal sealed class HandshakeDeadline
 
     public CancellationToken Token { get; }
     public TimeSpan Duration { get; }
-    public long DeadlineUnixMilliseconds { get; }
+    public long? DeadlineUnixMilliseconds { get; private set; }
     public bool Expired => Token.IsCancellationRequested && !_caller.IsCancellationRequested;
+
+    internal void ConfirmSubmission()
+    {
+        _timer.CancelAfter(System.Threading.Timeout.InfiniteTimeSpan);
+        DeadlineUnixMilliseconds = null;
+    }
 
     public static async Task<T> RunAsync<T>(Func<HandshakeDeadline, Task<T>> action,
         CancellationToken cancellationToken, TimeSpan? timeoutOverride = null)
     {
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var deadline = new HandshakeDeadline(timer.Token, cancellationToken, timeoutOverride ?? Timeout);
+        var deadline = new HandshakeDeadline(timer, cancellationToken, timeoutOverride ?? Timeout);
         timer.CancelAfter(deadline.Duration);
         try
         {
@@ -78,6 +95,7 @@ internal static class ConnectionFailureLog
     sealed record Entry(DateTimeOffset TimestampUtc, ConnectionFailure Failure);
 
     public static string AdapterReasonCode(string? reason) => reason != null && s_adapterReasons.Contains(reason) ? reason : "unknown";
+    internal static string AdapterStateCode(string? state) => state != null && s_states.Contains(state) ? state : "unknown";
 
     static ConnectionFailure Safe(ConnectionFailure entry) => new(
         s_reasons.Contains(entry.ReasonCode) ? entry.ReasonCode : "unknown",
@@ -85,7 +103,7 @@ internal static class ConnectionFailureLog
         Guid.TryParseExact(entry.RequestId, "N", out var request) ? request.ToString("N") : null,
         entry.Kind is "connection" or "introduction" or "game" or "game_end" or "user" ? entry.Kind : "unknown",
         Math.Clamp(entry.ElapsedMilliseconds, 0, MaxReportedElapsedMs), entry.MayHaveSent, entry.MessageIdKnown,
-        entry.AdapterState == null ? null : s_states.Contains(entry.AdapterState) ? entry.AdapterState : "unknown",
+        entry.AdapterState == null ? null : AdapterStateCode(entry.AdapterState),
         entry.AdapterReason == null ? null : AdapterReasonCode(entry.AdapterReason),
         entry.BrowserErrorCode, entry.NavigationErrorCode);
 

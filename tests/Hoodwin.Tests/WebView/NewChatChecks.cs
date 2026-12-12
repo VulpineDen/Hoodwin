@@ -15,11 +15,83 @@ internal static class NewChatChecks
     {
         foreach (var fallback in Enum.GetValues<MissingChatPage>())
             await CheckSavedChatAsync(Path.Combine(root, "missing-chat", fallback.ToString()), fallback, check);
+        foreach (var outcome in Enum.GetValues<SlowHandshakeOutcome>())
+            await CheckSlowSavedHandshakeAsync(Path.Combine(root, "slow-handshake", outcome.ToString()), outcome, check);
         foreach (var outcome in Enum.GetValues<Outcome>())
             await RunScenarioAsync(Path.Combine(root, "new-chat", outcome.ToString()), outcome, check);
     }
 
     enum MissingChatPage { ImmediateHome, LateHome, LateErrorPage, HomeBeforeClick, DifferentThread, HomeAfterSend }
+    enum SlowHandshakeOutcome { Success, Cancel, WrongId }
+
+    static async Task CheckSlowSavedHandshakeAsync(string folder, SlowHandshakeOutcome outcome, Action<string, bool> check)
+    {
+        var sends = new List<string>();
+        const string savedThread = """
+            <script>
+            window.holdHandshake = true;
+            if (!main.firstElementChild) main.innerHTML = "<article><div data-message-author-role='user' data-message-id='old'>Earlier turn</div></article>";
+            </script>
+            """;
+        void Configure(CoreWebView2 core)
+        {
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (_, e) =>
+                e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(Page + savedThread)),
+                    200, "OK", "Content-Type: text/html; charset=utf-8");
+            core.WebMessageReceived += (_, e) => sends.Add(e.TryGetWebMessageAsString());
+        }
+        var profile = new BrowserProfile(Path.Combine(folder, "profile"));
+        var browser = new SetupBrowser(profile, configure: Configure);
+        var gameplay = new SetupBrowser(profile, configure: Configure);
+        var store = new SettingsStore(Path.Combine(folder, "settings.json"));
+        store.Save(new() { ConversationId = Chat, HandshakeTimeoutSeconds = 1, SaveHistoryEnabled = false });
+        var providers = new ProviderCatalog(new ChatGptProvider(browser, gameplay, browser.CreateSibling));
+        var services = new ServiceCoordinator(providers, Path.Combine(folder, "service.json"));
+        using var conversation = new UserConversation(providers, TestProfile.Create(folder));
+        var processes = new Stage3SelfTest.FakeProcesses();
+        using var controller = new SetupController(providers, store, services,
+            new GameSessions(processes, Path.Combine(folder, "games.json")), conversation);
+        var warnings = new List<string>();
+        controller.SlowHandshake += warning => warnings.Add(warning.ToString());
+        var connecting = controller.StartAsync();
+        await OpenClawChecks.Until(() => warnings.Count != 0 || connecting.IsCompleted);
+        check($"ChatGPT {outcome}: the production WebView keeps the acknowledged request and warns once",
+            !connecting.IsCompleted && services.Pending?.MessageId != null && !controller.ConnectionNeedsAttention &&
+            !controller.CanStopWaiting && warnings is [var warning] && warning.Contains("(1 s). Still waiting.") &&
+            sends.SequenceEqual([$"service /c/{Chat}"]));
+        var page = browser.BrowserControl.CoreWebView2;
+        Task? attaching = null;
+        if (outcome != SlowHandshakeOutcome.WrongId)
+        {
+            attaching = controller.AttachAsync(processes.Process);
+            await OpenClawChecks.Until(() => controller.CanSend);
+            await controller.SendTextAsync("queued WebView fixture");
+            check($"ChatGPT {outcome}: the manually queued message stays local during the warning",
+                controller.HasQueuedMessage && sends.SequenceEqual([$"service /c/{Chat}"]));
+        }
+        // The adapter must keep inspecting even after its original submission-only deadline.
+        string replyScript = outcome == SlowHandshakeOutcome.WrongId
+            ? $"finish({JsonSerializer.Serialize("HOODWIN_OK wrong\nHOODWIN_NAME \"Other\"")})" : "finishHandshake()";
+        var delivering = page.ExecuteScriptAsync("const timeNow = Date.now.bind(Date); Date.now = () => timeNow() + 60000; " + replyScript);
+        if (outcome == SlowHandshakeOutcome.Cancel) controller.Cancel();
+        await delivering;
+        await connecting.WaitAsync(TimeSpan.FromSeconds(10));
+        if (attaching != null) await attaching;
+        if (outcome == SlowHandshakeOutcome.Success)
+        {
+            await OpenClawChecks.Until(() => conversation.History.LastOrDefault()?.Complete == true);
+            check("ChatGPT: the valid late acknowledgment dispatches precisely one queued turn",
+                controller.LauncherConnected && !controller.HasQueuedMessage && conversation.History.Single().Failure == null &&
+                sends.SequenceEqual([$"service /c/{Chat}", $"[Hoodwin | game=fixture-game] queued WebView fixture /c/{Chat}"]));
+        }
+        else check($"ChatGPT {outcome}: the late response does not verify a cancelled or invalid check",
+            !controller.LauncherConnected && sends.SequenceEqual([$"service /c/{Chat}"]) &&
+            (outcome == SlowHandshakeOutcome.Cancel || controller.ConnectionNeedsAttention && services.Pending == null));
+        check($"ChatGPT {outcome}: completion removes the warning without a second notification",
+            warnings.Count == 1 && !controller.SettingsStatus.Contains("Still waiting"));
+        await controller.PrepareExitAsync();
+    }
 
     static async Task CheckSavedChatAsync(string folder, MissingChatPage fallback, Action<string, bool> check)
     {
@@ -27,7 +99,23 @@ internal static class NewChatChecks
         const string oldTurn = "<article><div data-message-author-role='user' data-message-id='old'>Earlier turn</div></article>";
         var timing = new StartupTiming();
         timing.SetEnabled(true, folder);
-        var browser = new SetupBrowser(Path.Combine(folder, "profile"), configure: core => {
+        var profile = new BrowserProfile(Path.Combine(folder, "profile"));
+        string settings = Path.Combine(folder, "settings.json"), journal = Path.Combine(folder, "service.json");
+        string? diagnosticLog = null;
+#if HOODWIN_SHARED_PROFILE
+        HoodwinProfile? storage = null;
+        // The separate runner can also target a revision with only the browser-path constructor.
+        if (fallback == MissingChatPage.DifferentThread &&
+            typeof(BrowserProfile).GetConstructor([typeof(HoodwinProfile)]) is { } constructor)
+        {
+            storage = new HoodwinProfile(folder);
+            profile = (BrowserProfile)constructor.Invoke([storage]);
+            settings = storage.Settings;
+            journal = Path.Combine(storage.Recovery, "service-journal.json");
+            diagnosticLog = Path.Combine(storage.Diagnostics, "connection-errors.jsonl");
+        }
+#endif
+        var browser = new SetupBrowser(profile, configure: core => {
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += (_, e) => {
                 var path = new Uri(e.Request.Uri).AbsolutePath;
@@ -45,10 +133,16 @@ internal static class NewChatChecks
             };
             core.WebMessageReceived += (_, e) => sends.Add(e.TryGetWebMessageAsString());
         }, startupTiming: timing);
-        var store = new SettingsStore(Path.Combine(folder, "settings.json"));
+        var store = new SettingsStore(settings);
         store.Save(new() { ConversationId = Chat, ConversationTitle = "Deleted fixture" });
-        var services = new ServiceCoordinator(browser, Path.Combine(folder, "service.json"));
-        using var controller = ControllerFixture.Create(browser, store, services: services, manageLifecycle: true);
+        var gameplay = diagnosticLog == null ? browser : browser.CreateSibling();
+        var providers = new ProviderCatalog(new ChatGptProvider(browser, gameplay, browser.CreateSibling));
+        var services = new ServiceCoordinator(diagnosticLog == null ? browser : providers, journal);
+        using var controller = new SetupController(providers, store, services: services
+#if HOODWIN_SHARED_PROFILE
+            , profile: storage
+#endif
+            );
         var startup = controller.StartAsync();
         if (fallback is MissingChatPage.LateHome or MissingChatPage.LateErrorPage or MissingChatPage.DifferentThread)
         {
@@ -58,7 +152,7 @@ internal static class NewChatChecks
             await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync(fallback switch {
                 MissingChatPage.LateHome => "history.replaceState(null,'','/')",
                 MissingChatPage.DifferentThread => $"history.replaceState(null,'','/c/{OtherChat}')",
-                _ => "document.body.insertAdjacentHTML('beforeend','<div role=alert>Conversation not found</div>')"
+                _ => "document.body.insertAdjacentHTML('beforeend','<div role=alert>会話が見つかりません</div>')"
             });
         }
         await startup;
@@ -66,6 +160,25 @@ internal static class NewChatChecks
         {
             check("an unexpected switch to another thread remains a wrong-chat failure",
                 controller.State == ConnectionState.ServiceError && controller.Message.Contains("wrong_chat") && sends.Count == 0);
+            if (diagnosticLog == null) return;
+            string rootLog = Path.Combine(store.DataDirectory, "connection-errors.jsonl");
+            var lines = File.ReadAllLines(diagnosticLog);
+            var failure = JsonSerializer.Deserialize<JsonElement>(lines.Single()).GetProperty("failure");
+            check("the WebView and controller record one sanitized handshake failure in profile diagnostics",
+                failure.GetProperty("kind").GetString() == "connection" && failure.GetProperty("adapterReason").GetString() == "wrong_chat" &&
+                !lines[0].Contains(Chat) && !lines[0].Contains(OtherChat) && !lines[0].Contains("Deleted fixture") &&
+                !File.Exists(rootLog));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await gameplay.InitializeAsync(timeout.Token);
+            await gameplay.NavigateAsync("https://chatgpt.com/c/" + OtherChat, timeout.Token);
+            const string privateRequest = "Private synthetic gameplay handshake";
+            var request = new ServiceRequest(Guid.NewGuid().ToString("N"), "connection", "connection", privateRequest, Chat);
+            try { await gameplay.ExchangeAsync(request, _ => { }, timeout.Token); }
+            catch (IOException) { }
+            lines = File.ReadAllLines(diagnosticLog);
+            check("a sibling gameplay host appends its own failure to the shared diagnostic log",
+                lines.Length == 2 && JsonSerializer.Deserialize<JsonElement>(lines[1]).GetProperty("failure").GetProperty("requestId").GetString() == request.Id &&
+                !lines[1].Contains(privateRequest) && !File.Exists(rootLog) && sends.Count == 0);
             return;
         }
         if (fallback == MissingChatPage.HomeAfterSend)
@@ -82,7 +195,7 @@ internal static class NewChatChecks
             store.Load().ConversationId == Chat);
         await controller.OpenChatPickerAsync();
         check($"deleted chat ({fallback}) allows new or existing selection", controller.CanSelectChat);
-        await controller.SelectAsync(OtherChat);
+        await controller.ConnectFromLauncherAsync(false, OtherChat);
         check($"deleted chat ({fallback}) connects only after the replacement is chosen",
             controller.CanDisconnect && store.Load().ConversationId == OtherChat && sends.SequenceEqual([$"service /c/{OtherChat}"]));
     }
@@ -129,13 +242,14 @@ internal static class NewChatChecks
         var processes = new Stage3SelfTest.FakeProcesses();
         var games = new GameSessions(processes, Path.Combine(folder, "games.json"));
         var services = new ServiceCoordinator(connection, Path.Combine(folder, "service.json"));
-        var conversation = new UserConversation(gameplay, Path.Combine(folder, "user.json"));
+        var conversation = new UserConversation(gameplay, TestProfile.Create(folder));
         using var controller = ControllerFixture.Create(connection, store, services: services, games: games,
-            conversation: conversation, manageLifecycle: true, gameplayBrowser: gameplay,
+            conversation: conversation, gameplayBrowser: gameplay,
             handshakeTimeout: TimeSpan.FromSeconds(outcome == Outcome.Timeout ? 3 : 15));
 
         bool connects = outcome is Outcome.Connect or Outcome.RestoredIntroduction;
-        using var launcher = outcome == Outcome.Connect ? new LauncherForm(controller, () => { }) : null;
+        using var launcherShortcuts = new OverlayHotkeys();
+        using var launcher = outcome == Outcome.Connect ? new LauncherForm(controller, () => { }, hotkeys: launcherShortcuts) : null;
         Task selecting;
         if (launcher != null)
         {
@@ -160,14 +274,14 @@ internal static class NewChatChecks
                 check("startup preserves the restored introduction and offers explicit creation", controller.State == ConnectionState.Unavailable &&
                     controller.Message.Contains("+ New chat") && sends.Count == 0);
             await controller.OpenChatPickerAsync();
-            selecting = controller.NewChatAsync();
+            selecting = controller.ConnectFromLauncherAsync(true, "");
         }
         if (outcome == Outcome.EditAfterCheck)
         {
             await selecting;
             var core = connection.BrowserControl.CoreWebView2;
             check("new chat: edit made after ownership check survives preparation", sends.Count == 0 &&
-                controller.State == ConnectionState.ServiceError && controller.Message.Contains("existing_draft") &&
+                controller.State == ConnectionState.Unavailable && controller.Message.Contains("existing_draft") &&
                 services.Pending is { MayHaveSent: false } &&
                 await core.ExecuteScriptAsync("editor.innerText.endsWith('my last edit')") == "true");
             return;
@@ -227,7 +341,7 @@ internal static class NewChatChecks
                 _ => "inactive_operation"
             };
             check($"new chat ({outcome}): fails with {reason} and keeps gameplay unavailable",
-                controller.State == ConnectionState.ServiceError && controller.Message.Contains(reason) &&
+                controller.State == (outcome == Outcome.SwitchChat ? ConnectionState.ServiceError : ConnectionState.Unavailable) && controller.Message.Contains(reason) &&
                 !controller.CanAttach && !services.IsVerified(Chat) && !services.IsVerified(OtherChat) &&
                 store.Load().ConversationId != OtherChat);
             if (outcome == Outcome.SwitchChat)
@@ -342,7 +456,7 @@ internal static class NewChatChecks
           handshakeId = /^\[Hoodwin service ([a-f0-9]+)\]/.exec(submitted)?.[1];
           chrome.webview.postMessage((handshakeId ? 'service' : submitted) + ' ' + location.pathname);
           if (location.pathname === '/') history.replaceState(null, '', '/c/synthetic-pending');
-          else if (handshakeId && loadedPath === location.pathname) { mountRequest(); finishHandshake(); }
+          else if (handshakeId && loadedPath === location.pathname) { mountRequest(); if (!window.holdHandshake) finishHandshake(); }
           else { mountRequest(); finish('Fixture answer'); }
         };
         </script>

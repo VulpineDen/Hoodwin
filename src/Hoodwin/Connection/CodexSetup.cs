@@ -10,44 +10,8 @@ internal sealed partial class SetupController
     internal CodexModelChoice? ChatModelChoice => ChatModelChannel is { } channel
         ? Settings.CodexChatModels.GetValueOrDefault(Settings.Scope.AccountOrEndpoint + "/" + channel.ThreadId) ??
             (channel.CurrentModel is { } model ? new(model, channel.CurrentEffort) : null) : null;
-    internal bool CanChooseChatModel => (!_launcherOwnsSelection || CanEditDestination) &&
-        ChatModelChannel != null && !Busy && !HasPendingComposerWork && services?.Pending == null && !_reconnecting;
     internal string? VerifiedAgentName => HandshakeReady ? services?.NameFor(Settings.ConversationId) : null;
     internal CodexChannel? PickerModelChannel => PickerReady ? _pickerChannel as CodexChannel : null;
-
-    CancellationTokenSource? _codexLogin;
-    internal void CancelCodexLogin()
-    {
-        if (_codexLogin == null) return;
-        _codexLogin.Cancel();
-        _pickerOperation?.Cancel();
-    }
-
-    async Task SignInCodexAsync(CodexProvider local, IDestinationChannel channel)
-    {
-        using var login = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        _codexLogin = login;
-        try
-        {
-            await local.Cli.LoginAsync(login.Token);
-            login.Token.ThrowIfCancellationRequested();
-            await channel.ReleaseAsync(login.Token);
-            login.Token.ThrowIfCancellationRequested();
-            await LoadPickerAsync(local, channel, local.DefaultScope);
-            login.Token.ThrowIfCancellationRequested();
-            if (!PickerReady && !PickerFailed)
-                PickerSignInFailed(channel, "Local Codex is still signed out. Choose Sign in to try again.");
-        }
-        catch (OperationCanceledException) when (login.IsCancellationRequested)
-        {
-            if (channel == _pickerChannel)
-            {
-                PickerSignInCancelled = true;
-                PickerSignInFailed(channel, "Codex sign-in cancelled. Choose Sign in to try again.");
-            }
-        }
-        finally { _codexLogin = null; SigningIn = false; }
-    }
 
     internal CodexModelChoice? PickerChoice(string? id)
     {
@@ -68,32 +32,6 @@ internal sealed partial class SetupController
         return channel.DefaultChoice;
     }
 
-    internal async Task SetChatModelAsync(CodexModelChoice choice)
-    {
-        if (!CanChooseChatModel || ChatModelChannel is not { } channel || channel.FindModel(choice.Model) is not { } model ||
-            choice.Effort != null && !model.Efforts.Contains(choice.Effort) || choice == ChatModelChoice) return;
-        var checkName = model.Name != ChatModelChoice?.Model;
-        using (var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token))
-        {
-            operation.CancelAfter(TimeSpan.FromSeconds(GameplayPageTimeoutSeconds));
-            _operation = operation;
-            Changed?.Invoke();
-            try
-            {
-                await channel.UpdateModelAsync(choice, operation.Token);
-                operation.Token.ThrowIfCancellationRequested();
-                ApplySettings(Settings.WithCodexChoice(Settings.Scope.AccountOrEndpoint, Settings.ConversationId, choice));
-            }
-            catch (OperationCanceledException) when (_reconnecting || _preparingExit || _lifetime.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
-            {
-                ConnectionFailed(ConnectionState.Error, "Could not apply the Codex model settings. Press FOX IT! to check the chat. " + ex.Message);
-                return;
-            }
-            finally { FinishOperation(); }
-        }
-        if (checkName && !_reconnecting && !_preparingExit) await StartConnectionAsync();
-    }
     void CliChanged() => Changed?.Invoke();
 
     public async Task SelectExecutableAsync(string path, bool inPicker)
@@ -113,7 +51,7 @@ internal sealed partial class SetupController
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (inPicker && (!PickerOpen || revision != _pickerRevision)) return;
-            if (inPicker) { PickerMessage = ex.Message; Changed?.Invoke(); }
+            if (inPicker) { pickerNotice = ex.Message; Changed?.Invoke(); }
             else ConnectionFailed(ConnectionState.Unavailable, ex.Message);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -149,9 +87,9 @@ internal sealed partial class SetupController
             _initialized = false;
             var view = await OpenDestinationAsync(id, token);
             token.ThrowIfCancellationRequested();
-            if (view?.State != "signedIn" || !view.Matches(id)) throw new IOException("The thread is unavailable.");
+            if (view?.State != "signedIn" || !view.Matches(id)) throw UiMessage.Resource("ThreadUnavailable").AsException(text => new IOException(text));
             if (Settings.ProvisionalCodexThread != id)
-                throw new IOException("The provisional Codex selection changed.");
+                throw UiMessage.Resource("CodexProvisionalChanged").AsException(text => new IOException(text));
             if (view.Title != ServiceCoordinator.SuggestedTitle)
                 await channel.NameNewThreadAsync(id, token);
             token.ThrowIfCancellationRequested();
@@ -161,7 +99,8 @@ internal sealed partial class SetupController
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
             if (channel.NeedsRecovery) await channel.ReleaseAsync(CancellationToken.None);
-            throw new DestinationUnavailableException($"Codex chat creation is unconfirmed. Thread ID: {id}. " + ex.Message + " No new chat or input was repeated.");
+            throw UiMessage.Resource("MessageDetail", UiMessage.Resource("CodexUncertainId", id),
+                UiMessage.Resource("MessageDetail", UiMessage.From(ex), UiMessage.Resource("NoRepeatedInput"))).AsException(text => new DestinationUnavailableException(text));
         }
         finally { channel.Exchanging = false; }
     }
