@@ -7,9 +7,11 @@ internal sealed partial class LauncherForm : HoodwinForm
     static readonly Size MinimumClientSizeDip = new(554, 600);
     readonly LauncherView view;
     readonly SetupController controller;
+    readonly Func<SetupBrowser>? createChatGptLanguageTestBrowser;
     HoodwinForm? codexLogin;
     PreferencesForm? preferences;
     AboutForm? about;
+    SetupBrowser? chatGptLanguageTestBrowser;
     bool minimumUpdateQueued;
     event Action<string>? StartupFailed;
     bool captionClose;
@@ -17,9 +19,10 @@ internal sealed partial class LauncherForm : HoodwinForm
 
     internal LauncherForm(SetupController controller, Action exit, OverlayHotkeys hotkeys,
         Func<CommonDialog, IWin32Window, DialogResult?>? showDialog = null,
-        Action<Uri>? openProjectPage = null)
+        Action<Uri>? openProjectPage = null, Func<SetupBrowser>? createChatGptLanguageTestBrowser = null)
     {
         this.controller = controller;
+        this.createChatGptLanguageTestBrowser = createChatGptLanguageTestBrowser;
         Text = "Hoodwin";
         AutoScaleDimensions = new SizeF(DesignDpi, DesignDpi);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -69,6 +72,37 @@ internal sealed partial class LauncherForm : HoodwinForm
             };
             if (ShowOwned(dialog) == DialogResult.OK)
                 await controller.SelectExecutableAsync(dialog.FileName, inPicker: true);
+        }
+    }
+
+    internal async Task OpenChatGptLanguageTestAsync()
+    {
+        if (createChatGptLanguageTestBrowser == null || !Visible || !view.ChatGptSelected ||
+            controller.EndingApplication || controller.SigningOut) return;
+        if (chatGptLanguageTestBrowser is { } existing)
+        {
+            if (existing.Visible) existing.Activate();
+            return;
+        }
+
+        SetupBrowser? browser = null;
+        try
+        {
+            browser = createChatGptLanguageTestBrowser();
+            chatGptLanguageTestBrowser = browser;
+            browser.Disposed += (_, _) => chatGptLanguageTestBrowser = null;
+            await browser.InitializeLanguageTestWindowAsync();
+            if (Visible && view.ChatGptSelected && !controller.EndingApplication && !controller.SigningOut)
+                browser.ShowSignIn();
+            else
+                browser.Dispose();
+        }
+        catch (Exception ex)
+        {
+            browser?.Dispose();
+            if (!IsDisposed && !Disposing && !controller.EndingApplication)
+                MessageBox.Show(this, UiMessage.WithDetail("ChatPageFailed", ex).ToString(),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -239,7 +273,16 @@ internal sealed partial class LauncherForm : HoodwinForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !IsDisposed) { CloseUpdates(); controller.Changed -= ShowCodexLogin; codexLogin?.Dispose(); view.Release(); preferences?.Dispose(); about?.Dispose(); }
+        if (disposing && !IsDisposed)
+        {
+            CloseUpdates();
+            controller.Changed -= ShowCodexLogin;
+            codexLogin?.Dispose();
+            chatGptLanguageTestBrowser?.Dispose();
+            view.Release();
+            preferences?.Dispose();
+            about?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

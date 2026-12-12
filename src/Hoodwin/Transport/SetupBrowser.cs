@@ -22,6 +22,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     private readonly ChatGptHandshakeTrace? _handshakeTrace;
     private bool _authenticationVisible;
     private bool _openLoginFromGuestHome;
+    private bool _closeAfterLanguageTest;
     private bool _shuttingDown;
     private string? _navigationError;
     private bool _signInNavigationBlocked;
@@ -53,8 +54,14 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
         ShowInTaskbar = false;
         AttachBrowserControl(_web);
         FormClosing += (_, e) => {
-            if (!_shuttingDown && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSignIn(); }
+            if (!_closeAfterLanguageTest && !_shuttingDown && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HideSignIn(); }
         };
+    }
+
+    internal Task InitializeLanguageTestWindowAsync()
+    {
+        _closeAfterLanguageTest = true;
+        return InitializeAsync(_browserLifetime.Token);
     }
 
     public async Task InitializeAsync(CancellationToken token)

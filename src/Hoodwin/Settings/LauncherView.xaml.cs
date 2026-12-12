@@ -151,6 +151,7 @@ public partial class LauncherView : System.Windows.Controls.UserControl
     }
 
     ITransportProvider? Current => (Provider.SelectedItem as ProviderRow)?.Transport;
+    internal bool ChatGptSelected => Current is ChatGptProvider;
     ProviderScope? SignOutScope => IsGateway ? gatewayScope : Current?.DefaultScope;
 
     async Task SignOutAsync()

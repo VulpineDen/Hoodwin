@@ -41,7 +41,8 @@ internal sealed class HoodwinApplication : ApplicationContext
         tray = new HoodwinTray(menu, ShowSettings);
         tray.MaintenanceExitRequested += ExitThread;
         overlay = new OverlayController(controller, processes, message => tray.Notify("Hoodwin", message, warning: true));
-        settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts);
+        settings = new LauncherForm(controller, ExitThread, hotkeys: overlay.Shortcuts,
+            createChatGptLanguageTestBrowser: browser.CreateSibling);
         settings.ConnectUpdates(updates ?? new ReleaseUpdates(storage.Root));
         settings.FormClosing += (_, e) => {
             if (!exiting && e.CloseReason != CloseReason.UserClosing) ExitThread();
