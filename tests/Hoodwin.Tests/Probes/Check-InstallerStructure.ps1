@@ -44,10 +44,13 @@ for ($i=0; $i -lt $old.Lines.Count; $i++) {
     $row = $language.GetMethod('ForTag',$flags).Invoke($null,@([string]$tag))
     Check ($row.Count -eq $oldColumns.Count -and $expected.Count -eq $row.Count -and $currentTags[$i] -ceq $tag) "$tag schema and picker order"
     foreach ($key in $oldColumns) {
+        if ($key -eq 'ProfileCleanupPending') { continue }
         Check ($row[$key] -ceq $expected[[Array]::IndexOf($oldColumns,$key)]) "$tag / $key matches the previous packaged caption"
     }
+    Check ($current.Nsis -ccontains ('LangString ProfileCleanupPending {0} "{1}"' -f $row['LangId'],$row['ProfileCleanupPending'])) "$tag / Cleanup prompt matches the current catalog"
 }
-Check (($current.Nsis -join "`n") -ceq ($old.Nsis -join "`n")) 'All generated NSIS captions match the previous installer'
+$unchanged = { $_ -notlike 'LangString ProfileCleanupPending *' }
+Check ((($current.Nsis | Where-Object $unchanged) -join "`n") -ceq (($old.Nsis | Where-Object $unchanged) -join "`n")) 'Other generated NSIS captions match the previous installer'
 Add-Type -Path (Join-Path $PSScriptRoot 'InstallerCatalogDialogs.cs') -ReferencedAssemblies System,System.Core,System.Windows.Forms,System.Drawing
 Check ([InstallerCatalogDialogs]::Check($current.Assembly,[string[]]$currentTags) -eq 55) 'All 55 picker, prerequisite and conflict dialogs on the private desktop'
 

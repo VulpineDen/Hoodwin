@@ -83,7 +83,7 @@ namespace Hoodwin.Setup
                     if (!removal.Load()) return 0;
                     if (args[0] == "finish-profile")
                     {
-                        removal.Acknowledge(Path.GetFullPath(args[1]));
+                        removal.Finish(Path.GetFullPath(args[1]));
                         return 0;
                     }
                     string previousInstallation = removal.Installation;
@@ -167,21 +167,25 @@ namespace Hoodwin.Setup
                         var removal = new ProfileRemoval(profile);
                         using (removal.AcquireMaintenance())
                         {
-                            if (removal.Load())
+                            if (removal.Load() && ResolveRemoval(removal, current) == RemovalFinished)
                             {
-                                bool sameRemoval = !install && String.Equals(root, removal.Installation, StringComparison.OrdinalIgnoreCase);
-                                if (ResolveRemoval(removal, current) == RemovalFinished)
+                                output.Write(removal.Installation);
+                                return RemovalFinished;
+                            }
+                            try
+                            {
+                                int result = ApplyFiles(operation, root, choice, confirmedChoice, current, wizardHandle, removal);
+                                if (result == RemovalFinished) output.Write(removal.Installation);
+                                return result;
+                            }
+                            catch (Exception)
+                            {
+                                // The file worker may have committed even if its acknowledgement was lost.
+                                if (removal.Load() && ResolveRemoval(removal, current) == RemovalFinished && !install)
                                 {
-                                    if (sameRemoval) return 0;
                                     output.Write(removal.Installation);
                                     return RemovalFinished;
                                 }
-                            }
-                            try { return ApplyFiles(operation, root, choice, confirmedChoice, current, wizardHandle, removal); }
-                            catch (Exception ex) when (!(ex is SetupFailure && ((SetupFailure)ex).Code == ProfileCleanupPending))
-                            {
-                                // The file worker may have committed even if its acknowledgement was lost.
-                                if (removal.Load() && ResolveRemoval(removal, current) == RemovalFinished && !install) return 0;
                                 throw;
                             }
                         }
@@ -202,7 +206,7 @@ namespace Hoodwin.Setup
                     return 0;
                 }
             }
-            removal.Complete();
+            removal.MarkCommitted();
             return RemovalFinished;
         }
 
@@ -275,9 +279,13 @@ namespace Hoodwin.Setup
                         output.Flush();
                         result = ReadWorkerResponse(input);
                         if (result != "done") throw new IOException(result);
-                        if (removal.Installation != null) removal.Complete();
                     }
                     child.WaitForExit();
+                    if (child.ExitCode == 0 && removal.Installation != null)
+                    {
+                        removal.MarkCommitted();
+                        return RemovalFinished;
+                    }
                     return child.ExitCode;
                 }
             }

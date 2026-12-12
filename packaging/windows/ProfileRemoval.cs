@@ -114,45 +114,28 @@ namespace Hoodwin.Setup
             }
         }
 
-        static void DeleteTree(string directory)
+        internal void MarkCommitted()
         {
-            ProgramFiles.OrdinaryPath(directory);
-            foreach (string entry in Directory.GetFileSystemEntries(directory))
-            {
-                var attributes = File.GetAttributes(entry);
-                if ((attributes & FileAttributes.Directory) == 0) ScratchFile.Delete(entry);
-                else if ((attributes & FileAttributes.ReparsePoint) != 0) ScratchFile.Delete(entry, true);
-                else DeleteTree(entry);
-            }
-            ScratchFile.Delete(directory, true);
+            if (Committed) return;
+            File.Move(pending, cleanup);
+            Committed = true;
         }
 
-        internal void Complete()
+        internal void Finish(string installation)
         {
+            if (!Load()) return;
+            if (!Committed || !String.Equals(Installation, installation, StringComparison.OrdinalIgnoreCase))
+                throw new SetupRejection(RejectionReason.RecoverMaintenance, profile);
             try
             {
-                if (!Committed)
-                {
-                    File.Move(pending, cleanup);
-                    Committed = true;
-                }
-                ProgramFiles.OrdinaryPath(staged);
-                if (DirectoryPresent(staged)) DeleteTree(staged);
-                // NSIS removes the old shortcuts and registration before it acknowledges this receipt.
+                if (DirectoryPresent(staged)) ProfileTree.Delete(staged);
+                File.Delete(cleanup);
+                Installation = null;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
                 throw new SetupFailure(Package.ProfileCleanupPending, ex.Message);
             }
-        }
-
-        internal void Acknowledge(string installation)
-        {
-            if (!Load()) return;
-            if (!Committed || !String.Equals(Installation, installation, StringComparison.OrdinalIgnoreCase) || DirectoryPresent(staged))
-                throw new SetupRejection(RejectionReason.RecoverMaintenance, profile);
-            File.Delete(cleanup);
-            Installation = null;
         }
     }
 }

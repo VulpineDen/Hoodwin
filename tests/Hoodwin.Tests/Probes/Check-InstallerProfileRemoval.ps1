@@ -38,6 +38,14 @@ function Resolve($removal) {
     if (!(Act $removal Load)) { throw 'Expected a durable profile removal record.' }
     $package.GetMethod('ResolveRemoval',$flags).Invoke($null,@($removal.PSObject.BaseObject,$identity))
 }
+function Write-LongProfileFile {
+    # Staging adds 41 characters to both paths, taking the directory and file past MAX_PATH.
+    $folder = Join-Path $profile ('p' * (222 - $profile.Length - 1))
+    $null = [IO.Directory]::CreateDirectory($folder)
+    $file = Join-Path $folder ('f' * (248 - $folder.Length - 1))
+    [IO.File]::WriteAllText($file,'synthetic long path')
+    $null = New-Item -ItemType Junction -Path (Join-Path $folder 'external-link') -Target $outside
+}
 
 $settings = Join-Path $profile 'settings.json'
 $image = Join-Path $profile 'saved-image.bin'
@@ -78,29 +86,46 @@ try {
     $displaced = @(Get-ChildItem (Split-Path $profile) -Directory -Filter 'Hoodwin.after-removal-*')
     Check ($displaced.Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $displaced[0].FullName 'new-source.txt')) -ceq 'new legacy data') 'Rollback preserves a newer legacy source profile beside the restored original'
 
+    Write-LongProfileFile
     Act $files PrepareRemoval
     Act (ProfileTransaction) Stage @($app)
     $stage = @(Get-ChildItem (Split-Path $profile) -Directory -Filter 'Hoodwin.removed-*')
     Check ($stage.Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $stage[0].FullName 'settings.json')) -ceq '{"synthetic":true}') 'The staged copy contains the original data before commit'
     Act $files Commit
+    Check ((Resolve (ProfileTransaction)) -eq 33 -and !(Test-Path (Join-Path $app 'Hoodwin.exe')) -and
+        (Test-Path -LiteralPath ($profile + '.remove-cleanup')) -and (Test-Path -LiteralPath $stage[0].FullName)) 'Recovery reports the removed program to the wizard before starting profile cleanup'
     $locked = [IO.File]::Open((Join-Path $stage[0].FullName 'saved-image.bin'),'Open','Read','Read')
     try {
         $cleanupCode = 0
-        try { Resolve (ProfileTransaction) } catch {
+        $detail = ''
+        try { Act (ProfileTransaction) Finish @($app) } catch {
             $failure = $_.Exception.GetBaseException()
             $code = $failure.GetType().GetField('Code',$flags)
             if ($code) { $cleanupCode = $code.GetValue($failure) }
+            $detail = $failure.Message
         }
-        Check ($cleanupCode -eq 32 -and !(Test-Path -LiteralPath $profile) -and !(Test-Path (Join-Path $app 'Hoodwin.exe')) -and (Test-Path -LiteralPath ($profile + '.remove-cleanup'))) 'A lost commit reply and a late file lock report committed removal with retryable cleanup'
+        Check ($cleanupCode -eq 32 -and $detail -match 'saved-image\.bin' -and !(Test-Path -LiteralPath $profile) -and
+            (Test-Path -LiteralPath ($profile + '.remove-cleanup'))) 'A late file lock reports the offending file and keeps the committed receipt for retry'
+        Check ((Resolve (ProfileTransaction)) -eq 33) 'Reopening setup still reports the committed installation while profile files are locked'
     } finally { $locked.Dispose() }
     $null = [IO.Directory]::CreateDirectory($profile)
     [IO.File]::WriteAllText((Join-Path $profile 'next-session.txt'),'keep new session')
-    Check ((Resolve (ProfileTransaction)) -eq 33 -and !(Test-Path $stage[0].FullName)) 'A new coordinator finishes an interrupted cleanup after the lock is released'
+    $mismatch = $false
+    try { Act (ProfileTransaction) Finish @((Join-Path $evidence 'other application')) } catch { $mismatch = $true }
+    Check ($mismatch -and (Test-Path -LiteralPath $stage[0].FullName)) 'Finalization rejects an installation path not named in the receipt'
+    Act (ProfileTransaction) Finish @($app)
+    Check (!(Test-Path -LiteralPath $stage[0].FullName) -and !(Act (ProfileTransaction) Load)) 'Retry removes both the long-path profile tree and its committed receipt'
     Check ([IO.File]::ReadAllText($externalLink) -ceq 'saved pixels' -and ([IO.File]::GetAttributes($externalLink) -band [IO.FileAttributes]::ReadOnly) -and [IO.File]::ReadAllText($externalFile) -ceq 'external sentinel' -and [IO.File]::ReadAllText($siblings) -ceq 'unrelated sibling') 'Read-only hard links, junction targets and unrelated siblings retain their contents and attributes'
-    $final = ProfileTransaction
-    Check ((Resolve $final) -eq 33 -and [IO.File]::ReadAllText((Join-Path $profile 'next-session.txt')) -ceq 'keep new session') 'Finalization is retryable without deleting a newly created live profile'
-    Act $final Acknowledge @($app)
-    Check (!(Act (ProfileTransaction) Load)) 'Registration acknowledgement clears the durable removal receipt'
+    Act (ProfileTransaction) Finish @($app)
+    Check ([IO.File]::ReadAllText((Join-Path $profile 'next-session.txt')) -ceq 'keep new session') 'Repeated finalization preserves a newly created live profile'
+
+    PublishFixture
+    Write-LongProfileFile
+    Check ((RemoveRuntime delete (ProfileTransaction)) -eq 33 -and !(Test-Path (Join-Path $app 'Hoodwin.exe')) -and
+        (Test-Path -LiteralPath ($profile + '.remove-cleanup'))) 'Ordinary deletion reports committed program removal before deleting the profile'
+    Act (ProfileTransaction) Finish @($app)
+    Check (!(Test-Path -LiteralPath $profile) -and !(Act (ProfileTransaction) Load) -and
+        @(Get-ChildItem (Split-Path $profile) -Directory -Filter 'Hoodwin.removed-*').Count -eq 0) 'Ordinary deletion removes the long-path profile without needing a retry'
     Write-Output "Passed $($checks.Count) transactional profile removal checks."
 } finally {
     $identity.Dispose()

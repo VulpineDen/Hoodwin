@@ -123,26 +123,36 @@ Page custom ShowFinish ApplyFinish
   BringToFront
 !macroend
 
-!macro AcknowledgeProfileRemoval site
+!macro FinishProfileRemoval site
   finishProfile${site}:
   !insertmacro RunPackage 'finish-profile "$INSTDIR"'
   ${If} $0 != 0
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(Failure) ($0)$\r$\n$1" /SD IDCANCEL IDRETRY finishProfile${site}
+    StrCpy $2 "$(Failure) ($0)$\r$\n$1"
+    ${If} $0 == 32
+      StrCpy $2 "$(ProfileCleanupPending)$\r$\n$\r$\n$1"
+    ${EndIf}
+    DetailPrint "$2"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$2" /SD IDCANCEL IDRETRY finishProfile${site}
     SetErrorLevel 1
     Quit
   ${EndIf}
 !macroend
 
-!macro FinishRecoveredRemoval site
+!macro CompleteRemovedInstallation site
   ; $1 is the installation path recorded by the player before the profile was staged.
   StrCpy $INSTDIR $1
-  ReadRegStr $2 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-  ${If} $2 == $INSTDIR
-  ${AndIf} $INSTDIR != ""
+  ${IfNot} ${FileExists} "$INSTDIR\Hoodwin.exe"
     !insertmacro RemoveInstalledLinks "$SMPROGRAMS" "$DESKTOP"
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ReadRegStr $2 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $2 == $INSTDIR
+      DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${EndIf}
   ${EndIf}
-  !insertmacro AcknowledgeProfileRemoval ${site}
+  !insertmacro FinishProfileRemoval ${site}
+!macroend
+
+!macro FinishRecoveredRemoval site
+  !insertmacro CompleteRemovedInstallation ${site}
   SetErrorLevel 0
   Quit
 !macroend
@@ -156,9 +166,6 @@ Page custom ShowFinish ApplyFinish
     !insertmacro FinishRecoveredRemoval OnInit
   ${ElseIf} $0 != 0
     StrCpy $2 "$(Failure) ($0)$\r$\n$1"
-    ${If} $0 == 32
-      StrCpy $2 "$(ProfileCleanupPending)"
-    ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$2" /SD IDCANCEL IDRETRY resumeProfile
     SetErrorLevel 1
     Quit
@@ -174,10 +181,13 @@ Page custom ShowFinish ApplyFinish
     ${EndIf}
   !endif
   !insertmacro RunPackage '${mode} "$INSTDIR" "$Choice"$0'
-  ${If} $0 != 0
-    ${If} $0 == 33
+  ${If} $0 == 33
+    !if "${mode}" == "uninstall"
+      !insertmacro CompleteRemovedInstallation Maintenance
+    !else
       !insertmacro FinishRecoveredRemoval Maintenance
-    ${EndIf}
+    !endif
+  ${ElseIf} $0 != 0
     !if "${mode}" == "install"
       ; The player chose Cancel in the file replacement dialog.
       !define FILE_CONFLICT_CANCELLED 31
@@ -209,8 +219,6 @@ Page custom ShowFinish ApplyFinish
         StrCpy $2 "$(FileBusy)$\r$\n$1"
       ${Case} 30
         StrCpy $2 "$(ManualExit)"
-      ${Case} 32
-        StrCpy $2 "$(ProfileCleanupPending)"
     ${EndSelect}
     DetailPrint "$2"
     IfSilent failed
@@ -218,6 +226,11 @@ Page custom ShowFinish ApplyFinish
     failed:
     SetErrorLevel 1
     Abort
+  ${Else}
+    !if "${mode}" == "uninstall"
+      !insertmacro RemoveInstalledLinks "$SMPROGRAMS" "$DESKTOP"
+      DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    !endif
   ${EndIf}
 !macroend
 
@@ -271,9 +284,6 @@ FunctionEnd
 
 Section "Uninstall"
   !insertmacro RunMaintenance uninstall
-  !insertmacro RemoveInstalledLinks "$SMPROGRAMS" "$DESKTOP"
-  DeleteRegKey HKCU "${UNINSTALL_KEY}"
-  !insertmacro AcknowledgeProfileRemoval Uninstall
 SectionEnd
 
 !else
