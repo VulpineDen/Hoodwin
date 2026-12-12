@@ -16,22 +16,28 @@ internal static class RuntimeAssets
         var scriptDirectory = Path.Combine(projectDirectory, "Transport", "Scripts");
         // Older target checkouts keep the scripts in the project root.
         if (!Directory.Exists(scriptDirectory)) scriptDirectory = projectDirectory;
-        foreach (var script in scripts) {
-            var source = Path.Combine(scriptDirectory, script.File);
-            report.Check($"{script.File} loads verbatim from Hoodwin.dll", File.Exists(source) && script.Text == File.ReadAllText(source));
-        }
         var assembly = typeof(BrowserScripts).Assembly;
-        var adapter = File.ReadAllText(Path.Combine(scriptDirectory, "ServiceAdapter.js"));
+        var domPath = Path.Combine(scriptDirectory, "ChatGptDom.js");
         var projectionPath = Path.Combine(scriptDirectory, "MessageProjection.js");
-        if (File.Exists(projectionPath)) {
-            var projection = File.ReadAllText(projectionPath);
-            foreach (var (file, source) in new[] { ("ServiceAdapter.js", adapter), ("MessageProjection.js", projection) }) {
-                using var stream = assembly.GetManifestResourceStream("Hoodwin." + file);
-                using var reader = stream == null ? null : new StreamReader(stream);
-                report.Check($"{file} is embedded verbatim in Hoodwin.dll", reader?.ReadToEnd() == source);
-            }
+        string? dom = File.Exists(domPath) ? File.ReadAllText(domPath) : null;
+        string? projection = File.Exists(projectionPath) ? File.ReadAllText(projectionPath) : null;
+        string Bound(string source, string arguments = "") =>
+            "(dom => (\n" + source.TrimEnd().TrimEnd(';') + arguments + "\n))(" + dom + ")";
+        foreach (var script in scripts) {
+            string source = File.ReadAllText(Path.Combine(scriptDirectory, script.File));
+            if (dom != null)
+                Embedded(script.File, source);
+            report.Check($"{script.File} loads from its embedded resources",
+                script.Text == (dom == null ? source : Bound(source, script.File == "ChatAdapter.js" ? "(" + projection + ")()" : "")));
+        }
+        var adapter = File.ReadAllText(Path.Combine(scriptDirectory, "ServiceAdapter.js"));
+        if (projection != null) {
+            Embedded("ServiceAdapter.js", adapter);
+            Embedded("MessageProjection.js", projection);
+            if (dom != null)
+                Embedded("ChatGptDom.js", dom);
             report.Check("The WebView receives the service adapter bound to the embedded message projection",
-                BrowserScripts.Service == adapter + "(" + projection + ")");
+                BrowserScripts.Service == (dom == null ? adapter + "(" + projection + ")" : Bound(adapter, "(" + projection + ")")));
         } else {
             report.Check("The original single-file service adapter loads verbatim", BrowserScripts.Service == adapter);
         }
@@ -45,6 +51,13 @@ internal static class RuntimeAssets
         report.Check("Private data resolves beside the executable", HoodwinApplication.PrivateDirectory == Path.Combine(bundle, "private"));
 #endif
         CheckFoxIdentity(bundle, report);
+
+        void Embedded(string file, string source)
+        {
+            using var stream = assembly.GetManifestResourceStream("Hoodwin." + file);
+            using var reader = stream == null ? null : new StreamReader(stream);
+            report.Check($"{file} is embedded verbatim in Hoodwin.dll", reader?.ReadToEnd() == source);
+        }
     }
 
     static void CheckFoxIdentity(string bundle, GroupReport report)

@@ -33,7 +33,7 @@
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Emoji.Wpf" Version="0.3.4" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
-    <EmbeddedResource Include="Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js;Transport/Scripts/MessageProjection.js;Transport/Scripts/SignOut.js"
+    <EmbeddedResource Include="Transport/Scripts/ChatGptDom.js;Transport/Scripts/ChatAdapter.js;Transport/Scripts/InspectPage.js;Transport/Scripts/SetupAdapter.js;Transport/Scripts/ServiceAdapter.js;Transport/Scripts/MessageProjection.js;Transport/Scripts/SignOut.js"
                       LogicalName="Hoodwin.%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">

@@ -14,7 +14,7 @@ internal static class SignOutNavigationChecks
         const string signedInHome = """
             <img src="/home-image">
             <button data-testid="accounts-profile-button" onclick="document.querySelector('nav').hidden=false">Account</button>
-            <nav role="menu" hidden><button role="menuitem" onclick="chrome.webview.postMessage('logout'); location.assign('/end-current')">Log out</button></nav>
+            <nav role="menu" hidden><button role="menuitem" data-testid="logout-menu-item" onclick="chrome.webview.postMessage('logout'); location.assign('/end-current')">ログアウト</button></nav>
             """;
         const string transientGuest = "<button data-testid='login-button'>Log in</button>";
         const string verifyPage = transientGuest + """
@@ -91,11 +91,11 @@ internal static class SignOutNavigationChecks
     static async Task CheckDelayedLogoutAsync(string directory, Action<string, bool> check)
     {
         const string account = "<button data-testid='accounts-profile-button'>Account</button>";
-        const string guest = "<header><button>Log in</button></header>";
+        const string guest = "<header><a href='/auth/login'>Войти</a></header>";
         const string originPage = """
             <button data-testid="accounts-profile-button" onclick="menu.hidden=false">Account</button>
-            <nav id="menu" hidden role="menu"><button role="menuitem" onclick="menu.hidden=true;confirmLogout.hidden=false">Log out</button></nav>
-            <div id="confirmLogout" hidden role="dialog"><button onclick="endSession()">Log out</button></div>
+            <nav id="menu" hidden role="menu"><button role="menuitem" data-testid="logout-menu-item" onclick="menu.hidden=true;confirmLogout.hidden=false">Se déconnecter</button></nav>
+            <div id="confirmLogout" hidden role="dialog" data-testid="logout-confirm-dialog"><button data-testid="logout-confirm-button" onclick="endSession()">出る</button></div>
             <script>
               async function endSession() {
                 confirmLogout.hidden = true;

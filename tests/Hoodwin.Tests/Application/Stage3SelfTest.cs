@@ -1,6 +1,7 @@
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Hoodwin.Localization;
 
 internal static class Stage3SelfTest
 {
@@ -148,7 +149,7 @@ internal static class Stage3SelfTest
         public string? AgentName = "ChatGPT";
         public string? LastServiceText;
         public bool Pause, Interrupt;
-        public bool FailPreparation, Uncertain;
+        public bool FailPreparation, ReturnUnsentImage, FailDraftCleanup, Uncertain;
         public ServiceRequest? LastRequest;
         public int Discards;
         public TaskCompletionSource<bool> Release = new();
@@ -174,6 +175,7 @@ internal static class Stage3SelfTest
             UserCalls++;
             LastRequest = request;
             if (UploadReady != null) await UploadReady.Task.WaitAsync(token);
+            if (ReturnUnsentImage) throw UnsentImageException.For(UiMessage.Resource("DraftPreservedReason", "file_input_missing"));
             if (FailPreparation) throw new IOException("Simulated upload failure before Send");
             if (!request.MayHaveSent) Sends++;
             if (Uncertain) { checkpoint(request with { MayHaveSent = true }); throw new IOException("Simulated uncertain submission"); }
@@ -190,6 +192,10 @@ internal static class Stage3SelfTest
             progress(FinalResponse);
             return new(Chat, request.MessageId ?? "user" + Sends);
         }
-        public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token) { Discards++; return Task.CompletedTask; }
+        public Task DiscardUserDraftAsync(ServiceRequest request, CancellationToken token)
+        {
+            Discards++;
+            return FailDraftCleanup ? Task.FromException(new IOException("Simulated browser cleanup refusal")) : Task.CompletedTask;
+        }
     }
 }

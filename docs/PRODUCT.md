@@ -60,8 +60,11 @@ returns to the launcher with the reason. **Automatically minimize to tray**
 defaults on. For both manual and automatic connections it hides the launcher
 and shows the ready notification when access to the chat is verified and the
 background handshake starts. Attach is available at that point. The handshake
-timeout in **Preferences → General → Connection** defaults to 15 seconds
-(range 1–300). An edit takes effect on the next handshake.
+warning in **Preferences → General → Connection** defaults to 30 seconds
+(range 1–300). After submission, Hoodwin displays a warning when the reply takes
+longer than configured and keeps waiting. If the launcher is hidden, the tray
+shows the warning once. A late valid reply completes the connection, and **Cancel**
+ends the attempt while it is waiting. An edit takes effect on the next handshake.
 
 The gear menu contains **Preferences**, **Sign Out**, **About**, **Check for updates** and **Exit**.
 Use **Check for updates** to check the latest stable release on GitHub. Hoodwin
@@ -76,6 +79,22 @@ managed by the external client, so Sign Out is disabled there.
 Preferences has General, Overlay, Memory and Debug tabs with help under each
 setting. Switches save immediately. Valid numeric edits save on Enter or
 when focus leaves the field.
+
+For a stalled ChatGPT Web connection, turn on **Enable ChatGPT Web handshake
+diagnostics** in **Debug** before trying again. After reproducing the issue, use **Cancel** to
+end the attempt and share `diagnostics/chatgpt-handshake.jsonl` from the Hoodwin
+data folder. The report contains connection stages and check results. Each new
+recorded handshake replaces the previous report. Turning diagnostics off keeps
+the last report available.
+
+For a reply that stays active after its text appears or an image that fails to
+attach, enable **Capture ChatGPT Web response controls** before reproducing it.
+The diagnostics folder contains
+`chatgpt-handshake-dom.jsonl` for the latest connection check and
+`chatgpt-reply-dom.jsonl` for the latest ordinary reply. The reports contain the
+selectors tested and a limited structure of the associated controls. Image
+attachment attempts also record why upload fields were excluded. Share the
+relevant file before repeating that kind of exchange.
 
 Setup uses the language you confirm in the wizard. A ZIP copy starts in English
 on a fresh profile. Change the interface language in **Preferences → General → Application**.
@@ -168,19 +187,27 @@ replaces it, and removal preserves text. Ordinary text paste remains available.
 Send immediately clears the composer and freezes its submitted payload. Subsequent
 text edits, image paste and captures belong to the independent next draft.
 
-Keep the entire game client on screen for either capture shortcut. Hoodwin hides
-its own windows before capture. Visible third-party overlays can appear in the
-screenshot. In HDR capture, areas Windows masks, such as protected recording
-controls, can appear black. Region selection has configurable dimming from 0
-to 100%, default 50%, with the selected area fully bright. Cancellation during a
-drag is final; losing the target, foreground or valid geometry cancels selection.
+The capture shortcuts use the visible part of the game client by default, even if
+the window extends beyond the screen. Hoodwin hides its own windows before
+capture and excludes any part covered by the Windows taskbar. Other visible
+overlays inside the captured area can appear in the screenshot.
+
+Enable **Use Windows Graphics Capture** under **Preferences → General →
+Application** to capture the game window directly. Alt+S captures the game
+client returned by Windows. Alt+T lets you select from its visible area.
+Overlays drawn in separate windows stay outside the capture. In HDR capture,
+areas Windows masks, such as protected recording controls, can appear black.
+Region selection has configurable dimming from 0 to 100%, default 50%, with the
+selected area fully bright. A change in the target, foreground or valid geometry
+cancels selection.
 
 The capture preview and history image viewer center on the full game client area.
 Their frame covers about half that area and follows the game when you move or
 resize its window. If you move the game partly off screen after opening a
 preview, part of the preview can move off screen with it.
 
-Capture preview provides Cancel/Esc, metadata, HDR correction and Attach to chat/Enter.
+Capture preview provides metadata, HDR correction, Cancel and Attach to chat.
+Press Esc once to cancel the preview or Enter to attach the image.
 Attachment transfers the exact image, replacing the composer's image while preserving
 text; it sends nothing. Opening chat directly cancels capture. Capture/Attach remain
 available during a response; only main-chat Send submits. No separate capture draft

@@ -52,8 +52,34 @@ internal static partial class LauncherChecks
             check("Gear opens one owned, modeless Preferences window", ReferenceEquals(OpenPreferences(run).Form, form) && !form.Modal);
             check("General opens first with the compact fox and the four ordered tabs", view.GeneralTab.IsSelected && view.Fox.Source != null &&
                 view.Tabs.Items.Cast<C.TabItem>().Select(t => t.Header).SequenceEqual(new[] { "General", "Overlay", "Memory", "Debug" }));
-            check("The default timeout and render/tray switches come from settings", view.TimeoutInput.Text == "15" &&
+            check("The default handshake warning and render/tray switches come from settings", view.TimeoutInput.Text == "30" &&
                 view.Experimental.IsChecked == false && view.MinimizeReady.IsChecked == true && view.OverlayEnabled.IsChecked == true);
+            var applicationOptions = Visuals<C.GroupBox>(view.GeneralScroll).Single(group => Equals(group.Header, "Application"));
+            check("Windows Graphics Capture is the last Application option and defaults off",
+                ReferenceEquals(Visuals<C.CheckBox>(applicationOptions).Last(), view.UseWindowsGraphicsCapture) &&
+                view.UseWindowsGraphicsCapture.IsChecked == false && !store.Load().UseWindowsGraphicsCapture &&
+                Equals(view.UseWindowsGraphicsCapture.Content, "Use Windows Graphics Capture"));
+            Toggle(view.UseWindowsGraphicsCapture);
+            check("Enabling Windows Graphics Capture saves immediately", store.Load().UseWindowsGraphicsCapture);
+            Toggle(view.UseWindowsGraphicsCapture);
+            check("Disabling Windows Graphics Capture restores visible screen capture", !store.Load().UseWindowsGraphicsCapture);
+            view.DebugTab.IsSelected = true;
+            check("ChatGPT handshake diagnostics is off by default", view.ChatGptHandshakeDiagnostics.IsChecked == false &&
+                !store.Load().DebugChatGptHandshakeEnabled);
+            Toggle(view.ChatGptHandshakeDiagnostics);
+            check("ChatGPT handshake diagnostics saves independently of connection timing", store.Load().DebugChatGptHandshakeEnabled &&
+                !store.Load().DebugStartupTimingEnabled && view.ChatGptHandshakeDiagnostics.IsChecked == true && view.DebugMessage.Text == "");
+            Toggle(view.ChatGptHandshakeDiagnostics);
+            check("Disabling ChatGPT handshake diagnostics saves immediately", !store.Load().DebugChatGptHandshakeEnabled &&
+                view.ChatGptHandshakeDiagnostics.IsChecked == false);
+            check("The ChatGPT response controls report starts disabled", view.ChatGptDomDiagnostics.IsChecked == false &&
+                !store.Load().DebugChatGptDomEnabled);
+            Toggle(view.ChatGptDomDiagnostics);
+            check("The structural report switch saves independently of handshake and timing diagnostics", store.Load().DebugChatGptDomEnabled &&
+                !store.Load().DebugChatGptHandshakeEnabled && !store.Load().DebugStartupTimingEnabled && view.DebugMessage.Text == "");
+            Toggle(view.ChatGptDomDiagnostics);
+            check("Turning off the structural report saves the preference immediately", !store.Load().DebugChatGptDomEnabled);
+            view.GeneralTab.IsSelected = true;
             var connectionOptions = Visuals<C.GroupBox>(view.GeneralScroll).Single(group => Equals(group.Header, "Connection"));
             check("General Connection shows the enabled-by-default image compression switch",
                 Visuals<C.CheckBox>(connectionOptions).Contains(view.CompressImages) && view.CompressImages.IsChecked == true &&
@@ -76,7 +102,7 @@ internal static partial class LauncherChecks
             form.Close();
             check("Closing directly after typing in Memory saves the clamped upper turn limit", store.Load().HistoryPreload == 9999);
 
-            // Capture the actual deadline delivered to the transport and hold the exchange while editing.
+            // Hold the submitted exchange while editing its warning threshold.
             (form, view) = OpenPreferences(run);
             view.GeneralTab.IsSelected = true;
             view.TimeoutInput.Text = "30";
@@ -86,7 +112,6 @@ internal static partial class LauncherChecks
             Invoke(run.View.Primary);
             await Until(() => web.ConnectionDeadlines.Count == 1 && run.Controller.BackgroundHandshake);
             var running = web.ConnectionDeadlines.Single();
-            var until = running.DeadlineUnixMilliseconds;
             (form, view) = OpenPreferences(run);
             check("Connecting leaves the timeout editable", view.TimeoutInput.IsEnabled && view.TimeoutInput.Text == "30" && Equals(run.View.Primary.Content, "Cancel"));
             view.TimeoutInput.Focus();
@@ -94,8 +119,8 @@ internal static partial class LauncherChecks
             form.Close();
             await Task.Delay(TimeSpan.FromMilliseconds(1150));
             check("Changing to one second cannot shorten a running 30-second handshake", store.Load().HandshakeTimeoutSeconds == 1 &&
-                run.Controller.BackgroundHandshake && !running.Token.IsCancellationRequested && running.Duration == TimeSpan.FromSeconds(30) &&
-                running.DeadlineUnixMilliseconds == until && web.ConnectionDeadlines.Count == 1);
+                run.Controller.BackgroundHandshake && !running.Token.IsCancellationRequested && running.DeadlineUnixMilliseconds == null &&
+                !run.Controller.SettingsStatus.Contains("Still waiting") && web.ConnectionDeadlines.Count == 1);
             web.HandshakeGate.SetResult(true);
             await Until(() => Equals(run.View.Primary.Content, "Disconnect"));
             await run.Controller.AttachAsync(run.Processes.Process);
@@ -121,13 +146,18 @@ internal static partial class LauncherChecks
                 store.Load().HandshakeTimeoutSeconds == 12 && web.ConnectionDeadlines.Count == 1);
             await run.DisconnectAsync();
             // Hiding the launcher at readiness can synchronously commit a Preferences editor.
+            run.Controller.SetHandshakeTimeoutSeconds(1);
+            web.HandshakeGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
             void EditAtReadiness() => run.Controller.SetHandshakeTimeoutSeconds(24);
             run.Controller.ReadyForAttachment += EditAtReadiness;
             Invoke(run.View.Primary);
+            await Until(() => run.Controller.SettingsStatus.Contains("(1 s). Still waiting."));
+            check("The next confirmed handshake uses the threshold sampled before its readiness notification",
+                web.ConnectionDeadlines.Count == 2 && !web.ConnectionDeadlines.Last().Token.IsCancellationRequested &&
+                run.Controller.BackgroundHandshake && Equals(run.View.Primary.Content, "Cancel"));
+            web.HandshakeGate.SetResult(true);
             await Until(() => Equals(run.View.Primary.Content, "Disconnect"));
             run.Controller.ReadyForAttachment -= EditAtReadiness;
-            check("The next handshake receives the saved 12-second deadline", web.ConnectionDeadlines.Count == 2 &&
-                web.ConnectionDeadlines.Last().Duration == TimeSpan.FromSeconds(12));
             check("A save inside the readiness notification is reserved for a later handshake", store.Load().HandshakeTimeoutSeconds == 24);
             await run.Controller.PrepareExitAsync();
         }
@@ -201,8 +231,8 @@ internal static partial class LauncherChecks
         var originalSize = form.Size;
         form.Width = form.MinimumSize.Width;
         (C.TabItem Tab, C.ScrollViewer Scroll, int Count)[] pages = [
-            (view.GeneralTab, view.GeneralScroll, view.FindName("LanguagePicker") == null ? 5 : 6), (view.OverlayTab, view.OverlayScroll, 14),
-            (view.MemoryTab, view.MemoryScroll, 5), (view.DebugTab, view.DebugScroll, 1)];
+            (view.GeneralTab, view.GeneralScroll, 7), (view.OverlayTab, view.OverlayScroll, 14),
+            (view.MemoryTab, view.MemoryScroll, 5), (view.DebugTab, view.DebugScroll, 3)];
         foreach (var (tab, scroll, count) in pages)
         {
             tab.IsSelected = true;
@@ -283,7 +313,7 @@ internal static partial class LauncherChecks
         run.Controller.SetPreparingComposerImage(true);
         run.Controller.SetPreparingComposerImage(false);
         check("Disconnected typing survives controller refresh without changing the saved value", view.TimeoutInput.Text == "1" &&
-            SavedSeconds() == 15 && view.TimeoutInput.IsKeyboardFocused);
+            SavedSeconds() == 30 && view.TimeoutInput.IsKeyboardFocused);
         KeysToPreferences("{TAB}");
         check("Forward Tab traversal saves the lower bound", !view.TimeoutInput.IsKeyboardFocused && SavedSeconds() == 1);
         Edit("300");

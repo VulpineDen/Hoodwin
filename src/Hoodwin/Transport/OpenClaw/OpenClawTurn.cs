@@ -17,6 +17,8 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
     bool writing, accepted, checkedSession, cancelled, ambiguous;
     string? execution;
     string answer = "";
+    enum TextState { Streaming, Committed, ResetAfterCommit }
+    TextState textState;
     OpenClawResponseImages.Reference[] images = [];
     string? mediaMessageId;
     bool sawFinal, hasStructuredImages;
@@ -204,11 +206,14 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
         switch (reply.State)
         {
             case "transcript":
-                if (reply.Snapshot is { Length: > 0 } committed) Publish(committed);
+                if (reply.Snapshot is { Length: > 0 } committed)
+                {
+                    textState = TextState.Committed;
+                    Publish(committed);
+                }
                 break;
             case "delta":
-                if (reply.Snapshot != null) Publish(reply.Snapshot);
-                else if (reply.Delta != null) Publish(reply.Replace ? reply.Delta : answer + reply.Delta);
+                ApplyDelta(reply);
                 break;
             case "final":
                 if (reply.Snapshot is { Length: > 0 } final) Publish(final);
@@ -221,6 +226,27 @@ internal sealed class OpenClawTurn(OpenClawChannel channel, ServiceRequest reque
                 break;
         }
     }
+
+    void ApplyDelta(Reply reply)
+    {
+        if (reply.Replace && textState != TextState.Streaming &&
+            string.IsNullOrEmpty(reply.Snapshot) && string.IsNullOrEmpty(reply.Delta))
+        {
+            // The Gateway clears its stream after persisting the assistant message. Keep the
+            // committed reply visible while any subsequent delta starts a fresh stream.
+            textState = TextState.ResetAfterCommit;
+            return;
+        }
+
+        bool reset = textState == TextState.ResetAfterCommit;
+        var next = reply.Snapshot;
+        if (next == null && reply.Delta is { } delta)
+            next = reply.Replace || reset ? delta : answer + delta;
+        if (next == null || reset && next.Length == 0) return;
+        if (reset || next != answer) textState = TextState.Streaming;
+        Publish(next);
+    }
+
     bool Bind(string actual)
     {
         if (otherInputs.Contains(actual) || execution != null && execution != actual) return false;

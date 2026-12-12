@@ -33,6 +33,7 @@ internal sealed record HoodwinSettings
     public bool NewChatPending { get; init; }
     public bool ConnectOnStartup { get; init; }
     public bool MinimizeToTrayWhenReady { get; init; } = true;
+    public bool UseWindowsGraphicsCapture { get; init; }
     public string? OpenClawSessionId { get; init; }
     public string? HermesCreationEffort { get; init; }
     public string? CodexExecutable { get; init; }
@@ -43,6 +44,8 @@ internal sealed record HoodwinSettings
     public bool ConversationTitlePending { get; init; }
     public bool OverlayEnabled { get; init; } = true;
     public bool DebugStartupTimingEnabled { get; init; }
+    public bool DebugChatGptHandshakeEnabled { get; init; }
+    public bool DebugChatGptDomEnabled { get; init; }
     public int HandshakeTimeoutSeconds { get; init; } = HandshakeLimits.DefaultSeconds;
     public bool CompressImagesBeforeSending { get; init; } = true;
     public bool ChatAutoScrollEnabled { get; init; } = true;

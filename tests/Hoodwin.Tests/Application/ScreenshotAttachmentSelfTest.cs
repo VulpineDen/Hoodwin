@@ -26,7 +26,9 @@ internal static class ScreenshotAttachmentSelfTest
         using var controller = ControllerFixture.Create(browser, store, services: new ServiceCoordinator(browser, Path.Combine(directory, "preview-service.json")),
             games: new GameSessions(processes, Path.Combine(directory, "preview-game.json")), conversation: conversation);
         await controller.StartAsync(); await controller.AttachAsync(processes.Process);
-        controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20), region: new(7, (int)Keys.F23));
+        const Keys FullShortcut = Keys.F20, RegionShortcut = Keys.F23;
+        controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false,
+            screenshot: new(HotkeySpec.Alt, (int)FullShortcut), region: new(HotkeySpec.Alt, (int)RegionShortcut));
         using var game = new Form { Text = "Hoodwin synthetic preview fixture", ClientSize = new(800, 600) };
         using var fullscreen = new Form { Text = "Hoodwin synthetic fullscreen game", FormBorderStyle = FormBorderStyle.None,
             StartPosition = FormStartPosition.Manual, Bounds = Screen.PrimaryScreen!.Bounds, TopMost = true };
@@ -99,7 +101,8 @@ internal static class ScreenshotAttachmentSelfTest
             if (showPopup) response.Show();
             var origin = Native.GetForegroundWindow();
             int before = captureCount;
-            CaptureHotkey(region);
+            if (openChat) CaptureHotkey(region);
+            else FixtureForeground.AltShortcutFrom(fullscreen, region ? RegionShortcut : FullShortcut);
             if (region) {
                 for (int i = 0; i < 200 && owner.ImageField<CaptureOperation>("activeCapture")?.Selector == null; i++) await Task.Delay(10);
                 var selector = owner.ImageField<CaptureOperation>("activeCapture")?.Selector ?? throw new IOException("Region hotkey did not open selection.");
@@ -130,7 +133,11 @@ internal static class ScreenshotAttachmentSelfTest
                 hidden.GetProperty("foreground").GetProperty("handle").GetString() == hidden.GetProperty("target").GetProperty("handle").GetString() &&
                 hidden.GetProperty("ownWindows").EnumerateArray().All(w => !w.GetProperty("native").GetProperty("visible").GetBoolean()));
             if (before == 0) await CheckTracking("capture preview");
-            owner.ImageCommand("CancelDraft");
+            bool escapeSent = Native.SendEscape(preview.Handle);
+            for (int i = 0; i < 50 && preview.IsVisible; i++) await Task.Delay(10);
+            Check(scenario + " closes with one native Escape",
+                escapeSent && !preview.IsVisible && owner.ImageField<ScreenshotDraft>("screenshot") == null &&
+                Native.GetForegroundWindow() == captureWindow.Handle && browser.Sends == 0);
         }
         fullscreen.Hide();
         Set(owner, "target", target);
@@ -245,8 +252,8 @@ internal static class ScreenshotAttachmentSelfTest
         Check("Cancel invalidates pending HDR work and releases capture while preserving previous draft", wasCorrecting && Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line") && browser.Sends == sends);
         draft = Open(); Call("HidePreview"); controller.SetOverlay(false); controller.SetOverlay(true);
         Check("temporary hiding keeps the retained source and encoded image", owner.ImageField<ScreenshotDraft>("screenshot") == draft && draft.Source == source && !preview.IsVisible);
-        preview.Show(); Native.SetForegroundWindow(preview.Handle); Call("TrackVisibility"); preview.HandleKey(I.Key.Escape, I.ModifierKeys.None);
-        Check("Escape fully cancels without changing the chat draft", Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line"));
+        preview.Show(); Native.SetForegroundWindow(preview.Handle); Call("TrackVisibility"); preview.HandleKey(I.Key.Escape, I.ModifierKeys.None, repeat: true);
+        Check("an Escape marked as repeated still cancels without changing the chat draft", Released(draft) && !preview.IsVisible && Field<ImageSelection>(chat, "attachment") == regionImage && composer.Text.Contains("Second line"));
         browser.UploadReady = new(); browser.Pause = true;
         var send = chat.SendComposerAsync(); var pending = conversation.Pending;
         draft = await Capture(false); bool fullOpened = preview.IsVisible;

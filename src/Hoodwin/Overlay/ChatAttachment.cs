@@ -24,6 +24,7 @@ internal sealed partial class ChatOverlay
     string? attachmentChat, attachmentSession;
     UiMessage attachmentNotice;
     bool attachmentClosed;
+    string? scheduledImageReturn;
     int attachmentVersion;
     internal Task PasteOperation { get; private set; } = Task.CompletedTask;
     bool AttachmentScopeMatches => attachmentChat == controller.InteractionChat && attachmentSession == controller.Games?.Current?.ContextKey;
@@ -135,10 +136,48 @@ internal sealed partial class ChatOverlay
         if (attachment == null) { await controller.SendTextAsync(composer.Text); return; }
         if (!AttachmentScopeMatches) return;
         await controller.SendImageAsync(attachmentChat!, composer.Text, attachment, ClearAttachment);
+        if (CanReceiveReturnedImage && controller.Conversation?.ReturnableImageId is { } id)
+            await ReturnImageDraftAsync(id);
     }
     internal async Task RetryComposerAsync()
     {
+        if (controller.CanReturnImageDraft && controller.Conversation?.ReturnableImageId is { } id)
+        {
+            await ReturnImageDraftAsync(id);
+            return;
+        }
         await controller.ConnectAsync();
+    }
+
+    bool CanReceiveReturnedImage => !attachmentClosed && !controller.PreparingComposerImage &&
+        attachment == null && composer.Text.Length == 0;
+
+    async Task ReturnImageDraftAsync(string id)
+    {
+        var chat = controller.InteractionChat;
+        var session = controller.Games?.Current?.ContextKey;
+        if (chat == null || session == null) return;
+        await controller.ReturnImageDraftAsync(id,
+            () => CanReceiveReturnedImage && controller.InteractionChat == chat && controller.Games?.Current?.ContextKey == session,
+            (image, notice) => {
+                SetAttachment(image, chat, session);
+                attachmentVersion++;
+                attachmentNotice = notice;
+            });
+    }
+
+    void ScheduleImageDraftReturn(string id)
+    {
+        if (!IsVisible || !CanReceiveReturnedImage || !controller.CanReturnImageDraft || scheduledImageReturn == id) return;
+        scheduledImageReturn = id;
+        _ = Dispatcher.InvokeAsync(async () => {
+            if (!IsVisible || !CanReceiveReturnedImage || !controller.CanReturnImageDraft)
+            {
+                scheduledImageReturn = null;
+                return;
+            }
+            await ReturnImageDraftAsync(id);
+        });
     }
     internal async Task DiscardPreviousImageAsync()
     {
@@ -157,12 +196,20 @@ internal sealed partial class ChatOverlay
         send.Content = UiLanguage.Get("Send") + (controller.Settings.UseCtrlEnterToSend ? "  ·  Ctrl+Enter" : "  ·  Enter");
         var pending = controller.Conversation?.Pending;
         bool unsent = pending is { ImageName: not null, MayHaveSent: false };
+        var returning = controller.Conversation?.ReturnableImageId;
+        bool restoreAction = returning != null && !controller.CanConnect;
         discardPreviousImage.Content = controller.HasQueuedMessage ? UiLanguage.Get("DiscardWaiting") : UiLanguage.Get("DiscardPrevious");
         discardPreviousImage.Visibility = (unsent || controller.HasQueuedMessage) && !controller.Busy ? W.Visibility.Visible : W.Visibility.Collapsed;
-        retry.Content = UiLanguage.Get("Connect");
-        retry.IsEnabled = controller.CanConnect;
+        retry.Content = UiLanguage.Get(restoreAction ? "RestoreImageDraft" : "Connect");
+        retry.IsEnabled = restoreAction ? controller.CanReturnImageDraft && CanReceiveReturnedImage : controller.CanConnect;
         retry.Visibility = !controller.Busy && (controller.HasQueuedMessage || pending != null) ? W.Visibility.Visible : W.Visibility.Collapsed;
-        if (unsent && !controller.Busy) status.Text += "\n" + UiLanguage.Get("PreviousImage");
+        if (returning != null && !controller.Busy)
+        {
+            status.Text += "\n" + (controller.Message.Length > 0 ? controller.Message : controller.Conversation?.ReturnableImageNotice?.ToString());
+            if (!CanReceiveReturnedImage) status.Text += "\n" + UiLanguage.Get("RestoreImageDraftHelp");
+            ScheduleImageDraftReturn(returning);
+        }
+        else if (unsent && !controller.Busy) status.Text += "\n" + UiLanguage.Get("PreviousImage");
         else if (pending is { ImageName: not null, MessageId: null } && !controller.Busy) status.Text += "\n" + UiLanguage.Get("OldResponse");
         if (attachmentNotice.ToString() is { Length: > 0 } notice) status.Text += "\n" + notice;
     }

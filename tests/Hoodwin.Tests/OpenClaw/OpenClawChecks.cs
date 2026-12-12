@@ -173,6 +173,18 @@ internal static class OpenClawChecks
                     "Attachment unavailable · OpenClaw · File not found", "Attachment unavailable · OpenClaw · File not found", null]) &&
                 rejected.ResponseImages[^1].State == "ready");
 
+            foreach (string mode in new[] { "stream-reset", "stream-reset-empty-final", "stream-reset-new-text" })
+            {
+                gateway.Mode = mode;
+                int updatesBefore = pieces.Count;
+                await controller.SendTextAsync(mode);
+                string[] expected = mode == "stream-reset-new-text" ? ["Owned answer", "New", "New answer"] : ["Owned answer"];
+                var displayed = pieces.Skip(updatesBefore).SkipWhile(string.IsNullOrEmpty).ToArray();
+                Require($"OpenClaw {mode} preserves committed text through reset and settles the authoritative reply",
+                    displayed.Distinct().SequenceEqual(expected) && feed.History.Last() is { Complete: true, Failure: null } turn &&
+                    turn.Response == expected[^1]);
+            }
+
             foreach (var mode in new[] { "queued-only", "running", "unacknowledged", "abort-race" })
             {
                 gateway.Mode = mode == "abort-race" ? "running" : mode;

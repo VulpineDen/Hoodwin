@@ -4,7 +4,7 @@ using System.Diagnostics;
 internal static class ProjectLinks
 {
     static readonly Uri KoFiPage = new("https://ko-fi.com/hoodwin");
-    static readonly Uri GitHubPage = new("https://github.com/VulpineDen/Hoodwin");
+    internal static readonly Uri GitHubPage = new("https://github.com/VulpineDen/Hoodwin");
 
     internal static void OpenKoFi(Form owner, Action<Uri>? openPage) => Open(owner, KoFiPage, "KoFiOpenFailed", openPage);
 

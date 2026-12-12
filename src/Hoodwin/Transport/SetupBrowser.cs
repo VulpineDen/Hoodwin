@@ -19,6 +19,7 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     private CancellationTokenSource _browserLifetime = new();
     private int _generation;
     private readonly StartupTiming _timing;
+    private readonly ChatGptHandshakeTrace? _handshakeTrace;
     private bool _authenticationVisible;
     private bool _openLoginFromGuestHome;
     private bool _shuttingDown;
@@ -31,15 +32,18 @@ internal sealed partial class SetupBrowser : WebSignInForm, ISetupBrowser, IServ
     public bool NeedsRecovery { get; private set; }
     public bool SignInVisible => _authenticationVisible;
     public event Action? Failed;
-    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing);
+    internal SetupBrowser CreateSibling() => new(_profile, configure: _configure, startupTiming: _timing, handshakeTrace: _handshakeTrace);
     internal WebView2 BrowserControl => _web;
 
-    public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
-        : this(new BrowserProfile(profile), browserControl, configure, startupTiming) { }
+    public SetupBrowser(string profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null,
+        ChatGptHandshakeTrace? handshakeTrace = null)
+        : this(new BrowserProfile(profile), browserControl, configure, startupTiming, handshakeTrace) { }
 
-    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null)
+    internal SetupBrowser(BrowserProfile profile, WebView2? browserControl = null, Action<CoreWebView2>? configure = null, StartupTiming? startupTiming = null,
+        ChatGptHandshakeTrace? handshakeTrace = null)
     {
         _timing = startupTiming ?? new();
+        _handshakeTrace = handshakeTrace;
         _configure = configure;
         _web = browserControl ?? new WebView2();
         _profile = profile;

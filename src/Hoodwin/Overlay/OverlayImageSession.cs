@@ -7,7 +7,7 @@ internal sealed partial class OverlayController
         readonly OverlayController host;
         readonly SetupController controller;
         readonly IGameProcesses processes;
-        readonly Func<AttachedWindow, IGameProcesses, ScreenshotSource> capture;
+        readonly Func<AttachedWindow, IGameProcesses, ScreenshotSource>? capture;
         readonly string diagnosticsPath;
         ScreenshotPreview preview;
         ScreenshotDraft? screenshot;
@@ -27,7 +27,7 @@ internal sealed partial class OverlayController
             this.host = host;
             controller = host.controller;
             processes = host.processes;
-            this.capture = capture ?? ((window, source) => ScreenshotCapture.CaptureSource(window, source, null));
+            this.capture = capture;
             this.diagnosticsPath = diagnosticsPath ?? Path.Combine(controller.DiagnosticsDirectory, CaptureDiagnostics.FileName);
             preview = CreatePreview();
         }
@@ -61,6 +61,10 @@ internal sealed partial class OverlayController
         }
 
         internal void CancelCapture() => activeCapture?.Cancel();
+
+        internal Action? ScreenshotDismissal() => preview.IsVisible && !ViewingHistory && screenshot is { } draft
+            ? () => { if (preview.IsVisible && ReferenceEquals(screenshot, draft)) CancelDraft(); }
+            : null;
 
         internal void CancelDraft()
         {
@@ -101,6 +105,7 @@ internal sealed partial class OverlayController
             var operation = new CaptureOperation(selected, processes, SameScope, controller.DraftImageBudget,
                 controller.Settings.CompressImagesBeforeSending);
             var diagnostic = host.CaptureLog(diagnosticsPath, selected);
+            bool windowCapture = controller.Settings.UseWindowsGraphicsCapture;
             activeCapture = operation;
             try
             {
@@ -108,7 +113,7 @@ internal sealed partial class OverlayController
                 if (!await host.PrepareCaptureForegroundAsync(selected, foreground, operation, SameScope, diagnostic)) return;
                 diagnostic.Record("after-hide");
                 var draft = await operation.CaptureAsync(capture, selectedChat, region, controller.Settings.HdrCorrectionEnabled,
-                    controller.Settings.RegionDimmingPercent, diagnostic);
+                    controller.Settings.RegionDimmingPercent, windowCapture, diagnostic);
                 if (draft == null || operation.Canceled || !SameScope()) return;
                 screenshot = draft;
                 preview.SetDraft(draft);

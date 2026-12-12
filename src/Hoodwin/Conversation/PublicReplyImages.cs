@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Reflection;
 
 // The ordinary conversation owns URL resolution. Transports can also supply their own
 // decoded fallback for an embedded browser image that cannot be fetched anonymously.
@@ -8,6 +10,9 @@ internal static class PublicReplyImages
 {
     const int MaxConcurrentDownloads = 3, MaxRedirects = 5, ReadBufferBytes = 64 * 1024;
     static readonly TimeSpan ImageTimeout = TimeSpan.FromSeconds(12);
+    static readonly ProductInfoHeaderValue Product = new("Hoodwin", typeof(PublicReplyImages).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+    static readonly ProductInfoHeaderValue ProductContact = new($"({ProjectLinks.GitHubPage.AbsoluteUri})");
     static readonly HttpClient Client = new(new SocketsHttpHandler {
         AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectCallback = ConnectPublicAsync
     });
@@ -116,6 +121,8 @@ internal static class PublicReplyImages
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
                 request.Headers.Accept.ParseAdd("image/*");
+                request.Headers.UserAgent.Add(Product);
+                request.Headers.UserAgent.Add(ProductContact);
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
                     or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)

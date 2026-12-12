@@ -47,9 +47,18 @@ internal sealed class UserConversation : IDisposable
     internal void RefreshPresentation() => Notify();
     public ServiceRequest? Pending { get; private set; }
     public QueuedMessage? Waiting { get; private set; }
+    (string Id, ImageSelection Image, UiMessage Notice)? _returnableImage;
+    internal string? ReturnableImageId => _returnableImage?.Id;
+    internal UiMessage? ReturnableImageNotice => _returnableImage?.Notice;
     public System.Collections.ObjectModel.ReadOnlyObservableCollection<ChatTurn> History => Buffer.Turns;
     internal UiMessage? RestartMessage { get; private set; }
     public string? RestartNotice => RestartMessage?.ToString();
+    internal void DismissRestartNotice()
+    {
+        if (RestartMessage == null) return;
+        RestartMessage = null;
+        Notify();
+    }
     string _draft = "";
     public string Draft { get => _draft; set { if (_draft == value) return; _draft = value; Changed?.Invoke(); } }
     public event Action? Changed;
@@ -85,6 +94,7 @@ internal sealed class UserConversation : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         File.WriteAllText(_path + ".tmp", JsonSerializer.Serialize(request));
         WindowsFileReplacement.Commit(_path); Pending = request;
+        if (request?.Id != _returnableImage?.Id) _returnableImage = null;
     }
     public void WaitForHandshake(string chat, string context, string text, ImageSelection? image, Action? accepted, HistoryOrigin origin) =>
         AcceptMessage(chat, text, image, origin, agentName: null, accepted, waitingContext: context);
@@ -105,6 +115,7 @@ internal sealed class UserConversation : IDisposable
         // Ownership transfers before either editor releases its draft and before
         // any asynchronous trimming, upload or observation can yield to input.
         if (image == null || accepted != null || waitingContext != null) _draft = "";
+        RestartMessage = null;
         accepted?.Invoke();
         Buffer.Add(turn);
         Notify();
@@ -200,7 +211,15 @@ internal sealed class UserConversation : IDisposable
                 await PublicReplyImages.ResolveAsync(latest, request.Scope, Publish, mediaToken, _imageClient);
             });
             observation.Token.ThrowIfCancellationRequested();
-        } catch (OrdinaryTurnException ex) { failure = ex; }
+        } catch (UnsentImageException ex) when (image != null &&
+            Pending is { MayHaveSent: false, MessageId: null } unsent && unsent.Id == request.Id)
+        {
+            var notice = UiMessage.From(ex);
+            _returnableImage = (request.Id, image, notice);
+            turn.SubmissionNotice = notice;
+            throw;
+        }
+        catch (OrdinaryTurnException ex) { failure = ex; }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && observation.IsCancellationRequested && Pending?.MayHaveSent == true)
         {
             failure = new(turn.Submitted ? OrdinaryTurnFailure.ReplyInterrupted : OrdinaryTurnFailure.ReplyUnconfirmed);
@@ -225,6 +244,30 @@ internal sealed class UserConversation : IDisposable
             throw UiMessage.Resource("UncertainDiscard").AsException(text => new InvalidOperationException(text));
         await _browser.DiscardUserDraftAsync(request, token);
         Save(null); foreach (var turn in History.Where(t => t.Id == request.Id).ToArray()) await Buffer.RemoveAsync(turn); Changed?.Invoke();
+    }
+
+    internal async Task ReturnImageDraftAsync(Action<ImageSelection, UiMessage> restore, Func<bool> canRestore,
+        CancellationToken token, CancellationToken cleanupToken)
+    {
+        if (_returnableImage is not { } returned || Pending is not { MayHaveSent: false, MessageId: null } request ||
+            request.Id != returned.Id || !canRestore()) return;
+        var notice = returned.Notice;
+        try { await _browser.DiscardUserDraftAsync(request, cleanupToken); }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is IOException or OperationCanceledException or InvalidOperationException)
+        {
+            // The local payload is certainly unsent. Let the player recover it
+            // even if the old document could not confirm its own draft cleanup.
+            notice = UiMessage.WithDetail("DraftRemoveFailed", ex);
+        }
+        token.ThrowIfCancellationRequested();
+        if (Pending?.Id != request.Id || !canRestore()) return;
+        Save(null);
+        if (Waiting?.Turn.Id == request.Id) RetireWaiting();
+        _draft = request.Text;
+        restore(returned.Image, notice);
+        foreach (var turn in History.Where(t => t.Id == request.Id).ToArray())
+            await Buffer.RemoveAsync(turn);
+        Notify();
     }
     void SettleInterruptedImages(ChatTurn turn)
     {

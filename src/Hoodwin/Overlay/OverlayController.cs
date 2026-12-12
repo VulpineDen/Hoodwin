@@ -14,6 +14,7 @@ internal sealed partial class OverlayController : IDisposable
     readonly ChatOverlay chat;
     readonly ChatPlacementController chatPlacement;
     readonly GameWindowEvents gameWindowEvents;
+    readonly PreviewEscape previewEscape;
     readonly StatusToast toast = new();
     readonly ResponseToast response = new();
     readonly ResponseNotification notification = new();
@@ -43,6 +44,7 @@ internal sealed partial class OverlayController : IDisposable
         toast.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();
         response.DpiChanged += (_, _) => gameWindowEvents.QueueRefresh();
         images = new OverlayImageSession(this, capture, diagnosticsPath);
+        previewEscape = new(chat.Dispatcher, GetScreenshotDismissal);
         chat.RestoreTextPresentationAllowed = () => {
             if (disposed || !controller.Settings.OverlayEnabled || target?.Valid(processes) != true ||
                 controller.Games?.Current?.ProcessKey != target.Process.Key || images.Capturing || images.HasDraft) return false;
@@ -399,6 +401,7 @@ internal sealed partial class OverlayController : IDisposable
         images.CheckScope();
         if (images.Capturing) {
             chat.Hide(); Preview.Hide(); toast.Hide(); response.Hide(); inputShield.Hide();
+            previewEscape.Update(false);
             return;
         }
         var client = OverlayClient();
@@ -422,11 +425,20 @@ internal sealed partial class OverlayController : IDisposable
             chat.Hide(); Preview.Hide(); inputShield.Hide();
         }
         images.UpdatePreview(client.HasValue);
+        previewEscape.Update(Preview.IsVisible && images.HasDraft && !images.ViewingHistory);
         RefreshPassiveOverlays(client, placementOnly);
         SyncWindowOrder();
     }
     bool GameOrPanelForeground(IntPtr foreground) => foreground != IntPtr.Zero &&
         (foreground == target?.Handle || chat.IsVisible && foreground == chat.Handle || Preview.IsVisible && foreground == Preview.Handle);
+    Action? GetScreenshotDismissal()
+    {
+        if (disposed || !controller.Settings.OverlayEnabled || !Preview.IsVisible) return null;
+        var foreground = Native.GetForegroundWindow();
+        return foreground == Preview.Handle ||
+            target is { } game && foreground == game.Handle && Native.ProcessId(game.Handle) == game.Process.Pid
+                ? images.ScreenshotDismissal() : null;
+    }
     bool CanFocusPanel(IntPtr panel)
     {
         var foreground = Native.GetForegroundWindow();
@@ -502,6 +514,7 @@ internal sealed partial class OverlayController : IDisposable
         if (disposed) return;
         disposed = true; controller.Changed -= Render; controller.SessionResourcesReleased -= ReleaseSessionResources; timer.Stop(); timer.Dispose(); hotkeys.Dispose();
         gameWindowEvents.Dispose();
+        previewEscape.Dispose();
         if (controller.Conversation != null) controller.Conversation.Changed -= TrackVisibility;
         images.EndSession();
         CloseChat(); chat.Close(); toast.Close(); response.Close(); Preview.Close(); inputShield.Close();

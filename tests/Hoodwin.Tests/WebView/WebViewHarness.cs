@@ -49,14 +49,18 @@ internal sealed class WebViewHarness : Form
         }
         await Test("setup: anonymous composer does not prove sign in", editor, "loading");
         await Test("setup: sign in button takes priority over stale account UI", account + editor + "<button data-testid='login-button'>Log in</button>", "signIn");
-        await Test("setup: sign in without a test ID is recognized", editor + "<button>Log in</button>", "signIn");
-        await Test("setup: localized sign in without a test ID is recognized", editor + "<a href='/auth'>Войти</a>", "signIn");
+        await Test("setup: sign-in words do not identify an unrelated button", editor + "<button>Log in</button>", "loading");
+        await Test("setup: localized sign in uses the auth route", editor + "<a href='/auth/login'>ログイン</a>", "signIn");
+        await Test("setup: bare signup URL has no label requirement", editor + "<a href='/auth/signup' style='display:block;width:40px;height:20px'></a>", "signIn");
+        await Test("setup: the anonymous composer identifies the new guest homepage",
+            "<form method='post' action='/unauth-mweb/conversation'><textarea id='prompt-textarea'></textarea></form>", "signIn");
         await Test("setup: website verification is distinct from loading", "<div id='challenge-running'>Please wait</div>", "verification");
         await Eval("history.replaceState({}, '', '/auth/error'); document.body.innerHTML='<div role=alert>Sign-in expired</div>'");
         using (var loginError = JsonDocument.Parse(await browser.CoreWebView2.ExecuteScriptAsync(setup + "(true)")))
             results.Check("provider account page reports its visible sign-in error", loginError.RootElement.GetProperty("state").GetString() == "authError" &&
                 loginError.RootElement.GetProperty("errorMessage").GetString() == "Sign-in expired");
         await Test("setup: account and usable composer establish session", account + editor, "signedIn");
+        await Test("setup: saved sidebar account button has no label requirement", "<div class='h-toolbar'><div class='sidebar-item'><img alt='任意'><button aria-haspopup='menu'>◉</button></div></div>" + editor, "signedIn");
         await Test("setup: current home composer has no legacy ID", account + "<form data-composer-placement='home'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
         await Test("setup: current thread composer has no legacy ID", account + "<form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div></form>", "signedIn");
         await Test("setup: current composer wins over hidden legacy editor", account + "<textarea id='prompt-textarea' style='display:none'></textarea><form data-composer-placement='home'><div role='textbox' contenteditable='true'>Keep draft</div></form>", "signedIn", draft: true);
@@ -68,7 +72,7 @@ internal sealed class WebViewHarness : Form
         await Test("setup: account without composer is still loading", account, "loading");
         await Test("setup: sidebar conversations are filtered and deduplicated", account + editor +
             $"<nav><a href='/c/{id}'>One</a><a href='/c/{id}'>Duplicate</a><a href='https://example.com/c/{id}'>Foreign</a><a href='/g/custom'>Custom GPT</a></nav><main><a href='/c/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'>Content link</a></main>", "signedIn", 1);
-        await Test("setup: unavailable conversation is not connected", account + editor + "<div role='alert'>Unable to load conversation</div>", "unavailable");
+        await Test("setup: unavailable conversation is recognized by its marker", account + editor + "<div role='alert' data-testid='conversation-not-found'>Cette conversation est indisponible</div>", "unavailable");
         await Test("setup: existing new-chat draft is detected", account + "<div id='prompt-textarea' contenteditable='true'>Keep my draft</div>", "signedIn", draft: true);
         await Test("setup: existing attachment preview is detected", account + "<form><div id='prompt-textarea' contenteditable='true'></div><img src='data:image/png;base64,iVBORw0KGgo='></form>", "signedIn", draft: true);
         var pickerHtml = account + editor + $"<nav><a href='/c/{id}'>Listed chat</a></nav>" +
@@ -229,8 +233,9 @@ internal sealed class WebViewHarness : Form
         Directory.CreateDirectory(fixture);
         File.WriteAllText(Path.Combine(fixture, "index.html"), "<!doctype html><html><body><button data-testid='accounts-profile-button'>Account</button><div id='prompt-textarea' contenteditable='true'></div></body></html>");
         var control = new WebView2();
-        using var host = new SetupBrowser(Path.Combine(root, "hidden-selftest-profile"), control);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var handshakeTrace = new ChatGptHandshakeTrace();
+        using var host = new SetupBrowser(Path.Combine(root, "hidden-selftest-profile"), control, handshakeTrace: handshakeTrace);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(105));
         await host.InitializeAsync(timeout.Token);
         // This host is mapped entirely to a local fixture before any navigation.
         control.CoreWebView2.SetVirtualHostNameToFolderMapping("chatgpt.com", fixture, CoreWebView2HostResourceAccessKind.DenyCors);
@@ -323,9 +328,10 @@ internal sealed class WebViewHarness : Form
         pass = oldOrdinaryRefused && await control.CoreWebView2.ExecuteScriptAsync("window.userSends===2&&window.oldReads===0") == "true";
         results.Add(new { name = "stage 3: old ordinary receipt is refused without reading transcript text or sending", pass });
         if (!pass) throw new Exception("old ordinary receipt was not refused");
-        await HiddenImageChecks(host, control, chatId, timeout.Token);
+        await HiddenImageChecks(host, control, handshakeTrace, chatId, timeout.Token);
         await IncomingImageChecks(host, control, chatId, timeout.Token);
         await ChatGptReplyImageChecks.RunAsync(root, fixture, host, chatId, results.Check, timeout.Token);
+        await ChatGptHandshakeDiagnosticsChecks.RunAsync(root, host, handshakeTrace, chatId, results.Check, timeout.Token);
     }
 
     async Task CheckHandshakeDispatchRetryAsync(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
@@ -411,7 +417,7 @@ internal sealed class WebViewHarness : Form
         Check("active roleless gallery reads only its own image and waits for its own controls", clock.Elapsed.TotalSeconds >= 2.8 && galleryUpdates.Last().Text == "" && galleryUpdates.Last().Images is [var received] && HasPixels(received) && galleryUpdates.Last().GenerationComplete && await control.CoreWebView2.ExecuteScriptAsync("window.incomingSends") == "4");
     }
 
-    async Task HiddenImageChecks(SetupBrowser host, WebView2 control, string chatId, CancellationToken token)
+    async Task HiddenImageChecks(SetupBrowser host, WebView2 control, ChatGptHandshakeTrace trace, string chatId, CancellationToken token)
     {
         void Check(string name, bool pass) { results.Add(new { name = "stage 5 host: " + name, pass }); if (!pass) throw new Exception(name); }
         using var bitmap = new Bitmap(2, 2); using var stream = new MemoryStream(); bitmap.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
@@ -420,9 +426,9 @@ internal sealed class WebViewHarness : Form
         byte[] jpeg = jpegStream.ToArray();
         string dataUrl = "data:image/png;base64," + Convert.ToBase64String(png);
         async Task EvalHost(string script) => await control.CoreWebView2.ExecuteScriptAsync(script);
-        await EvalHost("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><input type='file' accept='image/png'><button type='button' data-testid='send-button'>Send</button></form>") + ";window.imageSends=0;window.uploads=0;delete window.__hoodwinUpload;");
-        await EvalHost("document.querySelector('input').onchange=function(){if(!this.files.length)return;window.uploads++;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";document.querySelector('form').append(img);let remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove image');remove.onclick=()=>{img.remove();remove.remove();document.querySelector('input').value=''};document.querySelector('form').append(remove)};" +
-            "document.querySelector('[data-testid=send-button]').onclick=()=>{window.imageSends++;let n=window.imageSends;let editor=document.querySelector('[role=textbox]');let text=editor.innerText;editor.innerText='';document.querySelector('input').value='';document.querySelector('[aria-label=\"Remove image\"]')?.click();let turn=document.createElement('div');turn.dataset.turnKey='image'+n;let user=document.createElement('div');user.dataset.messageAuthorRole='user';user.dataset.messageId='image-user'+n;user.innerText=text;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";user.append(img);turn.append(user);let answer=document.createElement('div');answer.dataset.messageAuthorRole='assistant';answer.innerHTML='<div class=markdown>Image increment one</div>';turn.append(answer);document.querySelector('main').append(turn);let stop=document.createElement('button');stop.dataset.testid='stop-button';document.body.append(stop);setTimeout(()=>answer.querySelector('.markdown').innerText='Image increment one\\nImage increment two',650);setTimeout(()=>{stop.remove();turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1200)}");
+        await EvalHost("document.body.innerHTML=" + JsonSerializer.Serialize("<main><div data-message-author-role='user' data-message-id='fixture-existing-user'></div></main><form data-composer-placement='thread'><div role='textbox' contenteditable='true'></div><input type='file' accept='image/png,image/jpeg'><button type='button' data-testid='send-button'>Send</button></form>") + ";window.imageSends=0;window.uploads=0;delete window.__hoodwinUpload;");
+        await EvalHost("document.querySelector('input').onchange=function(){if(!this.files.length)return;window.uploads++;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";document.querySelector('form').append(img);let remove=document.createElement('button');remove.type='button';remove.dataset.testid='remove-image-button';remove.setAttribute('aria-label','إزالة');remove.onclick=()=>{img.remove();remove.remove();document.querySelector('input').value=''};document.querySelector('form').append(remove)};" +
+            "document.querySelector('[data-testid=send-button]').onclick=()=>{window.imageSends++;let n=window.imageSends;let editor=document.querySelector('[role=textbox]');let text=editor.innerText;editor.innerText='';document.querySelector('input').value='';document.querySelector('[data-testid=remove-image-button]')?.click();let turn=document.createElement('div');turn.dataset.turnKey='image'+n;let user=document.createElement('div');user.dataset.messageAuthorRole='user';user.dataset.messageId='image-user'+n;user.innerText=text;let img=document.createElement('img');img.src=" + JsonSerializer.Serialize(dataUrl) + ";user.append(img);turn.append(user);let answer=document.createElement('div');answer.dataset.messageAuthorRole='assistant';answer.innerHTML='<div class=markdown>Image increment one</div>';turn.append(answer);document.querySelector('main').append(turn);let stop=document.createElement('button');stop.dataset.testid='stop-button';document.body.append(stop);setTimeout(()=>answer.querySelector('.markdown').innerText='Image increment one\\nImage increment two',650);setTimeout(()=>{stop.remove();turn.insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1200)}");
         ServiceRequest? saved = null;
         await EvalHost("(()=>{const input=document.querySelector('input');const previous=input.onchange;input.onchange=function(){if(this.files.length){window.uploadedType=this.files[0].type;window.uploadedName=this.files[0].name;this.files[0].arrayBuffer().then(b=>window.uploadedSignature=Array.from(new Uint8Array(b).slice(0,3)).join(','))}return previous.call(this)}})()");
         for (int n = 1; n <= 3; n++) {
@@ -467,6 +473,74 @@ internal sealed class WebViewHarness : Form
         try { await host.SendUserAsync(uncertain! with { ImageBytes = null }, _ => { }, _ => { }, token); }
         catch (OrdinaryTurnException ex) { refused = ex.Failure == OrdinaryTurnFailure.ReplyUnconfirmed; }
         Check("uncertain missing image refuses history lookup and resend after restart", refused && await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "3");
+
+        await host.DiscardUserDraftAsync(uncertain! with { MayHaveSent = false }, token);
+        var priorUploads = JsonSerializer.Deserialize<int>(await control.CoreWebView2.ExecuteScriptAsync("window.uploads"));
+        await EvalHost("window.qaInput=document.querySelector('input');window.qaInput.remove();setTimeout(()=>document.querySelector('form').append(window.qaInput),850)");
+        var delayed = await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Wait for file picker" },
+            _ => { }, _ => { }, token);
+        Check("late file picker sends the original caption once", delayed.MessageId == "image-user4" &&
+            await control.CoreWebView2.ExecuteScriptAsync("[window.imageSends,window.uploads]") == $"[4,{priorUploads + 1}]");
+
+        await EvalHost("""
+            window.qaInput.remove();
+            document.body.insertAdjacentHTML('beforeend', '<form id="private-fixture-form"></form>');
+            document.querySelector('form[data-composer-placement]').insertAdjacentHTML('beforeend', `
+                <div id="blocked-upload-fields">
+                    <input type="file" capture disabled accept="application/x-private-fixture-type">
+                    <article><input type="file" aria-disabled="true"></article>
+                    <div inert><input type="file" form="private-fixture-form"></div>
+                    <div data-turn-key="private-fixture-turn"><input type="file"></div>
+                </div>`);
+            """);
+        ServiceRequest? blocked = null;
+        bool returned = false;
+        string attachmentNotice = Hoodwin.Localization.UiLanguage.Format("NotSentPrefix",
+            Hoodwin.Localization.UiLanguage.Get("WebImageAttachmentUnavailable"));
+        var uploadDiagnostics = Path.Combine(root, "image-input-diagnostics");
+        trace.Dom.SetEnabled(true, uploadDiagnostics);
+        try { await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Return blocked screenshot" },
+            update => blocked = update, _ => { }, token); }
+        catch (UnsentImageException ex) { returned = ex.Message == attachmentNotice; }
+        finally { trace.Dom.SetEnabled(false, uploadDiagnostics); }
+        Check("four ineligible upload fields return a localized attachment notice and leave the screenshot unsent", returned &&
+            blocked is { MayHaveSent: false, MessageId: null } &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "4");
+        string traceText = File.ReadAllText(Path.Combine(uploadDiagnostics, ChatGptDomTrace.ReplyFileName));
+        var traceLines = traceText.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using var start = JsonDocument.Parse(traceLines.First());
+        using var lastUpload = JsonDocument.Parse(traceLines.Last());
+        var evidence = lastUpload.RootElement.GetProperty("lastUploadInput");
+        var fields = evidence.GetProperty("fields");
+        Check("opt-in upload report captures each rejection condition without page content or identifiers",
+            start.RootElement.GetProperty("schemaVersion").GetInt32() == 4 &&
+            evidence.GetProperty("mime").GetString() == "png" && evidence.GetProperty("result").GetString() == "missing" &&
+            evidence.GetProperty("local").GetInt32() == 4 && evidence.GetProperty("eligible").GetInt32() == 0 &&
+            fields.GetArrayLength() == 4 &&
+            fields[0].Flag("capture") && fields[0].Flag("disabled") && fields[0].Field("formOwner") == "active" &&
+            fields[1].Flag("ariaDisabled") && fields[1].Flag("article") && !fields[1].Flag("messageMarker") &&
+            fields[2].Flag("inert") && fields[2].Field("formOwner") == "other" &&
+            fields[3].Flag("messageMarker") && !fields[3].Flag("article") &&
+            !traceText.Contains("Return blocked screenshot") && !traceText.Contains("cancel.png") && !traceText.Contains("private-fixture"));
+        Check("unchanged upload details are written only once across preparation retries", traceLines.Length == 3);
+        await host.DiscardUserDraftAsync(blocked!, token);
+        await EvalHost("document.querySelector('#blocked-upload-fields').remove();document.querySelector('#private-fixture-form').remove();document.querySelector('form').append(window.qaInput)");
+        var retried = await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Explicit retry after input is restored" },
+            _ => { }, _ => { }, token);
+        Check("retry follows the known-unsent failure without reconnect or duplicate send", retried.MessageId == "image-user5" &&
+            await control.CoreWebView2.ExecuteScriptAsync("window.imageSends") == "5");
+
+        await EvalHost("(()=>{const input=window.qaInput;const original=input.onchange;input.onchange=function(){original.call(this);if(this.files.length)document.querySelector('form').insertAdjacentHTML('beforeend','<div role=alert>Upload failed</div>')}})()");
+        ServiceRequest? uploadFailed = null;
+        bool uploadReturned = false;
+        try { await host.SendUserAsync(cancelRequest with { Id = Guid.NewGuid().ToString("N"), Text = "Failed attachment" },
+            update => uploadFailed = update, _ => { }, token); }
+        catch (UnsentImageException ex) { uploadReturned = ex.Message == attachmentNotice; }
+        await EvalHost("document.querySelector('[role=textbox]').textContent='New browser draft';document.querySelector('[role=alert]').remove()");
+        await host.DiscardUserDraftAsync(uploadFailed!, token);
+        Check("failed upload removes only the owned file and preserves a newer site caption", uploadReturned &&
+            uploadFailed is { MayHaveSent: false } &&
+            await control.CoreWebView2.ExecuteScriptAsync("document.querySelector('[role=textbox]').innerText==='New browser draft' && !document.querySelector('form img') && window.imageSends===5") == "true");
     }
 
     async Task ImageChecks()
@@ -606,7 +680,7 @@ internal sealed class WebViewHarness : Form
         (handshake, expected) = await StartWaitingAsync();
         await Eval("""
             document.querySelector('form').insertAdjacentHTML('beforeend',
-              '<div id="attachment"><img alt="Attachment"><button type="button" aria-label="Remove attachment">Remove</button></div>');
+              '<div id="attachment" data-testid="attachment-preview"><img alt="Attachment"><button type="button" aria-label="إزالة"></button></div>');
             window.removeClicks=0;
             document.querySelector('#attachment button').onclick=e => {
               window.removeClicks++;
@@ -731,10 +805,12 @@ internal sealed class WebViewHarness : Form
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize("<div data-turn-key='current'><div data-message-author-role='user' data-message-id='new-user'>Same&nbsp;text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Partial<br>response</div></div></div>") + ")");
         var update = await Call("inspect", ordinary);
         UserCheck("ordinary CRLF and NBSP match the new ID and preserve response lines", update.GetProperty("messageId").GetString() == "new-user" && update.GetProperty("text").GetString()!.Contains("\n") && update.GetProperty("state").GetString() == "waiting");
-        await Eval("document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>');document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')");
+        await Eval("document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<div class=turn-action-controls hidden><button aria-label=نسخ>+</button></div>');document.querySelector('[data-turn-key=current] .markdown').insertAdjacentHTML('beforeend','<div role=toolbar><button></button><button></button></div>')");
+        UserCheck("hidden and embedded action panels do not complete an ordinary reply", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "waiting");
+        await Eval("document.querySelector('[data-turn-key=current] [role=toolbar]').remove();document.querySelector('[data-turn-key=current]').insertAdjacentHTML('beforeend','<div role=toolbar><button aria-label=複製>+</button><button>⋯</button></div>');document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button aria-label=停止>×</button>')");
         UserCheck("ordinary final actions cannot complete active generation", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "waiting");
         await Eval("document.querySelector('[data-testid=stop-button]').remove()");
-        UserCheck("ordinary completion does not require a service acknowledgement", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "complete");
+        UserCheck("the current reply toolbar completes without an English label or service acknowledgement", (await Call("inspect", ordinary)).GetProperty("state").GetString() == "complete");
         await Eval("document.querySelector('main').insertAdjacentHTML('beforeend'," + JsonSerializer.Serialize("<div data-turn-key='later'><div data-message-author-role='user' data-message-id='later-user'>Same text<br>line</div><div data-message-author-role='assistant'><div class='markdown'>Later answer</div></div><button data-testid='copy-turn-action-button'>Copy</button></div>") + ")");
         UserCheck("active ownership remains on its original ID after later repeated text", (await Call("inspect", ordinary)).GetProperty("messageId").GetString() == "new-user");
         var anchored = new { id = "ordinary", kind = "user", conversationId = id, messageId = "new-user", text = ordinary.text };
@@ -750,19 +826,19 @@ internal sealed class WebViewHarness : Form
             UserCheck("owned web activity " + expected + " preserves the answer body [" + expectedText + "]",
                 row.Activity.Kind == expected && row.Response == expectedText && sample.Images.Length == 0);
         }
-        await SampleActivity("<span data-response-starting aria-live=polite><span aria-hidden=true>Thinking</span></span>", AgentActivity.Thinking);
-        await SampleActivity("<span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb);
-        await SampleActivity("<span data-response-starting>Searched the web</span><span aria-live=polite data-markdown-copy>Analyzing</span>", AgentActivity.Analyzing);
-        await SampleActivity("<span aria-live=polite data-markdown-copy>Analyzed</span>", AgentActivity.Waiting);
-        await SampleActivity("<div aria-busy=true aria-label='Generating image'>Generating image</div>", AgentActivity.GeneratingImage);
+        await SampleActivity("<span data-response-starting aria-live=polite><span aria-hidden=true>考え中</span></span>", AgentActivity.Waiting);
+        await SampleActivity("<span data-response-starting>Buscando</span>", AgentActivity.Waiting);
+        await SampleActivity("<span data-response-starting>任意</span><span aria-live=polite data-markdown-copy aria-busy=true>Analyseren</span>", AgentActivity.Analyzing);
+        await SampleActivity("<span aria-live=polite data-markdown-copy aria-busy=false>Analyzed</span>", AgentActivity.Waiting);
+        await SampleActivity("<div data-testid=generated-image-gallery aria-busy=true aria-label='إنشاء صورة'>Bild wird erstellt</div>", AgentActivity.GeneratingImage);
         await SampleActivity("<div data-testid=image-gen-loading-game-board><img src=x>Creating image</div>", AgentActivity.GeneratingImage);
         await SampleActivity("<div class=markdown>Thinking</div>", AgentActivity.Writing, "Thinking");
-        await SampleActivity("<div class=markdown>Thinking</div><span data-response-starting>Searching the web</span>", AgentActivity.SearchingWeb, "Thinking");
+        await SampleActivity("<div class=markdown>Thinking</div><span data-response-starting>جاري البحث</span>", AgentActivity.Writing, "Thinking");
     }
     async Task ComparisonChecks() {
         const string chat = "12345678-1234-1234-1234-123456789abc";
         string adapter = BrowserScripts.Service.Replace("https://chatgpt.com", "https://nova-fixture.test");
-        string modal = "<div class='codex-dialog'><h2>Compare responses</h2><h3>Which option do you prefer?</h3><div data-message-author-role='assistant'>Unbound option</div><button id='vote'>I prefer this option</button><button id='skip'>Skip</button></div>";
+        string modal = "<div class='codex-dialog' data-testid='response-comparison'><h2>回答を比較</h2><h3>任意の見出し</h3><div data-message-author-role='assistant'>Unbound option</div><button id='vote'>Abstimmen</button><button id='skip' data-action='skip'>تخطَّ</button></div>";
         string operationId = "";
         async Task ResetComparison(string suffix = "") {
             operationId = Guid.NewGuid().ToString("N");
@@ -786,11 +862,58 @@ internal sealed class WebViewHarness : Form
         Check("repeated dismissal cannot click anything else", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "1");
         await ResetComparison(); await Eval("document.querySelector('#skip').disabled=true");
         Check("disabled Skip reports a recoverable error", (await Call("dismiss_comparison")).GetProperty("reason").GetString() == "comparison_skip_unavailable");
+        await ResetComparison(); await Eval("document.querySelector('#skip').removeAttribute('data-action');document.querySelector('#skip').textContent='Skip'");
+        Check("a localized label alone cannot authorize an unknown neutral action",
+            (await Call("dismiss_comparison")).GetProperty("reason").GetString() == "comparison_skip_unavailable" &&
+            await browser.CoreWebView2.ExecuteScriptAsync("window.skips+window.votes") == "0");
         await ResetComparison("<div data-message-author-role='user' data-message-id='later'>Later message</div>");
         Check("an active earlier request cannot dismiss a later comparison", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "0");
-        await ResetComparison(); await Eval("document.querySelector('h2').innerText='Unrelated dialog'");
+        await ResetComparison(); await Eval("document.querySelector('.codex-dialog').removeAttribute('data-testid');document.querySelector('h2').textContent='Compare responses'");
         Check("unrelated dialog and its unbound response are ignored", (await Call("dismiss_comparison")).GetProperty("state").GetString() == "comparison_absent" && (await Call()).GetProperty("text").GetString() == "" && await browser.CoreWebView2.ExecuteScriptAsync("window.skips") == "0");
     }
+
+    async Task SignOutControlChecks()
+    {
+        var script = BrowserScripts.SignOut.Replace("https://chatgpt.com", "https://nova-fixture.test");
+        async Task Check(string name, string location, string html, string action, string state, int clicked)
+        {
+            await Eval("history.replaceState(null,''," + JsonSerializer.Serialize(location) + ");document.body.innerHTML=" +
+                JsonSerializer.Serialize(html) +
+                ";window.logoutClicks=0;document.onclick=e=>{if(e.target.matches('button,a')){e.preventDefault();window.logoutClicks++}};");
+            var actual = (JsonElement)(await Eval(script + "(" + JsonSerializer.Serialize(action) + ")"))!;
+            var clicks = (JsonElement)(await Eval("window.logoutClicks"))!;
+            results.Check(name, actual.GetString() == state && clicks.GetInt32() == clicked);
+        }
+
+        const string profile = "<button data-testid='profile-button' aria-expanded='true' aria-controls='account-menu'>Profile</button>";
+        await Check("logout uses the linked account menu and an exact first-party link with no label", "/",
+            profile + "<div role='menu'><button data-testid='logout-menu-item'>Wrong menu</button></div>" +
+            "<div role='menu' id='account-menu'><a href='/auth/logout' style='display:block;width:40px;height:20px'></a></div>",
+            "findLogout", "logoutSelected", 1);
+        await Check("logout ignores links that request an unrecognized scope", "/",
+            profile + "<div role='menu' id='account-menu'><a data-testid='logout-menu-item' href='/auth/logout?scope=all'>Abmelden</a></div>",
+            "findLogout", "account", 0);
+        await Check("exact current-session form confirmation works with an arbitrary label", "/auth/logout",
+            "<form method='post' action='/auth/logout'><button type='submit'>تسجيل الخروج</button></form>",
+            "confirm", "confirmed", 1);
+        await Check("ambiguous confirmation reports its state without clicking", "/auth/logout",
+            "<div role='dialog' data-testid='logout-confirm-dialog'><button data-testid='logout-confirm-button'>Log out</button><button>Other</button></div>",
+            "confirm", "unknownConfirmation", 0);
+        await Check("unmarked confirmation text cannot authorize logout", "/auth/logout",
+            "<div role='dialog'><button>Log out</button></div>", "confirm", "unknownConfirmation", 0);
+        await Check("an empty logout page waits for the website redirect", "/auth/logout",
+            "<main aria-busy='true'></main>", "confirm", "waiting", 0);
+        await Check("the guest composer takes precedence over login and cookie dialogs after sign-out", "/",
+            "<form method='post' action='/unauth-mweb/conversation'><textarea></textarea></form>" +
+            "<dialog open><form method='post' action='/unauth-mweb/privacy'><button type='submit'>拒否</button></form></dialog>" +
+            "<dialog open role='dialog'><form method='get' action='/auth/login_with'><button>Continuar</button></form></dialog>",
+            "confirm", "guest", 0);
+        await Check("a cross-origin form is not a guest session marker", "/",
+            "<form method='post' action='https://example.test/unauth-mweb/conversation'><textarea></textarea></form>",
+            "verify", "waiting", 0);
+        await Eval("document.onclick=null;");
+    }
+
     internal async Task RunAsync(string group)
     {
         switch (group) {
@@ -825,12 +948,18 @@ internal sealed class WebViewHarness : Form
         await ManualCommandChecks.RunAsync(root, results.Check);
 #endif
         await SetupChecks();
+        await SignOutControlChecks();
         await AssertReject("wrong chat is rejected","","wrong_chat","different");
         await AssertReject("existing draft is preserved","document.querySelector('#prompt-textarea').innerText='Keep my draft'","existing_draft");
         await AssertReject("missing upload input cannot send","document.querySelector('input').remove()","file_input_missing");
+        await AssertReject("ambiguous equal photo inputs cannot send",
+            "document.querySelector('form').append(document.querySelector('input').cloneNode())", "file_input_missing");
         await AssertReject("active generation cannot send","document.body.insertAdjacentHTML('beforeend','<button data-testid=stop-button>Stop</button>')","generation_in_progress");
         await Reset(@"
-document.querySelector('input').onchange=async function(){window.uploaded=Array.from(new Uint8Array(await this.files[0].arrayBuffer())).join(','); const i=document.createElement('img');i.src='data:image/png;base64,iVBORw0KGgo=';document.querySelector('form').append(i);};
+const photo=document.querySelector('input');photo.accept='image/*';
+photo.insertAdjacentHTML('beforebegin','<input type=file accept=""image/*"" capture><input type=file accept=""image/*,video/*"">');
+photo.insertAdjacentHTML('afterend','<input type=file>');
+photo.onchange=async function(){window.uploaded=Array.from(new Uint8Array(await this.files[0].arrayBuffer())).join(','); const i=document.createElement('img');i.src='data:image/png;base64,iVBORw0KGgo=';document.querySelector('form').append(i);};
 document.querySelector('button').onclick=()=>{window.clicks++; const m=document.querySelector('main');m.insertAdjacentHTML('beforeend','<article><div data-message-author-role=user>Describe pixels</div></article><article id=new><div data-message-author-role=assistant></div></article><button data-testid=stop-button>Stop</button>');setTimeout(()=>document.querySelector('#new div').textContent='New',400);setTimeout(()=>document.querySelector('#new div').textContent='New answer',1100);setTimeout(()=>{document.querySelector('[data-testid=stop-button]').remove();document.querySelector('#new').insertAdjacentHTML('beforeend','<button data-testid=copy-turn-action-button>Copy</button>')},1800);};
 ");
         completed=new(); await Eval("window.__novaWebViewPoc.start("+Payload()+")");
@@ -847,6 +976,7 @@ document.querySelector('button').onclick=()=>{window.clicks++; const m=document.
         // The rendered message deliberately uses different whitespace from the input.
         await Eval(@"
 document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('input').value='';document.querySelector('form img').remove();
+document.querySelectorAll('input[type=file]').forEach(input=>{if(input.accept!=='image/*'||input.hasAttribute('capture'))input.remove();else input.value='';});
 document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++;document.querySelector('#prompt-textarea').replaceChildren();document.querySelector('input').value='';document.querySelector('form img').remove();const m=document.querySelector('main');m.insertAdjacentHTML('beforeend','<div data-turn-key=second><div data-chatgpt-search-unit-key=turn2:user data-chatgpt-search-message-ids=second-user>Describe\u00a0pixels<br>again</div><div data-chatgpt-search-unit-key=turn2:assistant data-chatgpt-search-message-ids=second-assistant><div class=markdown></div></div></div><button data-testid=stop-button>Stop</button>');setTimeout(()=>document.querySelector('[data-turn-key=second] .markdown').textContent='Second',400);setTimeout(()=>document.querySelector('[data-turn-key=second] .markdown').textContent='Second reply only',1100);setTimeout(()=>{document.querySelector('[data-testid=stop-button]').remove();document.querySelector('[data-turn-key=second]').insertAdjacentHTML('beforeend','<div class=turn-action-controls><button aria-label=Copy>Copy</button></div>')},1800);};
 ");
         events.Clear(); completed=new(); await Eval("window.__novaWebViewPoc.start("+Payload(text:"  Describe pixels\r\nagain  ")+")");
@@ -881,12 +1011,12 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
         void Check(string name, bool pass) { results.Add(new { name = "idle browser: " + name, pass }); if (!pass) throw new Exception(name); }
         const string signedInPage = """
             <button data-testid="accounts-profile-button" aria-controls="profile-menu" onpointerdown="document.getElementById('profile-menu').hidden=false">Account</button>
-            <main><div id="profile-menu" hidden><button onclick="location.assign('/confirm')">Log out</button></div></main>
+            <main><div id="profile-menu" hidden><button data-testid="log-out-menu-item" onclick="location.assign('/confirm')">Abmelden</button></div></main>
             <div id="prompt-textarea" contenteditable="true"></div>
             """;
         const string confirmation = """
-            <div role="dialog"><h2>Log out of ChatGPT?</h2><button onclick="history.back()">Cancel</button>
-            <button onclick="location.assign('/end-current')">Log out</button></div>
+            <div role="dialog" data-testid="logout-confirm-dialog"><h2>確認</h2><button data-testid="logout-cancel-button" onclick="history.back()">Cancel</button>
+            <button data-testid="logout-confirm-button" onclick="location.assign('/end-current')">تسجيل الخروج</button></div>
             """;
         const string guestPage = "<button data-testid='login-button'>Log in</button>";
         bool serverSignedIn = true, rejectLogout = true, confirmLogout = true;
@@ -903,7 +1033,7 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                     {
                         case "/":
                             homeRequests++;
-                            html = verification ? "<title>Just a moment</title>" : !serverSignedIn ? guestPage :
+                            html = verification ? "<div id='challenge-stage'>يرجى التحقق</div>" : !serverSignedIn ? guestPage :
                                 missingMenu ? "<button data-testid='profile-button'>Profile</button>" :
                                 confirmLogout ? signedInPage : signedInPage.Replace("/confirm", "/end-current");
                             break;
@@ -913,7 +1043,7 @@ document.querySelector('[data-testid=send-button]').onclick=()=>{window.clicks++
                             break;
                         case "/confirm":
                             html = multipleAccounts ? confirmation.Replace("Cancel</button>",
-                                "Cancel</button><button onclick=\"location.assign('/end-all')\">Log out of all accounts</button>") : confirmation;
+                                "Cancel</button><button data-testid=\"logout-all-accounts\" onclick=\"location.assign('/end-all')\">Log out of all accounts</button>") : confirmation;
                             break;
                         case "/end-all": globalLogouts++; break;
                         case "/end-current":

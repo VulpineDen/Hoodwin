@@ -7,6 +7,8 @@ using System.Runtime.InteropServices;
 
 internal sealed partial class ChatOverlay : W.Window
 {
+    static readonly TimeSpan RestartNoticeDuration = TimeSpan.FromSeconds(12);
+    readonly System.Windows.Threading.DispatcherTimer restartNoticeTimer = new() { Interval = RestartNoticeDuration };
     static readonly W.Thickness RenderOptionMargin = new(0, 8, 0, 0);
     static readonly W.Thickness StatusMargin = new(0, 12, 0, 10);
     static readonly W.Thickness ComposerPadding = new(10);
@@ -124,6 +126,7 @@ internal sealed partial class ChatOverlay : W.Window
         header.Children.Add(dragHeader); root.Children.Add(header);
         BindPlacementDrag(dragHeader, resizing: false);
         BindPlacementDrag(heightGrip, resizing: true);
+        restartNoticeTimer.Tick += (_, _) => DismissRestartNotice();
         IsVisibleChanged += (_, _) => {
             if (!IsVisible) {
                 CancelPlacementDrag(); presentationVersion++;
@@ -131,7 +134,8 @@ internal sealed partial class ChatOverlay : W.Window
                 if (preparingNativeShow && Handle != IntPtr.Zero) Native.RemovePresentationClip(Handle, redraw: false);
                 preparingNativeShow = false; focusAfterPreparation = false;
                 if (!refreshingText && history.HoldingTextPresentation) history.EndTextPresentation();
-            }
+                if (!refreshingText) DismissRestartNotice();
+            } else Render();
         };
         C.Grid.SetRow(history, 1); root.Children.Add(history);
         const int statusFontSizeDip = 12;
@@ -191,7 +195,7 @@ internal sealed partial class ChatOverlay : W.Window
         controller.Changed += Render;
         controller.TextRenderChanging += history.FinishTextInteraction;
         if (controller.Conversation != null) controller.Conversation.Changed += Render;
-        Closed += (_, _) => { attachmentClosed = true; ClearAttachment(); controller.Changed -= Render; controller.TextRenderChanging -= history.FinishTextInteraction; if (controller.Conversation != null) controller.Conversation.Changed -= Render; };
+        Closed += (_, _) => { attachmentClosed = true; restartNoticeTimer.Stop(); ClearAttachment(); controller.Changed -= Render; controller.TextRenderChanging -= history.FinishTextInteraction; if (controller.Conversation != null) controller.Conversation.Changed -= Render; };
         System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(this);
         Render();
     }
@@ -322,8 +326,20 @@ internal sealed partial class ChatOverlay : W.Window
         if (conversation?.Buffer.BlockingNotice is { } storageNotice) status.Text += "\n" + storageNotice;
         if (conversation?.SessionHistory.ArchiveNotice is { } archiveNotice) status.Text += "\n" + UiLanguage.Format("MessageDetail", archiveNotice, UiLanguage.Get("ArchiveRetry"));
         historyRetry.Visibility = conversation?.Buffer.Notice != null ? W.Visibility.Visible : W.Visibility.Collapsed;
-        if (conversation?.RestartNotice is { } notice) status.Text += "\n" + notice;
+        if (conversation?.RestartNotice is { } notice)
+        {
+            status.Text += "\n" + notice;
+            if (IsVisible && !restartNoticeTimer.IsEnabled) restartNoticeTimer.Start();
+        }
+        else restartNoticeTimer.Stop();
         RenderAttachment();
+    }
+
+    void DismissRestartNotice()
+    {
+        if (!restartNoticeTimer.IsEnabled) return;
+        restartNoticeTimer.Stop();
+        controller.Conversation?.DismissRestartNotice();
     }
 }
 

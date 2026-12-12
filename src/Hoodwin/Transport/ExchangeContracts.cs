@@ -31,6 +31,11 @@ internal sealed record ServiceReceipt(string ConversationId, string MessageId, s
 internal enum ServicePhase { Preparing, WaitingForSend, Sending, ConfirmingSubmission, WaitingForResponse, Recovering }
 internal sealed record ServiceProgress(string Kind, ServicePhase Phase);
 internal sealed class ServiceResponseException(string message) : IOException(message);
+internal sealed class UnsentImageException : IOException
+{
+    internal static UnsentImageException For(UiMessage detail) => new(UiMessage.Resource("NotSentPrefix", detail));
+    UnsentImageException(UiMessage notice) : base(notice.ToString()) => notice.AttachTo(this);
+}
 internal enum OrdinaryTurnFailure { ReplyUnconfirmed, GenerationInProgress, ObservationInterrupted, ReplyInterrupted, ImageUnsupported, CancelledBeforeSend, ModelUnavailable, DraftTooLarge }
 internal sealed class OrdinaryTurnException : IOException
 {

@@ -9,6 +9,7 @@ internal static class ScrollSelfTest
         await RestoredHistoryAsync(directory, check);
         if (Environment.GetCommandLineArgs().Contains("--native-session")) return;
         await StreamScrollFrames.RunAsync(directory, check);
+        await OpenClawStreamPresentationChecks.RunAsync(directory, check);
         await ShortHistoryPagesAsync(directory, check);
         void Check(string name, bool pass) => check("auto-scroll: " + name, pass);
         const string chatId = "12345678-1234-1234-1234-123456789abc";

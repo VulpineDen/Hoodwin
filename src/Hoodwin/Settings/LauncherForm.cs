@@ -84,11 +84,12 @@ internal sealed partial class LauncherForm : HoodwinForm
     }
 
     internal void OpenLauncher() { hiddenForHandshake = false; Show(); WindowState = FormWindowState.Normal; Activate(); }
-    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning)
+    internal void ConnectTray(Action notifyReady, Action<string> notifyAttention, Action notifyStillRunning, Action<string> notifySlowHandshake)
     {
         ConnectionState lastState = controller.State;
         controller.ReadyForAttachment += OnReady;
         controller.ConnectionVerified += FinishHandshake;
+        controller.SlowHandshake += OnSlowHandshake;
         controller.Changed += OnStateChanged;
         StartupFailed += notifyAttention;
         FormClosing += OnClose;
@@ -96,6 +97,7 @@ internal sealed partial class LauncherForm : HoodwinForm
         {
             controller.ReadyForAttachment -= OnReady;
             controller.ConnectionVerified -= FinishHandshake;
+            controller.SlowHandshake -= OnSlowHandshake;
             controller.Changed -= OnStateChanged;
             StartupFailed -= notifyAttention;
             FormClosing -= OnClose;
@@ -111,6 +113,10 @@ internal sealed partial class LauncherForm : HoodwinForm
             }
         }
         void FinishHandshake() => hiddenForHandshake = false;
+        void OnSlowHandshake(UiMessage warning)
+        {
+            if (!Visible || WindowState == FormWindowState.Minimized) notifySlowHandshake(warning.ToString());
+        }
         void OnStateChanged()
         {
             var previous = lastState;

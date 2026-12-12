@@ -115,6 +115,9 @@ internal static class Stage5SelfTest
             Check("failed recovery preserves the original unsent image receipt without uploading",
                 restoredUnsent.Pending?.Id == originalReceipt && restoredUnsent.RestartNotice?.Contains("unsent screenshot") == true &&
                 restarted.LastRecoveryRecord == null && restarted.CanStopWaiting && browser.UserCalls == preparationCalls);
+            restoredUnsent.DismissRestartNotice();
+            Check("clearing the one-time restart notice leaves the unsent receipt intact",
+                restoredUnsent.RestartNotice == null && restoredUnsent.Pending?.Id == originalReceipt);
             File.Delete(records);
             await restarted.StopWaitingAsync();
             using var evidence = JsonDocument.Parse(File.ReadAllText(restarted.LastRecoveryRecord!));
@@ -154,12 +157,24 @@ internal static class Stage5SelfTest
             browser.Services == 0 && connection.Services == services + 1 && conversation.Pending == null && !restored.History.Single().Complete && !controller.GameReady && controller.LastRecoveryRecord != null);
         await controller.AttachAsync(processes.Process);
 
-        Check("physical bounds support negative monitor coordinates", ScreenshotCapture.ValidBounds(new(-1920, 0, 1920, 1080), [new(-1920, 0, 1920, 1080)]));
-        Check("zero, offscreen, oversized and monitor-gap clients are rejected", !ScreenshotCapture.ValidBounds(new(0, 0, 0, 100), [new(0, 0, 1920, 1080)]) &&
-            !ScreenshotCapture.ValidBounds(new(-1, 0, 800, 600), [new(0, 0, 1920, 1080)]) &&
-            !ScreenshotCapture.ValidBounds(new(0, 0, 10000, 10000), [new(0, 0, 10000, 10000)]) &&
-            !ScreenshotCapture.ValidBounds(new(0, 0, 2000, 500), [new(0, 0, 900, 1080), new(1000, 0, 1000, 1080)]));
-        Check("mixed-monitor bounds use physical pixels without rescaling", ScreenshotCapture.ValidBounds(new(-300, 50, 1000, 700), [new(-1920, 0, 1920, 1080), new(0, 0, 2560, 1440)]));
+        Check("physical bounds support negative monitor coordinates",
+            ScreenshotCapture.VisibleBounds(new(-1920, 0, 1920, 1080), [new(-1920, 0, 1920, 1080)]) == new Rectangle(-1920, 0, 1920, 1080));
+        Check("partly offscreen clients use their exact visible area and fully offscreen clients have no capture area",
+            ScreenshotCapture.VisibleBounds(new(1, 31, 2560, 1369), [new(0, 0, 2560, 1440)]) == new Rectangle(1, 31, 2559, 1369) &&
+            ScreenshotCapture.VisibleBounds(new(-200, 0, 100, 100), [new(0, 0, 1920, 1080)]).IsEmpty &&
+            ScreenshotCapture.VisibleBounds(new(0, 0, 0, 100), [new(0, 0, 1920, 1080)]).IsEmpty);
+        Check("contiguous monitors preserve physical pixels and gaps select the largest visible intersection",
+            ScreenshotCapture.VisibleBounds(new(-300, 50, 1000, 700), [new(-1920, 0, 1920, 1080), new(0, 0, 2560, 1440)]) == new Rectangle(-300, 50, 1000, 700) &&
+            ScreenshotCapture.VisibleBounds(new(0, 0, 2000, 500), [new(0, 0, 900, 1080), new(1000, 0, 1000, 1080)]) == new Rectangle(1000, 0, 1000, 500));
+        Check("visible Windows taskbars clip the corresponding edge without affecting unobstructed fullscreen geometry",
+            ScreenshotCapture.VisibleBounds(new(124, 238, 2560, 1369), [new(0, 0, 2560, 1440)], [new(0, 1392, 2560, 48)]) ==
+                new Rectangle(124, 238, 2436, 1154) &&
+            ScreenshotCapture.VisibleBounds(new(-200, 80, 600, 700), [new(0, 0, 1920, 1080)], [new(0, 0, 48, 1080)]) ==
+                new Rectangle(48, 80, 352, 700) &&
+            ScreenshotCapture.VisibleBounds(new(0, 0, 2560, 1440), [new(0, 0, 2560, 1440)]) == new Rectangle(0, 0, 2560, 1440));
+        var croppedWindow = new ScreenshotGeometry(new(-20, -8, 800, 600), new(0, 0, 780, 592));
+        Check("window capture maps the visible Alt+T preview to the original source pixels",
+            croppedWindow.VisibleInSource(croppedWindow.Client) == new Rectangle(20, 8, 780, 592));
 
         controller.SetHotkeys(new(7, (int)Keys.F18), new(7, (int)Keys.F19), false, screenshot: new(7, (int)Keys.F20));
         Check("third hotkey persists", store.Load().ScreenshotHotkey == new HotkeySpec(7, (int)Keys.F20));
@@ -192,9 +207,6 @@ internal static class Stage5SelfTest
         var shield = Field<GameInputShield>("inputShield");
         void OutsideClick() => shield.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
             { RoutedEvent = System.Windows.Input.Mouse.PreviewMouseUpEvent });
-        void Escape() => preview.RaiseEvent(new System.Windows.Input.KeyEventArgs(
-            System.Windows.Input.Keyboard.PrimaryDevice, System.Windows.PresentationSource.FromVisual(preview), 0, System.Windows.Input.Key.Escape)
-            { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
         await FixtureForeground.ShowAndActivateAsync(game);
         var target = new AttachedWindow(game.Handle, processes.Process);
         Check($"synthetic target ready (valid={target.Valid(processes)}, visible={Native.IsWindowVisible(game.Handle)}, iconic={Native.IsIconic(game.Handle)}, foregroundPid={Native.ProcessId(Native.GetForegroundWindow())}, fixturePid={Environment.ProcessId})",
@@ -212,6 +224,12 @@ internal static class Stage5SelfTest
             var composited = ScreenshotCapture.CaptureSdrSource(target, processes, diagnostic.Record).Render(false);
             using (var decoded = new Bitmap(new MemoryStream(composited.Bytes)))
                 Check("foreground capture includes an opaque overlay inside the game bounds", decoded.GetPixel(40, 40).ToArgb() == Color.Orange.ToArgb() && decoded.GetPixel(10, 10).ToArgb() == Color.MidnightBlue.ToArgb());
+            var geometry = ScreenshotCapture.ReadGeometry(game.Handle)!.Value;
+            var capturedWindow = await Task.Run(() => ScreenshotCapture.CaptureSource(target, processes, geometry, true, null));
+            using (var decoded = new Bitmap(new MemoryStream(capturedWindow.Render(false).Bytes)))
+                Check("Windows Graphics Capture omits the independent foreground overlay",
+                    decoded.Size == geometry.Client.Size && decoded.GetPixel(10, 10).B > decoded.GetPixel(10, 10).R &&
+                    decoded.GetPixel(40, 40).ToArgb() == decoded.GetPixel(10, 10).ToArgb());
             obstruction.Opacity = 0.5; obstruction.Refresh();
             composited = ScreenshotCapture.CaptureSdrSource(target, processes).Render(false);
             using (var decoded = new Bitmap(new MemoryStream(composited.Bytes)))
@@ -236,6 +254,62 @@ internal static class Stage5SelfTest
             File.WriteAllText(rotationPath, new string('x', (int)CaptureDiagnostics.MaxLogBytes));
             var rotation = new CaptureDiagnostics(rotationPath, target, () => []); rotation.Record("fixture-rotation");
             Check("diagnostics rotate within the private size bound", rotation.LastWriteSucceeded && File.Exists(rotationPath + ".previous") && new FileInfo(rotationPath).Length < CaptureDiagnostics.MaxLogBytes);
+        }
+        var originalLocation = game.Location;
+        var screenBounds = Screen.FromHandle(game.Handle).Bounds;
+        var bottomTaskbar = TaskbarBounds.Above(game.Handle).FirstOrDefault(bar =>
+            bar.Left <= screenBounds.Left && bar.Right >= screenBounds.Right &&
+            bar.Top > screenBounds.Top && bar.Top < screenBounds.Bottom && bar.Bottom >= screenBounds.Bottom);
+        if (!bottomTaskbar.IsEmpty) {
+            try {
+                game.Top = bottomTaskbar.Top - game.Height / 2;
+                await FixtureForeground.ActivateExternalAsync(game.Handle);
+                var geometry = ScreenshotCapture.ReadGeometry(game.Handle)!.Value;
+                var desktop = await Task.Run(() => ScreenshotCapture.CaptureSource(target, processes, geometry, false, null));
+                using var captured = new Bitmap(new MemoryStream(desktop.Render(false).Bytes));
+                Check("desktop mode clips the real Windows taskbar before capturing pixels",
+                    geometry.Client.Bottom > screenBounds.Bottom && geometry.Visible.Bottom == bottomTaskbar.Top &&
+                    captured.Size == geometry.Visible.Size);
+            } finally { game.Location = originalLocation; }
+        }
+        const int OverhangPixels = 40;
+        PaintEventHandler paintOffscreenEdge = (_, e) => e.Graphics.FillRectangle(Brushes.Lime,
+            game.ClientSize.Width - OverhangPixels, 0, OverhangPixels, game.ClientSize.Height);
+        game.Paint += paintOffscreenEdge;
+        try {
+            var monitor = Screen.FromHandle(game.Handle).Bounds;
+            game.Refresh();
+            ScreenshotCapture.DwmFlush();
+            game.Left = monitor.Right - game.Width + OverhangPixels;
+            await FixtureForeground.ActivateExternalAsync(game.Handle);
+            game.Refresh();
+            var geometry = ScreenshotCapture.ReadGeometry(game.Handle)!.Value;
+            var visible = await Task.Run(() => ScreenshotCapture.CaptureSource(target, processes, geometry, false, null));
+            var entire = await Task.Run(() => ScreenshotCapture.CaptureSource(target, processes, geometry, true, null));
+            using var clippedImage = new Bitmap(new MemoryStream(visible.Render(false).Bytes));
+            using var windowImage = new Bitmap(new MemoryStream(entire.Render(false).Bytes));
+            var offscreenPixel = windowImage.GetPixel(windowImage.Width - 2, windowImage.Height / 2);
+            Check($"display capture clips an offscreen edge while window capture retains the full client dimensions and painted edge (captured {offscreenPixel})",
+                geometry.Visible.Width == geometry.Client.Width - OverhangPixels && clippedImage.Size == geometry.Visible.Size &&
+                windowImage.Size == geometry.Client.Size && offscreenPixel.G > offscreenPixel.R && offscreenPixel.G > offscreenPixel.B);
+            foreach (bool windowCapture in new[] { false, true }) {
+                await FixtureForeground.ActivateExternalAsync(game.Handle);
+                var operation = new CaptureOperation(target, processes, () => true);
+                var diagnostic = new CaptureDiagnostics(captureLog, target, () => []);
+                var region = operation.CaptureAsync(null, Chat, region: true, correction: false,
+                    RegionSelection.DefaultDimmingPercent, windowCapture, diagnostic);
+                for (int attempt = 0; attempt < 120 && operation.Selector == null && !region.IsCompleted; attempt++)
+                    await Task.Delay(50);
+                bool visibleSelection = operation.Selector is { IsVisible: true } selector && selector.CaptureBounds == geometry.Visible;
+                operation.Cancel();
+                var draft = await region.WaitAsync(TimeSpan.FromSeconds(6));
+                Check($"Alt+T fits its selector to the visible area and cancels in {(windowCapture ? "window" : "display")} mode",
+                    visibleSelection && draft == null);
+            }
+        } finally {
+            game.Paint -= paintOffscreenEdge;
+            game.Location = originalLocation;
+            game.Refresh();
         }
         Native.SetForegroundWindow(game.Handle);
         typeof(OverlayController).GetField("target", flags)!.SetValue(owner, target); Call("TrackVisibility");
@@ -293,8 +367,28 @@ internal static class Stage5SelfTest
         Check("preview keeps task-switcher exclusion and input after reopening", (Native.GetWindowLong(preview.Handle, -20) & (0x80 | 0x40000)) == 0x80 && preview.IsKeyboardFocusWithin);
         owner.ImageCommand("CancelDraft");
         Check("Cancel before Send releases preview without transport activity", !preview.IsVisible && browser.Sends == sends && owner.ImageField<ScreenshotDraft?>("screenshot") == null);
-        await Open(); Escape();
-        Check("Escape before Send releases capture without transport activity", !preview.IsVisible && owner.ImageField<ScreenshotDraft?>("screenshot") == null && browser.Sends == sends && conversation.Pending == null && Native.GetForegroundWindow() == game.Handle);
+        await Open();
+        System.Windows.Input.Keyboard.ClearFocus();
+        var sentEscape = Native.SendEscape(preview.Handle);
+        for (int attempt = 0; attempt < 50 && preview.IsVisible; attempt++) await Task.Delay(10);
+        Check($"one native Escape closes the preview before Send (sent={sentEscape}, visible={preview.IsVisible}, focused={preview.IsKeyboardFocusWithin})",
+            sentEscape && !preview.IsVisible && owner.ImageField<ScreenshotDraft?>("screenshot") == null &&
+            browser.Sends == sends && conversation.Pending == null && Native.GetForegroundWindow() == game.Handle);
+        await Open();
+        int peerEscape = 0, gameEscape = 0, gameEscapeUp = 0;
+        other.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) peerEscape++; };
+        game.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) gameEscape++; };
+        game.KeyUp += (_, e) => { if (e.KeyCode == Keys.Escape) gameEscapeUp++; };
+        Native.SetForegroundWindow(other.Handle); Call("TrackVisibility");
+        var sentPeerEscape = Native.SendEscape(other.Handle);
+        for (int attempt = 0; attempt < 50 && peerEscape == 0; attempt++) await Task.Delay(10);
+        Check("a visible preview leaves another foreground window's Escape alone", sentPeerEscape && peerEscape == 1 && preview.IsVisible);
+        Native.SetForegroundWindow(game.Handle); Call("TrackVisibility");
+        var sentGameEscape = Native.SendEscape(game.Handle);
+        for (int attempt = 0; attempt < 50 && preview.IsVisible; attempt++) await Task.Delay(10);
+        Check("one Escape dismisses the visible screenshot even when keyboard focus stayed with the game",
+            sentGameEscape && gameEscape == 0 && gameEscapeUp == 0 && !preview.IsVisible && owner.ImageField<ScreenshotDraft?>("screenshot") == null &&
+            browser.Sends == sends && conversation.Pending == null && Native.GetForegroundWindow() == game.Handle);
         int afterEscape = captures; await Open();
         Check("capture after Escape creates a fresh draft", captures == afterEscape + 1 && !ReferenceEquals(firstDraft, owner.ImageField<ScreenshotDraft>("screenshot")));
         Check("modified Enter cannot send or attach from preview", preview.HandleKey(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control) &&

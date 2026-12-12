@@ -52,6 +52,7 @@ public partial class PreferencesView : W.UserControl
         ConnectSwitch(OverlayEnabled, controller.SaveOverlayEnabled, GeneralMessage);
         ConnectSwitch(Experimental, value => controller.SetExperimentalTextRender(value), GeneralMessage);
         ConnectSwitch(MinimizeReady, controller.SetMinimizeToTrayWhenReady, GeneralMessage);
+        ConnectSwitch(UseWindowsGraphicsCapture, controller.SetUseWindowsGraphicsCapture, GeneralMessage);
         ConnectSwitch(CompressImages, controller.SetCompressImagesBeforeSending, CompressionMessage);
         ConnectSwitch(AutoScroll, controller.SetChatAutoScroll, OverlayMessage);
         ConnectSwitch(AnimatePopup, controller.SetAnimateResponsePopup, OverlayMessage);
@@ -60,6 +61,8 @@ public partial class PreferencesView : W.UserControl
         ConnectSwitch(HidePrefix, controller.SetHideGamePrefix, OverlayMessage);
         ConnectSwitch(Hdr, controller.SetHdrCorrection, OverlayMessage);
         ConnectSwitch(Timing, controller.SetDebugTiming, DebugMessage);
+        ConnectSwitch(ChatGptHandshakeDiagnostics, controller.SetDebugChatGptHandshake, DebugMessage);
+        ConnectSwitch(ChatGptDomDiagnostics, controller.SetDebugChatGptDom, DebugMessage);
         ConnectSwitch(EscapeGame, value => controller.SetHotkeys(controller.Settings.AttachHotkey, controller.Settings.ChatHotkey, value), OverlayMessage);
         void AddPosition(ResponsePopupPosition position)
         {
@@ -238,6 +241,7 @@ public partial class PreferencesView : W.UserControl
         Experimental.IsEnabled = controller.CanChangeTextRender;
         MinimizeReady.IsChecked = settings.MinimizeToTrayWhenReady;
         CompressImages.IsChecked = settings.CompressImagesBeforeSending;
+        UseWindowsGraphicsCapture.IsChecked = settings.UseWindowsGraphicsCapture;
         Hdr.IsChecked = settings.HdrCorrectionEnabled;
         AutoScroll.IsChecked = settings.ChatAutoScrollEnabled;
         AnimatePopup.IsChecked = settings.AnimateResponsePopup;
@@ -247,6 +251,8 @@ public partial class PreferencesView : W.UserControl
         HidePrefix.IsChecked = settings.HideGamePrefix;
         GameStatus.Text = controller.Games?.Status ?? UiLanguage.Get("NoTarget");
         Timing.IsChecked = settings.DebugStartupTimingEnabled;
+        ChatGptHandshakeDiagnostics.IsChecked = settings.DebugChatGptHandshakeEnabled;
+        ChatGptDomDiagnostics.IsChecked = settings.DebugChatGptDomEnabled;
         TimingStatus.Text = Timing.IsChecked == true ? UiLanguage.Get("TimingEnabled") : UiLanguage.Get("TimingDisabled");
         SaveHistory.IsChecked = settings.SaveHistoryEnabled;
         var conversation = controller.Conversation;

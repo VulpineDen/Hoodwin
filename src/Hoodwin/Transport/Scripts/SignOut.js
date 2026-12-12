@@ -1,58 +1,69 @@
 (action => {
   const site = location.origin === 'https://chatgpt.com';
   if (!site && location.origin !== 'https://auth.openai.com') return 'waiting';
-  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
-  const controls = (selector, root = document) => [...root.querySelectorAll(selector)].filter(visible);
-  const first = selector => controls(selector)[0];
-  const label = node => (node.getAttribute('aria-label') || node.innerText || '').trim();
-  const logout = /^(log\s?out|sign out|выйти)$/i;
-  const enabled = node => !node.disabled && node.getAttribute('aria-disabled') !== 'true';
-  const page = location.pathname;
-  if (first('#challenge-stage, #challenge-running, iframe[src*="challenges.cloudflare.com"]') ||
-      /just a moment|verify you are human/i.test(document.title)) return 'verification';
+  const { visible, enabled, matching, unique, inUi } = dom;
+  const page = location.pathname.replace(/\/$/, '') || '/';
+  const logoutPaths = site ? ['/auth/logout'] : ['/logout', '/log-out'];
+  const logoutId = '[data-testid="log-out-menu-item"], [data-testid="logout-menu-item"], [data-testid="log-out-menuitem"]';
+  const confirmButton = '[data-testid="logout-confirm-button"], [data-testid="log-out-confirm-button"]';
+  const confirmDialog = '[data-testid="logout-confirm-dialog"], [data-testid="log-out-confirm-dialog"]';
+  const dismiss = '[data-testid="logout-cancel-button"], [data-testid="log-out-cancel-button"], button[formmethod="dialog"]';
+  const alternateScope = '[name="all"], [name="scope"], [name="all_accounts"], [name="all_sessions"]';
+  const modal = '[role="alertdialog"], [role="dialog"], dialog[open]';
+  const first = selector => matching(document, selector)[0];
+  if (dom.challenge()) return 'verification';
   if (/(?:^|\/)error(?:\/|$)/.test(page)) return 'error';
-  const loginPage = site ? /^\/auth\/login\/?$/.test(page) : /^\/(?:log-in|login|u\/login\/identifier)(?:\/|$)/.test(page);
+  const loginPage = site ? page === '/auth/login' : ['/log-in', '/login', '/u/login/identifier'].includes(page);
   if (loginPage && first('input[type="email"], input[autocomplete~="username"]')) return 'guest';
-  const profile = site && first('[data-testid="accounts-profile-button"], [data-testid="profile-button"], button[aria-label="Open profile menu"], button[aria-label="Открыть меню профиля"]');
-  if (site && page === '/' && !profile) {
-    if (first('[data-testid="login-button"], [data-testid="signup-button"], a[href^="/auth/login"], a[href="https://chatgpt.com/auth/login"]')) return 'guest';
-    const guestHeader = controls('header, [role="banner"], nav').some(region =>
-      !region.closest('aside, [data-testid*="sidebar"], [data-message-author-role], article') && !region.querySelector('a[href^="/c/"]') &&
-      controls('button, [role="button"], a[href="/auth/login"], a[href="/auth/signup"]', region)
-        .some(node => /^(log in|sign in|sign up|войти|зарегистрироваться)$/i.test(label(node))));
-    if (guestHeader) return 'guest';
-  }
+  const profile = site ? dom.accountControl() : null;
+  if (site && page === '/' && !profile && (dom.guestControl() || dom.guestComposer())) return 'guest';
 
   if (action === 'confirm') {
-    const logoutPage = /\/(?:logout|log-out)\/?$/.test(page) && !profile && !first('#prompt-textarea, [data-message-author-role]');
-    const dialog = first('[role="alertdialog"], [role="dialog"], dialog[open]') ||
-      (logoutPage && (first('main, form') || document.body));
-    if (dialog) {
-      const buttons = controls('button, [role="button"], input[type="submit"]', dialog);
-      const name = node => label(node) || node.value || '';
-      const submit = buttons.filter(node => logout.test(name(node)));
-      // Only a plain current-session confirmation is automatic. A selection might target another account.
-      if (controls('input:not([type="hidden"]):not([type="submit"]), select, [role="radio"], [role="checkbox"], [role="option"]', dialog).length ||
-          /(?:all|both|other) (?:other )?(accounts|sessions|devices)|everywhere|(?:choose|select) (?:an? |the )?account|всех (?:аккаунт|устройств|сеанс)|все (?:аккаунты|сеансы)|выберите (?:аккаунт|уч[её]тную запись)/i.test(dialog.innerText))
+    const dedicatedPage = logoutPaths.includes(page) && !profile && !first('#prompt-textarea, [data-message-author-role]');
+    const knownDialogs = matching(document, confirmDialog, node => visible(node) && inUi(node));
+    const dialogs = matching(document, modal, node => visible(node) && inUi(node));
+    if (knownDialogs.length > 1 || dialogs.length > 1) return 'unknownConfirmation';
+    const area = knownDialogs[0] || dialogs[0] || (dedicatedPage ? document.body : null);
+    if (area) {
+      if (matching(area, 'input:not([type="hidden"]):not([type="submit"]), select, [role="radio"], [role="checkbox"], [role="option"], [data-testid="logout-all-accounts"], [data-testid="logout-account-picker"]').length)
         return 'accountChoice';
-      if (submit.length === 1 && buttons.every(node => node === submit[0] || /^(cancel|close|back|отмена|закрыть|назад)$/i.test(name(node)))) {
-        if (!enabled(submit[0])) return 'waiting';
-        submit[0].click();
+      const buttons = matching(area, 'button, [role="button"], input[type="submit"]', node => visible(node) && inUi(node));
+      const currentSessionForm = form => {
+        const url = new URL(form.action);
+        return visible(form) && url.origin === location.origin && logoutPaths.includes(url.pathname.replace(/\/$/, '')) &&
+          !url.username && !url.password && !url.search && !url.hash && !form.querySelector(alternateScope);
+      };
+      const formSelector = 'form[method="post"][action]';
+      const matchingForms = matching(area, formSelector, currentSessionForm);
+      if (area.matches(formSelector) && currentSessionForm(area))
+        matchingForms.push(area);
+      const confirm = unique(buttons.filter(node =>
+        ((knownDialogs.length || dedicatedPage) && node.matches(confirmButton)) ||
+        (matchingForms.length === 1 && node.form === matchingForms[0] && node.type === 'submit' && !node.hasAttribute('formaction'))));
+      if (confirm && buttons.every(node => node === confirm || node.matches(dismiss))) {
+        if (!enabled(confirm)) return 'waiting';
+        confirm.click();
         return 'confirmed';
       }
-      if (buttons.length && submit.length) return 'unknownConfirmation';
+      // The logout route can return an empty document and navigate to the guest
+      // home only after its client scripts run. DOM readiness alone is not a dialog.
+      if (buttons.length && (area !== document.body || matchingForms.length)) return 'unknownConfirmation';
     }
   }
   if (!site || page !== '/' || ['confirm', 'observe', 'verify'].includes(action)) return profile ? 'account' : 'waiting';
 
-  // Profile menus can be rendered in a portal or a popover without role="menu".
-  const menu = first('[role="menu"], [data-radix-popper-content-wrapper], [popover]:popover-open') ||
-    (profile && document.getElementById(profile.getAttribute('aria-controls')));
-  const candidates = controls('[role="menuitem"], [data-testid="log-out-menu-item"], [data-testid="logout-menu-item"], [data-testid="log-out-menuitem"], a[href="/auth/logout"]');
-  if (menu) candidates.push(...controls('button, a, [role="button"]', menu));
-  const item = candidates.find(node => !node.closest('[data-message-author-role], article, [data-turn-key]') &&
-    enabled(node) && logout.test(label(node)));
-  if (item) { item.click(); return 'logoutSelected'; }
+  // Prefer the menu identified by the profile trigger. A unique visible menu
+  // also supports known profile controls whose popover has no ARIA relationship.
+  const menuId = profile?.getAttribute('aria-controls');
+  const controlled = menuId ? document.getElementById(menuId) : null;
+  const menu = visible(controlled) ? controlled : unique(matching(document,
+    '[role="menu"], [popover]:popover-open', node => visible(node) && inUi(node)));
+  if (profile && menu) {
+    const item = unique(matching(menu, logoutId + ', a[href]',
+      node => visible(node) && enabled(node) && inUi(node) &&
+        (node.matches('a[href]') ? dom.authLink(node, logoutPaths) : node.matches(logoutId))));
+    if (item) { item.click(); return 'logoutSelected'; }
+  }
   if (profile && enabled(profile) && profile.getAttribute('aria-expanded') !== 'true') {
     if (action === 'openMenu') { profile.click(); return 'menuPressed'; }
     if (action === 'activateMenu') {

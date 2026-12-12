@@ -52,6 +52,9 @@
                 <TextBlock Text="{loc:Loc ColourEmojiHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <CheckBox x:Name="MinimizeReady" Content="{loc:Loc MinimizeTray}" AutomationProperties.Name="{loc:Loc MinimizeTray}"/>
                 <TextBlock Text="{loc:Loc MinimizeTrayHelp}" Style="{StaticResource IndentedSettingHint}"/>
+                <CheckBox x:Name="UseWindowsGraphicsCapture" Content="{loc:Loc UseWindowsGraphicsCapture}"
+                          AutomationProperties.Name="{loc:Loc UseWindowsGraphicsCapture}"/>
+                <TextBlock Text="{loc:Loc WindowsGraphicsCaptureHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="GeneralMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>
@@ -223,6 +226,12 @@
                 <CheckBox x:Name="Timing" Content="{loc:Loc EnableTiming}" AutomationProperties.Name="{loc:Loc EnableTiming}"/>
                 <TextBlock Text="{loc:Loc TimingHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="TimingStatus" Style="{StaticResource Help}" Margin="0,6,0,0"/>
+                <CheckBox x:Name="ChatGptHandshakeDiagnostics" Margin="0,14,0,0" Content="{loc:Loc EnableChatGptHandshakeDiagnostics}"
+                          AutomationProperties.Name="{loc:Loc EnableChatGptHandshakeDiagnostics}"/>
+                <TextBlock Text="{loc:Loc ChatGptHandshakeDiagnosticsHelp}" Style="{StaticResource IndentedSettingHint}"/>
+                <CheckBox x:Name="ChatGptDomDiagnostics" Margin="0,14,0,0" Content="{loc:Loc EnableChatGptDomDiagnostics}"
+                          AutomationProperties.Name="{loc:Loc EnableChatGptDomDiagnostics}"/>
+                <TextBlock Text="{loc:Loc ChatGptDomDiagnosticsHelp}" Style="{StaticResource IndentedSettingHint}"/>
                 <TextBlock x:Name="DebugMessage" Style="{StaticResource Feedback}" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </GroupBox>

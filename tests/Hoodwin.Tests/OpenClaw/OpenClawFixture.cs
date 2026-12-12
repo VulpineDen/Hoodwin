@@ -17,6 +17,9 @@ internal sealed class OpenClawFixture : IDisposable
     public readonly List<string> Faults = [];
     string? lastRunningSubmission;
     public Func<string, Task>? BeforeReply;
+    public Task? HoldHandshakeReply;
+    public Task? HoldStreamReset, HoldStreamFinal;
+    public string StreamReply = "Owned answer";
     public string Mode = "";
     public const string MediaPath = "/workspace/media/inbound/region 1 & 2.png";
     public byte[] Image = [];
@@ -100,6 +103,7 @@ internal sealed class OpenClawFixture : IDisposable
         var nonce = Guid.NewGuid().ToString("N");
         const long timestamp = 123456789;
         int seq = 0;
+        Func<Task>? afterDescription = null;
         Task Write(object value) => ws.SendAsync(JsonSerializer.SerializeToUtf8Bytes(value).AsMemory(), WebSocketMessageType.Text, true, stopping.Token).AsTask();
         Task Event(string name, object payload) => Write(new { type = "event", @event = name, seq = ++seq, payload });
         await Event("connect.challenge", new { nonce, ts = timestamp });
@@ -162,6 +166,11 @@ internal sealed class OpenClawFixture : IDisposable
                         await Event("session.message", new { sessionKey = key, agentId = agent, runId = "executing-" + lastRunningSubmission,
                             message = new { role = "user", idempotencyKey = "another-client:user" } });
                     await Result(new { session = Sessions.ContainsKey((agent,key)) ? Row(key) : null });
+                    if (afterDescription is { } finish)
+                    {
+                        afterDescription = null;
+                        await finish();
+                    }
                     break;
                 case "sessions.messages.subscribe": await Result(new { subscribed = true, key, agentId = agent }); break;
                 case "artifacts.download":
@@ -217,6 +226,23 @@ internal sealed class OpenClawFixture : IDisposable
                         await Activity("session.tool", execution, "tool", new { phase = "result", toolCallId = "web_search", name = "web_search" });
                     }
                     await Result(new { runId = submission, status = "started" });
+                    if (service && HoldHandshakeReply is { } heldReply)
+                    {
+                        // The client describes the session again after submission before it can observe a reply.
+                        var heldAnswer = HandshakeFixture.Reply(Mode, submission, "Fixture Claw");
+                        afterDescription = async () =>
+                        {
+                            await heldReply.WaitAsync(stopping.Token);
+                            await FinishReplyAsync(heldAnswer);
+                        };
+                        break;
+                    }
+                    if (!service && !intro && Mode is "stream-reset" or "stream-reset-empty-final" or "stream-reset-new-text")
+                    {
+                        string mode = Mode;
+                        afterDescription = () => StreamWithResetAsync(mode);
+                        break;
+                    }
                     if (Mode == "queued-only") break;
                     if (!service && !intro && Mode.EndsWith("-image"))
                     {
@@ -253,10 +279,38 @@ internal sealed class OpenClawFixture : IDisposable
                     if (Mode == "late") await Event("chat", new { runId = lastRunningSubmission, sessionKey = key, agentId = "beta", state = "final", message = new { role = "assistant", content = "Late reply" } });
                     if (Mode == "mixed") { await User(execution, "other-client"); break; }
                     string answer = service ? HandshakeFixture.Reply(Mode, submission, "Fixture Claw") : intro ? "OK" : "Owned answer";
-                    var assistant = new { role = "assistant", content = new[] { new { type = "text", text = answer } }, __openclaw = new { runId = execution } };
-                    await Event("session.message", new { runId = execution, sessionKey = key, agentId = agent, session = Row(key), message = assistant });
-                    await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "final", message = new { role = "assistant", content = Array.Empty<string>() } });
+                    await FinishReplyAsync(answer);
                     break;
+
+                    async Task FinishReplyAsync(string text)
+                    {
+                        await CommitAssistantAsync(text);
+                        await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "final", message = new { role = "assistant", content = Array.Empty<string>() } });
+                    }
+
+                    Task CommitAssistantAsync(string text)
+                    {
+                        var assistant = new { role = "assistant", content = new[] { new { type = "text", text } }, __openclaw = new { runId = execution } };
+                        return Event("session.message", new { runId = execution, sessionKey = key, agentId = agent, session = Row(key), message = assistant });
+                    }
+
+                    async Task StreamWithResetAsync(string mode)
+                    {
+                        string text = StreamReply;
+                        await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "delta", deltaText = text });
+                        await CommitAssistantAsync(text);
+                        if (HoldStreamReset is { } reset) await reset.WaitAsync(stopping.Token);
+                        await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "delta", replace = true,
+                            deltaText = "", message = new { role = "assistant", content = "" } });
+                        if (HoldStreamFinal is { } final) await final.WaitAsync(stopping.Token);
+                        if (mode == "stream-reset-new-text")
+                        {
+                            await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "delta", deltaText = "New" });
+                            await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "delta", deltaText = " answer" });
+                        }
+                        await Event("chat", new { runId = submission, sessionKey = key, agentId = agent, state = "final",
+                            message = mode == "stream-reset" ? new { role = "assistant", content = text } : null });
+                    }
                 default: Faults.Add("Unexpected RPC " + method); await Refuse("INVALID_REQUEST"); break;
             }
         }

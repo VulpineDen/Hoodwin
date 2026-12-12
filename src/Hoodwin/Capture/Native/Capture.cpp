@@ -1,7 +1,14 @@
-// HDR desktop capture and the accepted GF-CAP-001 Windows tone mapper.
+// Desktop and window capture with the accepted GF-CAP-001 Windows tone mapper.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <dxgi1_6.h>
+#include <dwmapi.h>
+#include <roapi.h>
+#include <windows.graphics.capture.interop.h>
+#include <windows.graphics.directx.direct3d11.interop.h>
+#include <winrt/Windows.Foundation.Metadata.h>
+#include <winrt/Windows.Graphics.Capture.h>
+#include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 #include <wrl/client.h>
 #include <cstring>
@@ -93,6 +100,24 @@ static HRESULT Device(const Output& output, ID3D11Device** device, ID3D11DeviceC
     return D3D11CreateDevice(output.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, device, nullptr, context);
 }
+static HRESULT ReadTextureRegion(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture,
+    D3D11_TEXTURE2D_DESC desc, UINT x, UINT y, UINT width, UINT height, void* bytes) {
+    if (x + width > desc.Width || y + height > desc.Height) return E_INVALIDARG;
+    desc.Width = width; desc.Height = height; desc.MipLevels = 1; desc.ArraySize = 1;
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ; desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    auto hr = device->CreateTexture2D(&desc, nullptr, &staging); if (FAILED(hr)) return hr;
+    D3D11_BOX box{ x, y, 0, x + width, y + height, 1 };
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture, 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); if (FAILED(hr)) return hr;
+    const size_t rowBytes = static_cast<size_t>(width) *
+        (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? RgbaHalfBytesPerPixel : BgraBytesPerPixel);
+    CopyMappedRows(bytes, mapped.pData, mapped.RowPitch, rowBytes, height);
+    context->Unmap(staging.Get(), 0);
+    return S_OK;
+}
+
 extern "C" __declspec(dllexport) HRESULT __cdecl ProbeCapture(RECT region, void* bytes, unsigned capacity, Info* info) {
     if (!bytes || !info) return E_POINTER;
     const auto w = region.right - region.left, h = region.bottom - region.top;
@@ -135,23 +160,105 @@ extern "C" __declspec(dllexport) HRESULT __cdecl ProbeCapture(RECT region, void*
     // An HDR output returning 8-bit data is not evidence of preserved HDR.
     if (output.desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 && desc.Format != formats[0]) return DXGI_ERROR_UNSUPPORTED;
     const UINT x = region.left - output.desc.DesktopCoordinates.left, y = region.top - output.desc.DesktopCoordinates.top;
-    if (x + w > desc.Width || y + h > desc.Height) return E_INVALIDARG;
-    desc.Width = w; desc.Height = h; desc.MipLevels = 1; desc.ArraySize = 1;
-    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ; desc.MiscFlags = 0;
-    ComPtr<ID3D11Texture2D> staging;
-    hr = device->CreateTexture2D(&desc, nullptr, &staging); if (FAILED(hr)) return hr;
-    D3D11_BOX box{ x, y, 0, x + static_cast<UINT>(w), y + static_cast<UINT>(h), 1 };
-    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); if (FAILED(hr)) return hr;
-    const size_t rowBytes = static_cast<size_t>(w) * (desc.Format == formats[0] ? RgbaHalfBytesPerPixel : BgraBytesPerPixel);
-    CopyMappedRows(bytes, mapped.pData, mapped.RowPitch, rowBytes, static_cast<unsigned>(h));
-    context->Unmap(staging.Get(), 0);
+    hr = ReadTextureRegion(device.Get(), context.Get(), texture.Get(), desc, x, y, w, h, bytes);
+    if (FAILED(hr)) return hr;
     DXGI_OUTPUT_DESC1 after{};
     hr = output.output->GetDesc1(&after);
     if (FAILED(hr)) return hr;
     if (after.ColorSpace != output.desc.ColorSpace || memcmp(&after.DesktopCoordinates, &output.desc.DesktopCoordinates, sizeof(RECT)) != 0) return DXGI_ERROR_ACCESS_LOST;
     return S_OK;
+}
+
+namespace {
+using namespace winrt::Windows::Graphics::Capture;
+using winrt::Windows::Graphics::SizeInt32;
+using winrt::Windows::Graphics::DirectX::DirectXPixelFormat;
+using winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+using winrt::Windows::Foundation::Metadata::ApiInformation;
+using Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
+
+struct WindowCaptureSession {
+    Direct3D11CaptureFramePool pool{ nullptr };
+    GraphicsCaptureSession session{ nullptr };
+    ~WindowCaptureSession() {
+        try { if (session) session.Close(); } catch (...) {}
+        try { if (pool) pool.Close(); } catch (...) {}
+    }
+};
+
+bool FrameContainsClient(const RECT& frame, const RECT& client, SizeInt32 size) {
+    return frame.right - frame.left == size.Width && frame.bottom - frame.top == size.Height &&
+        client.left >= frame.left && client.top >= frame.top && client.right <= frame.right && client.bottom <= frame.bottom;
+}
+}
+
+extern "C" __declspec(dllexport) HRESULT __cdecl CaptureWindow(HWND window, RECT client, RECT monitor,
+    void* bytes, unsigned capacity, Info* info) {
+    if (!window || !bytes || !info) return E_POINTER;
+    const auto width = client.right - client.left, height = client.bottom - client.top;
+    if (width <= 0 || height <= 0) return E_INVALIDARG;
+    const auto pixels = static_cast<unsigned long long>(width) * height;
+    if (pixels > MaxFramePixels) return E_INVALIDARG;
+    const auto apartment = RoInitialize(RO_INIT_MULTITHREADED);
+    if (FAILED(apartment)) return apartment;
+    struct Apartment { ~Apartment() { RoUninitialize(); } } uninitialize;
+    try {
+        if (!GraphicsCaptureSession::IsSupported()) return DXGI_ERROR_UNSUPPORTED;
+        Output output;
+        winrt::check_hresult(FindOutput(monitor, output));
+        Describe(output, *info);
+        const bool hdr = output.desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        if (pixels * (hdr ? RgbaHalfBytesPerPixel : BgraBytesPerPixel) != capacity) return DXGI_ERROR_ACCESS_LOST;
+        const auto format = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+        info->format = format;
+
+        auto factory = winrt::get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        GraphicsCaptureItem item{ nullptr };
+        winrt::check_hresult(factory->CreateForWindow(window, winrt::guid_of<GraphicsCaptureItem>(), winrt::put_abi(item)));
+        const auto size = item.Size();
+        if (size.Width <= 0 || size.Height <= 0 ||
+            static_cast<unsigned long long>(size.Width) * size.Height > MaxFramePixels) return E_INVALIDARG;
+
+        ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context;
+        winrt::check_hresult(Device(output, &device, &context));
+        ComPtr<IDXGIDevice> dxgi;
+        winrt::check_hresult(device.As(&dxgi));
+        winrt::com_ptr<::IInspectable> inspectable;
+        winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()));
+
+        constexpr int CaptureBufferCount = 1, FrameDeadlineMs = 3000, FramePollMs = 10;
+        WindowCaptureSession capture;
+        capture.pool = Direct3D11CaptureFramePool::CreateFreeThreaded(inspectable.as<IDirect3DDevice>(),
+            static_cast<DirectXPixelFormat>(format), CaptureBufferCount, size);
+        capture.session = capture.pool.CreateCaptureSession(item);
+        if (ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled"))
+            capture.session.IsCursorCaptureEnabled(false);
+        capture.session.StartCapture();
+
+        const auto deadline = GetTickCount64() + FrameDeadlineMs;
+        auto frame = capture.pool.TryGetNextFrame();
+        while (!frame && GetTickCount64() < deadline) {
+            Sleep(FramePollMs);
+            frame = capture.pool.TryGetNextFrame();
+        }
+        if (!frame) return DXGI_ERROR_WAIT_TIMEOUT;
+        const auto content = frame.ContentSize();
+        if (content.Width != size.Width || content.Height != size.Height) return DXGI_ERROR_ACCESS_LOST;
+
+        RECT capturedBounds{};
+        if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &capturedBounds, sizeof(capturedBounds))) ||
+            !FrameContainsClient(capturedBounds, client, content)) {
+            if (!GetWindowRect(window, &capturedBounds) || !FrameContainsClient(capturedBounds, client, content))
+                return DXGI_ERROR_ACCESS_LOST;
+        }
+        ComPtr<ID3D11Texture2D> texture;
+        auto surface = frame.Surface().as<IDirect3DDxgiInterfaceAccess>();
+        winrt::check_hresult(surface->GetInterface(IID_PPV_ARGS(&texture)));
+        D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
+        if (desc.Format != format) return DXGI_ERROR_UNSUPPORTED;
+        return ReadTextureRegion(device.Get(), context.Get(), texture.Get(), desc,
+            client.left - capturedBounds.left, client.top - capturedBounds.top, width, height, bytes);
+    } catch (...) { return winrt::to_hresult(); }
 }
 
 // Direct2D's HDR-to-SDR effect consumes and returns linear scRGB. Output peak

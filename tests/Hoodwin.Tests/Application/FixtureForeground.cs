@@ -73,16 +73,18 @@ internal static class FixtureForeground
         } finally { Cursor.Position = cursor; }
     }
 
-    internal static void AltTabFrom(Form fixture)
+    internal static void AltTabFrom(Form fixture) => AltShortcutFrom(fixture, Keys.Tab);
+
+    internal static void AltShortcutFrom(Form fixture, Keys key)
     {
-        Keys[] modifiers = [Keys.Menu, Keys.ControlKey, Keys.ShiftKey, Keys.LWin, Keys.RWin, Keys.Tab];
+        Keys[] modifiers = [Keys.Menu, Keys.ControlKey, Keys.ShiftKey, Keys.LWin, Keys.RWin, key];
         if (modifiers.Any(key => GetAsyncKeyState((int)key) < 0) || Native.GetForegroundWindow() != fixture.Handle)
-            throw new InvalidOperationException("Alt+Tab requires an idle keyboard and the test window in foreground.");
+            throw new InvalidOperationException("An Alt shortcut requires an idle keyboard and the test window in foreground.");
         const uint keyUp = 2;
         keybd_event((byte)Keys.Menu, 0, 0, 0);
         try {
-            keybd_event((byte)Keys.Tab, 0, 0, 0);
-            keybd_event((byte)Keys.Tab, 0, keyUp, 0);
+            keybd_event((byte)key, 0, 0, 0);
+            keybd_event((byte)key, 0, keyUp, 0);
         } finally { keybd_event((byte)Keys.Menu, 0, keyUp, 0); }
     }
 

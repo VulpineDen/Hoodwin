@@ -15,11 +15,83 @@ internal static class NewChatChecks
     {
         foreach (var fallback in Enum.GetValues<MissingChatPage>())
             await CheckSavedChatAsync(Path.Combine(root, "missing-chat", fallback.ToString()), fallback, check);
+        foreach (var outcome in Enum.GetValues<SlowHandshakeOutcome>())
+            await CheckSlowSavedHandshakeAsync(Path.Combine(root, "slow-handshake", outcome.ToString()), outcome, check);
         foreach (var outcome in Enum.GetValues<Outcome>())
             await RunScenarioAsync(Path.Combine(root, "new-chat", outcome.ToString()), outcome, check);
     }
 
     enum MissingChatPage { ImmediateHome, LateHome, LateErrorPage, HomeBeforeClick, DifferentThread, HomeAfterSend }
+    enum SlowHandshakeOutcome { Success, Cancel, WrongId }
+
+    static async Task CheckSlowSavedHandshakeAsync(string folder, SlowHandshakeOutcome outcome, Action<string, bool> check)
+    {
+        var sends = new List<string>();
+        const string savedThread = """
+            <script>
+            window.holdHandshake = true;
+            if (!main.firstElementChild) main.innerHTML = "<article><div data-message-author-role='user' data-message-id='old'>Earlier turn</div></article>";
+            </script>
+            """;
+        void Configure(CoreWebView2 core)
+        {
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += (_, e) =>
+                e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(Page + savedThread)),
+                    200, "OK", "Content-Type: text/html; charset=utf-8");
+            core.WebMessageReceived += (_, e) => sends.Add(e.TryGetWebMessageAsString());
+        }
+        var profile = new BrowserProfile(Path.Combine(folder, "profile"));
+        var browser = new SetupBrowser(profile, configure: Configure);
+        var gameplay = new SetupBrowser(profile, configure: Configure);
+        var store = new SettingsStore(Path.Combine(folder, "settings.json"));
+        store.Save(new() { ConversationId = Chat, HandshakeTimeoutSeconds = 1, SaveHistoryEnabled = false });
+        var providers = new ProviderCatalog(new ChatGptProvider(browser, gameplay, browser.CreateSibling));
+        var services = new ServiceCoordinator(providers, Path.Combine(folder, "service.json"));
+        using var conversation = new UserConversation(providers, TestProfile.Create(folder));
+        var processes = new Stage3SelfTest.FakeProcesses();
+        using var controller = new SetupController(providers, store, services,
+            new GameSessions(processes, Path.Combine(folder, "games.json")), conversation);
+        var warnings = new List<string>();
+        controller.SlowHandshake += warning => warnings.Add(warning.ToString());
+        var connecting = controller.StartAsync();
+        await OpenClawChecks.Until(() => warnings.Count != 0 || connecting.IsCompleted);
+        check($"ChatGPT {outcome}: the production WebView keeps the acknowledged request and warns once",
+            !connecting.IsCompleted && services.Pending?.MessageId != null && !controller.ConnectionNeedsAttention &&
+            !controller.CanStopWaiting && warnings is [var warning] && warning.Contains("(1 s). Still waiting.") &&
+            sends.SequenceEqual([$"service /c/{Chat}"]));
+        var page = browser.BrowserControl.CoreWebView2;
+        Task? attaching = null;
+        if (outcome != SlowHandshakeOutcome.WrongId)
+        {
+            attaching = controller.AttachAsync(processes.Process);
+            await OpenClawChecks.Until(() => controller.CanSend);
+            await controller.SendTextAsync("queued WebView fixture");
+            check($"ChatGPT {outcome}: the manually queued message stays local during the warning",
+                controller.HasQueuedMessage && sends.SequenceEqual([$"service /c/{Chat}"]));
+        }
+        // The adapter must keep inspecting even after its original submission-only deadline.
+        string replyScript = outcome == SlowHandshakeOutcome.WrongId
+            ? $"finish({JsonSerializer.Serialize("HOODWIN_OK wrong\nHOODWIN_NAME \"Other\"")})" : "finishHandshake()";
+        var delivering = page.ExecuteScriptAsync("const timeNow = Date.now.bind(Date); Date.now = () => timeNow() + 60000; " + replyScript);
+        if (outcome == SlowHandshakeOutcome.Cancel) controller.Cancel();
+        await delivering;
+        await connecting.WaitAsync(TimeSpan.FromSeconds(10));
+        if (attaching != null) await attaching;
+        if (outcome == SlowHandshakeOutcome.Success)
+        {
+            await OpenClawChecks.Until(() => conversation.History.LastOrDefault()?.Complete == true);
+            check("ChatGPT: the valid late acknowledgment dispatches precisely one queued turn",
+                controller.LauncherConnected && !controller.HasQueuedMessage && conversation.History.Single().Failure == null &&
+                sends.SequenceEqual([$"service /c/{Chat}", $"[Hoodwin | game=fixture-game] queued WebView fixture /c/{Chat}"]));
+        }
+        else check($"ChatGPT {outcome}: the late response does not verify a cancelled or invalid check",
+            !controller.LauncherConnected && sends.SequenceEqual([$"service /c/{Chat}"]) &&
+            (outcome == SlowHandshakeOutcome.Cancel || controller.ConnectionNeedsAttention && services.Pending == null));
+        check($"ChatGPT {outcome}: completion removes the warning without a second notification",
+            warnings.Count == 1 && !controller.SettingsStatus.Contains("Still waiting"));
+        await controller.PrepareExitAsync();
+    }
 
     static async Task CheckSavedChatAsync(string folder, MissingChatPage fallback, Action<string, bool> check)
     {
@@ -80,7 +152,7 @@ internal static class NewChatChecks
             await browser.BrowserControl.CoreWebView2.ExecuteScriptAsync(fallback switch {
                 MissingChatPage.LateHome => "history.replaceState(null,'','/')",
                 MissingChatPage.DifferentThread => $"history.replaceState(null,'','/c/{OtherChat}')",
-                _ => "document.body.insertAdjacentHTML('beforeend','<div role=alert>Conversation not found</div>')"
+                _ => "document.body.insertAdjacentHTML('beforeend','<div role=alert>会話が見つかりません</div>')"
             });
         }
         await startup;
@@ -384,7 +456,7 @@ internal static class NewChatChecks
           handshakeId = /^\[Hoodwin service ([a-f0-9]+)\]/.exec(submitted)?.[1];
           chrome.webview.postMessage((handshakeId ? 'service' : submitted) + ' ' + location.pathname);
           if (location.pathname === '/') history.replaceState(null, '', '/c/synthetic-pending');
-          else if (handshakeId && loadedPath === location.pathname) { mountRequest(); finishHandshake(); }
+          else if (handshakeId && loadedPath === location.pathname) { mountRequest(); if (!window.holdHandshake) finishHandshake(); }
           else { mountRequest(); finish('Fixture answer'); }
         };
         </script>

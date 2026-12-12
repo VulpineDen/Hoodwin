@@ -11,7 +11,7 @@ internal sealed partial class SetupController
     UiMessage? _gameError;
     string? _accessibleChat;
     UiMessage handshakeNotice = UiMessage.Resource("NotChecked");
-    public string HandshakeStatus => handshakeNotice.ToString();
+    public string HandshakeStatus => (_handshakeWarning ?? handshakeNotice).ToString();
     public bool ChatPickerOpen => PickerOpen;
     internal event Action? ConnectionVerified;
 

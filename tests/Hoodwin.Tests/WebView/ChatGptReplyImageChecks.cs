@@ -21,6 +21,12 @@ internal static class ChatGptReplyImageChecks
             Requests.Add(uri.AbsoluteUri);
             if (uri.Host != MediaHost || request.Headers.Authorization != null || request.Headers.Contains("Cookie"))
                 throw new InvalidOperationException("Unexpected public image request.");
+            if (!request.Headers.UserAgent.Any(value => value.Product?.Name == "Hoodwin") ||
+                !request.Headers.UserAgent.Any(value => value.Comment == "(https://github.com/VulpineDen/Hoodwin)"))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            if (uri.AbsolutePath == "/redirect.png")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found) {
+                    Headers = { Location = new("/direct.png", UriKind.Relative) } });
             if (uri.AbsolutePath != "/direct.png") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
                 Content = new ByteArrayContent(File.ReadAllBytes(Path.Combine(folder, "direct.png"))) });
@@ -123,6 +129,13 @@ internal static class ChatGptReplyImageChecks
         check("Shared Markdown resolution preserves a native output, ignores code and ordinary links, and respects source order",
             resolved?.Text == markdown && resolved.Images is [{ State: "ready", Width: 18, Height: 14 }, var second] &&
             second == native && server.Requests.Skip(reads).SequenceEqual([$"https://{MediaHost}/direct.png"]));
+
+        reads = server.Requests.Count;
+        await PublicReplyImages.ResolveAsync(new($"![Fox](https://{MediaHost}/redirect.png)", [], true, true),
+            CodexProvider.Local, response => resolved = response, token, client);
+        check("A Codex web image satisfies the Hoodwin User-Agent requirement at both redirect hops",
+            resolved?.Images is [{ State: "ready", Width: 18, Height: 14 }] && server.Requests.Skip(reads)
+                .SequenceEqual([$"https://{MediaHost}/redirect.png", $"https://{MediaHost}/direct.png"]));
 
         var gatewayMessage = JsonSerializer.SerializeToElement(new { role = "assistant", content = new object[] {
             new { type = "text", text = "Gallery\nMEDIA:/workspace/generated-picture.png" },

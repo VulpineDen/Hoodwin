@@ -11,14 +11,19 @@ internal sealed partial class SetupBrowser
         private const int PollIntervalMs = 300;
         private static readonly TimeSpan s_comparisonTimeout = TimeSpan.FromSeconds(8);
         private static readonly TimeSpan s_responseStability = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan s_handshakeAcknowledgementStability = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan s_submissionTimeout = TimeSpan.FromSeconds(30);
         private static readonly TimeSpan s_imageUploadTimeout = TimeSpan.FromSeconds(60);
+        private static readonly TimeSpan s_imageInputSettleTime = TimeSpan.FromSeconds(3);
+        private static readonly TimeSpan s_pageReleaseTimeout = TimeSpan.FromSeconds(1);
 
         private readonly string _operationId = Guid.NewGuid().ToString("N");
         private readonly ResponseMedia _media = new();
         private readonly Stopwatch _elapsed = Stopwatch.StartNew();
         private readonly Stopwatch _sendPhaseElapsed = new();
+        private readonly Stopwatch _imageInputWait = new();
         private readonly Stopwatch _stable = Stopwatch.StartNew();
+        private readonly Stopwatch _acknowledgementStable = new();
         private Stopwatch? _comparisonWait;
         private ServiceRequest _current = request;
         // Missing-chat recovery applies only to a connection opened on a saved thread.
@@ -29,13 +34,20 @@ internal sealed partial class SetupBrowser
         private string? _adapterState;
         private string? _adapterReason;
         private string? _completeKey;
+        private string? _lastAcknowledgement;
+        private bool _completedByAcknowledgement;
         private bool _responseStarted;
         private bool _preparationAttempted;
+        private ChatGptHandshakeTrace.Attempt? _trace;
+        private ChatGptDomTrace.Attempt? _domTrace;
 
         public async Task<ServiceReceipt> RunAsync()
         {
+            bool completed = false;
             try
             {
+                if (_current.Kind == "connection") _trace = host._handshakeTrace?.Begin();
+                _domTrace = host._handshakeTrace?.Dom.Begin(_current.Kind);
                 ServiceReceipt receipt;
                 try
                 {
@@ -49,7 +61,17 @@ internal sealed partial class SetupBrowser
                     await ReleasePageOwnershipAsync();
                 }
                 token.ThrowIfCancellationRequested();
+                if (_trace != null)
+                    _trace.Finish(receipt.AgentName == null ? "rejected" : "verified", _phase,
+                        receipt.AgentName == null ? "invalid_agent_name" : null,
+                        _completedByAcknowledgement ? "stable_acknowledgement" : "site_controls");
+                completed = true;
                 return receipt;
+            }
+            catch (IOException error) when (_current is { Kind: "user", ImageName: not null, MayHaveSent: false, MessageId: null } &&
+                _failureReason != "checkpoint_failed" && !token.IsCancellationRequested)
+            {
+                throw UnsentImageException.For(UiMessage.From(error));
             }
             catch (IOException error) when (error is not OrdinaryTurnException && _current.Kind == "user" &&
                 _current.MayHaveSent && _failureReason != "checkpoint_failed" && !token.IsCancellationRequested)
@@ -60,13 +82,15 @@ internal sealed partial class SetupBrowser
             {
                 var failure = error is OperationCanceledException && deadline?.Expired == true
                     ? new HandshakeTimeoutException(deadline.Duration) : error;
-                LogFailure(failure);
+                string code = LogFailure(failure);
+                _trace?.Finish(code == "cancelled" ? "cancelled" : "failed", _phase, code);
                 if (ReferenceEquals(error, failure))
                 {
                     throw;
                 }
                 throw failure;
             }
+            finally { _domTrace?.Finish(completed ? "completed" : token.IsCancellationRequested ? "cancelled" : "failed"); }
         }
 
         private async Task<ServiceReceipt> PollAsync()
@@ -90,6 +114,8 @@ internal sealed partial class SetupBrowser
                 }
 
                 var content = result.TryGetProperty("text", out _) ? _media.Read(result, false) : null;
+                if (_current.Kind == "connection" && CompleteStableAcknowledgement(result, content) is { } acknowledged)
+                    return acknowledged;
                 if (finishImages != null && content?.Images.Any(i => i.PublicSource != null) == true)
                     content = content with { ReadRenderedImage = ReadRenderedImageAsync };
                 if (_adapterState == "comparison")
@@ -146,6 +172,7 @@ internal sealed partial class SetupBrowser
                 {
                     var payload = JsonSerializer.Serialize(new { action = "release", operationId = _operationId });
                     using var release = CancellationTokenSource.CreateLinkedTokenSource(token, host._browserLifetime.Token);
+                    release.CancelAfter(s_pageReleaseTimeout);
                     await core.ExecuteScriptAsync(BrowserScripts.Service + "(" + payload + ")").WaitAsync(release.Token);
                 }
             }
@@ -155,7 +182,7 @@ internal sealed partial class SetupBrowser
             }
         }
 
-        private async Task<JsonElement> EvaluateAsync(string action, ReceivedImage? renderedImage = null)
+        private async Task<JsonElement> EvaluateAsync(string action, ReceivedImage? renderedImage = null, bool probeImageInput = false)
         {
             token.ThrowIfCancellationRequested();
             if (host._navigationError != null)
@@ -170,8 +197,11 @@ internal sealed partial class SetupBrowser
                 introductionMessageId = _current.IntroductionMessageId,
                 conversationId = _current.ConversationId, messageId = _current.MessageId,
                 kind = _current.Kind, receivedImages = _media.Received,
+                handshakeTrace = _trace?.Enabled == true,
+                domTrace = _domTrace?.Enabled == true, sampleDom = _domTrace?.ShouldSample == true,
                 imageName = _current.ImageName, imageMime = _current.ImageMime ?? "image/png",
-                imageData = action == "prepare" && _current.ImageBytes != null ? Convert.ToBase64String(_current.ImageBytes) : null
+                probeImageInput,
+                imageData = action == "prepare" && !probeImageInput && _current.ImageBytes != null ? Convert.ToBase64String(_current.ImageBytes) : null
             });
             var script = BrowserScripts.Service + "(" + payload + ")";
             var timer = host._timing.Enabled ? Stopwatch.StartNew() : null;
@@ -183,6 +213,9 @@ internal sealed partial class SetupBrowser
             var result = JsonSerializer.Deserialize<JsonElement>(await host.ExecuteAsync(script, token));
             _adapterState = result.GetProperty("state").GetString();
             _adapterReason = result.TryGetProperty("reason", out var reason) ? reason.GetString() : null;
+            if (_trace?.Enabled == true) ObserveHandshake(action, result);
+            _domTrace?.Observe(_adapterState ?? "unknown", result.Member("controlDom"));
+            _domTrace?.ObserveUploadInput(result.Member("uploadInput"));
             // The thread shell and composer can mount before ChatGPT discovers a
             // deleted conversation. Confirm the fallback page before retiring a check.
             if (_checkedChat != null &&
@@ -212,6 +245,24 @@ internal sealed partial class SetupBrowser
                 timer == null ? null : Math.Round(timer.Elapsed.TotalMilliseconds, StartupTiming.ElapsedMillisecondsDecimalPlaces),
                 result.TryGetProperty("scriptMs", out var elapsed) ? elapsed.GetDouble() : null);
             return result;
+        }
+
+        private void ObserveHandshake(string action, JsonElement result)
+        {
+            var details = result.Member("handshake");
+            var textDetected = Flag("textDetected");
+            bool? Flag(string name) => details.Member(name).ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null
+            };
+            _trace!.Observe(new(action, _phase, ConnectionFailureLog.AdapterStateCode(_adapterState),
+                _adapterReason == null ? null : ConnectionFailureLog.AdapterReasonCode(_adapterReason),
+                result.Member("messageId").ValueKind == JsonValueKind.String,
+                Flag("assistantTurnFound"), textDetected, Flag("acknowledgementMatches"),
+                textDetected == true ? AgentIdentity.Parse(result.Field("text")) != null : null,
+                Flag("completionControlsFound"), Flag("generationActive")));
         }
 
         private bool CheckpointBaseline()
@@ -298,6 +349,32 @@ internal sealed partial class SetupBrowser
                 _current.Kind == "user" ? null : AgentIdentity.Parse(content?.Text));
         }
 
+        private ServiceReceipt? CompleteStableAcknowledgement(JsonElement result, ResponseContent? content)
+        {
+            // A stable protocol reply can prove a completed connection check even when
+            // ChatGPT renders no recognized message actions. Ordinary replies still use site controls.
+            if (!result.Flag("handshakeCandidate") || content?.Text is not { } text ||
+                _current is not { ConversationId: { } chat, MessageId: { } message } ||
+                result.Field("conversationId") != chat || result.Field("messageId") != message ||
+                AgentIdentity.Parse(text) is not { } name ||
+                text.Split('\n').Count(line => line.Trim() == "HOODWIN_OK " + _current.Id) != 1)
+            {
+                _lastAcknowledgement = null;
+                _acknowledgementStable.Reset();
+                return null;
+            }
+            if (_lastAcknowledgement != text)
+            {
+                _lastAcknowledgement = text;
+                _acknowledgementStable.Restart();
+            }
+            if (_acknowledgementStable.Elapsed < s_handshakeAcknowledgementStability) return null;
+            token.ThrowIfCancellationRequested();
+            _completedByAcknowledgement = true;
+            host._timing.Mark("exchange_complete", "stable_acknowledgement");
+            return new(chat, message, name);
+        }
+
         private async Task ConfirmOrSendAsync()
         {
             if (_current.MayHaveSent)
@@ -314,11 +391,21 @@ internal sealed partial class SetupBrowser
             }
             bool firstPreparation = !_preparationAttempted;
             _preparationAttempted = true;
-            await EvaluateAsync("prepare");
+            await EvaluateAsync("prepare", probeImageInput: _imageInputWait.IsRunning);
+            if (_adapterState == "image_input_ready") await EvaluateAsync("prepare");
             if (_adapterState == "error")
             {
+                if (_current.Kind == "user" && _current.ImageName != null &&
+                    _adapterReason is "file_input_missing" or "composer_missing" or "composer_form_missing")
+                {
+                    _imageInputWait.Start();
+                    if (_imageInputWait.Elapsed < s_imageInputSettleTime) return;
+                }
                 if (firstPreparation && _current.Kind == "user" && _adapterReason == "generation_in_progress")
                     throw new OrdinaryTurnException(OrdinaryTurnFailure.GenerationInProgress);
+                if (_current is { Kind: "user", ImageName: not null } &&
+                    _adapterReason is "file_input_missing" or "image_upload_failed")
+                    throw Failure("adapter_error", UiMessage.Resource("WebImageAttachmentUnavailable"));
                 var message = _current.Kind == "connection" ? "ExchangeStoppedReason" : "DraftPreservedReason";
                 throw Failure("adapter_error", UiMessage.Resource(message, ConnectionFailureLog.AdapterReasonCode(_adapterReason)));
             }
@@ -327,6 +414,7 @@ internal sealed partial class SetupBrowser
                 Report(ServicePhase.WaitingForSend);
                 return;
             }
+            _imageInputWait.Reset();
             token.ThrowIfCancellationRequested();
             _current = _current with { MayHaveSent = true };
             SaveCheckpoint(_current);
@@ -404,7 +492,7 @@ internal sealed partial class SetupBrowser
             return message.AsException(text => new IOException(text));
         }
 
-        private void LogFailure(Exception error)
+        private string LogFailure(Exception error)
         {
             var code = error is HandshakeTimeoutException ? HandshakeTimeoutException.ReasonCode
                 : host.NeedsRecovery ? "browser_unavailable" : host._navigationErrorCode != null ? "navigation_failed"
@@ -413,6 +501,7 @@ internal sealed partial class SetupBrowser
                 new(code, (_phase ?? ServicePhase.Preparing).ToString(), _current.Id, _current.Kind,
                     _elapsed.ElapsedMilliseconds, _current.MayHaveSent, _current.MessageId != null,
                     _adapterState, _adapterReason, host._browserErrorCode, host._navigationErrorCode));
+            return code;
         }
     }
 }

@@ -5,17 +5,19 @@ internal enum ConnectionState { Starting, Checking, SignInRequired, SessionUnkno
 
 internal sealed partial class SetupController(ProviderCatalog providers, SettingsStore store,
     ServiceCoordinator? services = null, GameSessions? games = null, UserConversation? conversation = null,
-    TimeSpan? handshakeTimeout = null, StartupTiming? startupTiming = null, HoodwinProfile? profile = null) : IDisposable
+    TimeSpan? handshakeTimeout = null, StartupTiming? startupTiming = null, HoodwinProfile? profile = null,
+    ChatGptHandshakeTrace? handshakeTrace = null) : IDisposable
 {
     const int OperationDrainTimeoutMs = 10_000;
     const int OperationDrainPollIntervalMs = 20;
+    const int ServiceSetupTimeoutMinutes = 8;
     internal StartupTiming Timing { get; } = startupTiming ?? new();
     internal string DataDirectory => store.DataDirectory;
     internal string DiagnosticsDirectory => profile?.Diagnostics ?? store.DataDirectory;
     string RecoveryDirectory => profile?.Recovery ?? store.DataDirectory;
     readonly CancellationTokenSource _lifetime = new();
     CancellationTokenSource? _operation;
-    enum MessageOperation { None, Send, DiscardImage }
+    enum MessageOperation { None, Send, DiscardImage, RestoreImage }
     MessageOperation _messageOperation;
     bool _initialized;
     bool _browserTouched;
@@ -75,6 +77,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                     ? UiMessage.Resource("Receiving") : UiMessage.Resource("WaitingResponse");
             }
             if (Message.Length > 0) return CurrentMessage;
+            if (_handshakeWarning is { } warning) return warning;
             if (_settingsProgress is { } progress) return progress;
             if (conversation?.Waiting?.Turn is { Submitted: false, Complete: false }) return UiMessage.Resource("Queued");
             if (HandshakeReady)
@@ -192,6 +195,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             }
             if (conversation != null) await conversation.Buffer.ConfigureAsync(Settings.HistoryTextMemoryMiB, Settings.HistoryImageMemoryMiB);
             Timing.SetEnabled(Settings.DebugStartupTimingEnabled, DiagnosticsDirectory);
+            handshakeTrace?.SetEnabled(Settings.DebugChatGptHandshakeEnabled, DiagnosticsDirectory);
+            handshakeTrace?.Dom.SetEnabled(Settings.DebugChatGptDomEnabled, DiagnosticsDirectory);
             services?.Load();
             conversation?.Load();
             if (services != null) services.ConversationAssigned += AssignConversation;
@@ -336,6 +341,20 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         Changed?.Invoke();
     }
 
+    public void SetDebugChatGptHandshake(bool enabled)
+    {
+        Settings = store.Save(Settings with { DebugChatGptHandshakeEnabled = enabled });
+        handshakeTrace?.SetEnabled(enabled, DiagnosticsDirectory);
+        Changed?.Invoke();
+    }
+
+    public void SetDebugChatGptDom(bool enabled)
+    {
+        Settings = store.Save(Settings with { DebugChatGptDomEnabled = enabled });
+        handshakeTrace?.Dom.SetEnabled(enabled, DiagnosticsDirectory);
+        Changed?.Invoke();
+    }
+
     public void SetHandshakeTimeoutSeconds(int seconds)
     {
         if (Settings.HandshakeTimeoutSeconds != seconds)
@@ -380,6 +399,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
     internal void SetCompressImagesBeforeSending(bool enabled)
     {
         if (Settings.CompressImagesBeforeSending != enabled) ApplySettings(Settings with { CompressImagesBeforeSending = enabled });
+    }
+
+    internal void SetUseWindowsGraphicsCapture(bool enabled)
+    {
+        if (Settings.UseWindowsGraphicsCapture != enabled)
+            ApplySettings(Settings with { UseWindowsGraphicsCapture = enabled });
     }
     internal void SetTranslucentMessageBackgrounds(bool enabled)
     {
@@ -447,8 +472,9 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         conversation?.BindWaiting(id, AgentName);
     }
 
-    async Task VerifyAsync(CancellationToken token, string? preparation)
+    async Task VerifyAsync(CancellationTokenSource operation, string? preparation)
     {
+        var token = operation.Token;
         if (services == null) return;
         if (conversation?.Pending != null || services.Pending != null)
             throw UiMessage.Resource("PreviousOperation").AsException(text => new IOException(text));
@@ -460,7 +486,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             try
             {
                 created = await provider.CreateConversationAsync(services, Settings.Scope, preparation,
-                    handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds), token, ReportServiceProgress);
+                    handshakeTimeout ?? HandshakeDeadline.Timeout, token, ReportServiceProgress);
                 if (created.RequiresPersistenceCheck)
                     await PersistCodexCreationAsync(created.ConversationId, token);
                 else if (attempt != null)
@@ -478,7 +504,7 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             {
                 if (AttemptCancelled) return;
                 _accessibleChat = Settings.ConversationId;
-                await RunHandshakeAsync(token);
+                await RunHandshakeAsync(operation);
                 token.ThrowIfCancellationRequested();
                 Set(ConnectionState.Connected, settingsProgress: UiMessage.Resource("CheckComplete"));
                 return;
@@ -501,9 +527,10 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             Changed?.Invoke();
             if (provider is HermesProvider or OpenClawProvider) await IntroduceCreatedChatAsync(created.ConversationId, token);
         }
-        AssignConversation(await RunHandshakeAsync(token, created?.CreationMessageId));
+        AssignConversation(await RunHandshakeAsync(operation, created?.CreationMessageId));
         if (created != null && ActiveHermes is { } hermes)
         {
+            operation.CancelAfter(TimeSpan.FromMinutes(ServiceSetupTimeoutMinutes));
             var page = await hermes.ReadAsync(token);
             token.ThrowIfCancellationRequested();
             UpdateChats(page.Chats, page);
@@ -514,22 +541,38 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
 
     Task<ServiceReceipt> IntroduceCreatedChatAsync(string chat, CancellationToken token) =>
         HandshakeDeadline.RunAsync(deadline => services!.IntroduceAsync(deadline, ReportServiceProgress, replaceDraftKey: null, chat: chat),
-            token, handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds));
+            token, handshakeTimeout);
 
-    async Task<string> RunHandshakeAsync(CancellationToken token, string? introductionMessageId = null)
+    UiMessage? _handshakeWarning;
+    internal event Action<UiMessage>? SlowHandshake;
+
+    async Task<string> RunHandshakeAsync(CancellationTokenSource operation, string? introductionMessageId = null)
     {
+        var token = operation.Token;
+        using var warningLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task? warningTask = null;
+        var warningAfter = handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds);
         var elapsed = System.Diagnostics.Stopwatch.StartNew();
         ServicePhase phase = ServicePhase.Preparing;
         try
         {
             token.ThrowIfCancellationRequested();
-            // Read the preference before readiness subscribers can hide a window and commit a focused editor.
-            var duration = handshakeTimeout ?? TimeSpan.FromSeconds(Settings.HandshakeTimeoutSeconds);
+            // Submission has its own deadline. Once admitted, the check belongs to this connection until it ends.
+            operation.CancelAfter(Timeout.InfiniteTimeSpan);
             AnnounceHandshakeStart();
             return await HandshakeDeadline.RunAsync(deadline => services!.VerifyAsync(Settings.ConversationId, deadline.Token,
-                progress => { phase = progress.Phase; ReportServiceProgress(progress); }, deadline,
+                progress =>
+                {
+                    phase = progress.Phase;
+                    if (phase == ServicePhase.WaitingForResponse && warningTask == null)
+                    {
+                        deadline.ConfirmSubmission();
+                        warningTask = WarnAsync();
+                    }
+                    ReportServiceProgress(progress);
+                }, deadline,
                 introductionMessageId: introductionMessageId), token,
-                duration);
+                TimeSpan.FromSeconds(HandshakeLimits.SubmissionTimeoutSeconds));
         }
         catch (Exception ex)
         {
@@ -539,6 +582,24 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
                 phase.ToString(), request?.Id, request?.Kind ?? "connection", elapsed.ElapsedMilliseconds,
                 request?.MayHaveSent == true, request?.MessageId != null));
             throw;
+        }
+        finally
+        {
+            _handshakeWarning = null;
+            warningLifetime.Cancel();
+            if (warningTask != null) await warningTask;
+        }
+
+        async Task WarnAsync()
+        {
+            try { await Task.Delay(warningAfter, warningLifetime.Token); }
+            catch (OperationCanceledException) when (warningLifetime.IsCancellationRequested) { return; }
+            if (warningLifetime.IsCancellationRequested || AttemptCancelled || EndingApplication || _reconnecting) return;
+            var warning = UiMessage.Resource("HandshakeStillWaiting", warningAfter.TotalSeconds);
+            _handshakeWarning = warning;
+            Changed?.Invoke();
+            if (!warningLifetime.IsCancellationRequested && !AttemptCancelled && !EndingApplication && !_reconnecting)
+                SlowHandshake?.Invoke(warning);
         }
     }
 
@@ -674,6 +735,28 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         finally { FinishOperation(); }
     }
 
+    bool OwnsReturnableImage => !_drainingQueued && !_reconnecting && !_preparingExit && GameReady &&
+        conversation?.ReturnableImageId != null && conversation.Pending is { MayHaveSent: false } request &&
+        request.ConversationId == Settings.ConversationId && request.Scope == Settings.Scope;
+    internal bool CanReturnImageDraft => !Busy && OwnsReturnableImage;
+
+    internal async Task ReturnImageDraftAsync(string id, Func<bool> canRestore, Action<ImageSelection, UiMessage> restore)
+    {
+        if (!CanReturnImageDraft || conversation?.ReturnableImageId != id || !canRestore()) return;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+        const int returnDraftTimeoutSeconds = 5;
+        cleanup.CancelAfter(TimeSpan.FromSeconds(returnDraftTimeoutSeconds));
+        _operation = operation;
+        _messageOperation = MessageOperation.RestoreImage;
+        try { await conversation.ReturnImageDraftAsync(restore, () => OwnsReturnableImage && canRestore(), operation.Token, cleanup.Token); }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException)
+        {
+            if (!_lifetime.IsCancellationRequested) Set(State, UiMessage.WithDetail("DraftRemoveFailed", ex));
+        }
+        finally { FinishOperation(); }
+    }
+
     async Task SendOrdinaryAsync(string text, ImageSelection? image, HistoryOrigin? origin, ChatTurn? preparedTurn = null, Action? accepted = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -689,6 +772,8 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
         catch (OrdinaryTurnException ex) when (ActiveClaw?.SessionChanged == true)
         { ConnectionFailed(ConnectionState.Unavailable, ex.Message + " " + OpenClawChannel.Replaced().Message); }
         catch (OrdinaryTurnException ex) { Set(ConnectionState.Ready, UiMessage.From(ex)); }
+        catch (UnsentImageException ex) when (conversation?.ReturnableImageId != null)
+        { Set(ConnectionState.Ready, UiMessage.From(ex)); }
         catch (Exception ex)
         {
             ConnectionFailed(ConnectionState.ServiceError, UiMessage.WithDetail("ResponseInterruptedDetail", ex));
@@ -771,13 +856,12 @@ internal sealed partial class SetupController(ProviderCatalog providers, Setting
             pending.Token.ThrowIfCancellationRequested();
             if (allowExchange && services != null)
             {
-                const int ServiceVerificationTimeoutMinutes = 8;
-                pending.CancelAfter(TimeSpan.FromMinutes(ServiceVerificationTimeoutMinutes));
+                pending.CancelAfter(TimeSpan.FromMinutes(ServiceSetupTimeoutMinutes));
                 if (selection.Id != null && selection.ReasoningEffort is { } effort && provider is HermesProvider hermes)
                     await hermes.Channel.SetEffortAsync(effort, pending.Token);
                 if (selection.Id != null && selection.ReasoningEffort is { } clawEffort && provider is OpenClawProvider openClaw)
                     await openClaw.Channel.ApplyEffortAsync(clawEffort, pending.Token);
-                await VerifyAsync(pending.Token, preparation);
+                await VerifyAsync(pending, preparation);
                 return;
             }
             Set(ConnectionState.Connected, selection.Id == null

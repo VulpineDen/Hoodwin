@@ -171,7 +171,7 @@ internal sealed class ScreenshotPreview : W.Window
     }
     internal bool HandleKey(I.Key key, I.ModifierKeys modifiers, bool repeat = false)
     {
-        if (key == I.Key.Escape) { if (!repeat) CancelRequested?.Invoke(); return true; }
+        if (key == I.Key.Escape) { CancelRequested?.Invoke(); return true; }
         if (key != I.Key.Enter) return false;
         if (!ViewingHistory && modifiers == I.ModifierKeys.None && !repeat && attach.IsEnabled) AttachRequested?.Invoke(true);
         return true;

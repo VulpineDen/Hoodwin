@@ -15,6 +15,7 @@ internal static partial class LauncherChecks
         public int ExitRequests;
         public int BackgroundNotices;
         public readonly List<string> Attention = [];
+        public readonly List<string> SlowHandshakes = [];
         public bool ReadyDuringHandshake, VisibleAtReady;
         public bool ErrorOwnedByVisibleLauncher;
         readonly System.Windows.Forms.Timer dialogs = new() { Interval = 20 };
@@ -32,7 +33,7 @@ internal static partial class LauncherChecks
             else fixtureShortcuts = new OverlayHotkeys();
             Window = new(Controller, () => ExitRequests++, hotkeys: Overlay?.Shortcuts ?? fixtureShortcuts!, openProjectPage: openProjectPage);
             View = (LauncherView)Window.Controls.OfType<ElementHost>().Single().Child;
-            Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++);
+            Window.ConnectTray(() => Notifications++, Attention.Add, () => BackgroundNotices++, SlowHandshakes.Add);
             Controller.ReadyForAttachment += () =>
             {
                 ReadyDuringHandshake = Controller.BackgroundHandshake && !Controller.LauncherConnected && Controller.CanAttach;
@@ -178,6 +179,7 @@ internal static partial class LauncherChecks
                 var draft = baseline.LauncherChoice(id)!;
                 await CheckSettingsAsync(id, baseline, draft);
                 await CheckCancellationAsync(id, baseline);
+                if (id != webId) await CheckSlowNativeHandshakeAsync(id, baseline);
                 await CheckUnavailableAsync(id, baseline, draft);
                 store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = false });
                 if (id == webId) await CheckWebStartupRacesAsync(Launch, store, baseline, login, web, gameplay, check);
@@ -210,6 +212,96 @@ internal static partial class LauncherChecks
             if (id == HermesProvider.Id) stage.View.GatewayLevels.SelectedItem = "high";
             if (id == OpenClawProvider.Id) stage.View.GatewayLevels.SelectedItem = "session-only";
             await stage.Controller.PrepareExitAsync();
+        }
+
+        async Task CheckSlowNativeHandshakeAsync(string id, HoodwinSettings baseline)
+        {
+            foreach (var outcome in new[] { "success", "cancel", HandshakeFixture.WrongId })
+            {
+                store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = true, HandshakeTimeoutSeconds = 1, SaveHistoryEnabled = false });
+                var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var gate = Path.Combine(root, "hold-handshake");
+                var modeFile = Path.Combine(root, "mode");
+                if (id == CodexProvider.Id)
+                {
+                    File.Delete(gate + ".entered");
+                    File.WriteAllText(gate, "");
+                    if (outcome == HandshakeFixture.WrongId) File.WriteAllText(modeFile, outcome);
+                }
+                if (id == HermesProvider.Id)
+                {
+                    hermes.HoldHandshakeReply = held.Task;
+                    if (outcome == HandshakeFixture.WrongId) hermes.Mode = outcome;
+                }
+                if (id == OpenClawProvider.Id)
+                {
+                    claw.HoldHandshakeReply = held.Task;
+                    if (outcome == HandshakeFixture.WrongId) claw.Mode = outcome;
+                }
+                using var run = Launch();
+                int before = Handshakes(id);
+                var connecting = run.Window.StartAsync();
+                Task? attaching = null;
+                try
+                {
+                    await Until(() => run.SlowHandshakes.Count != 0 || connecting.IsCompleted);
+                    check($"{id} {outcome}: the post-submission warning keeps one request, a hidden launcher and no error",
+                        !connecting.IsCompleted && run.SlowHandshakes is [var warning] && warning.Contains("(1 s). Still waiting.") &&
+                        run.Attention.Count == 0 && run.Errors.Count == 0 && !run.Window.Visible && Handshakes(id) == before + 1);
+                    run.Window.OpenLauncher();
+                    check($"{id} {outcome}: the launcher shows the warning with Cancel and hides Stop waiting",
+                        run.View.Status.Text == run.SlowHandshakes.SingleOrDefault() && Equals(run.View.Primary.Content, "Cancel") &&
+                        run.View.Stop.Visibility == System.Windows.Visibility.Collapsed && !run.Controller.ConnectionNeedsAttention);
+                    if (outcome != HandshakeFixture.WrongId && run.Controller.CanAttach)
+                    {
+                        attaching = run.Controller.AttachAsync(run.Processes.Process);
+                        await Until(() => run.Controller.CanQueueMessage);
+                        await run.Controller.SendTextAsync("queued after handshake warning");
+                        check($"{id} {outcome}: queued text stays local while the check is pending",
+                            run.Controller.HasQueuedMessage && Handshakes(id) == before + 1);
+                    }
+                    if (outcome == "cancel")
+                    {
+                        Invoke(run.View.Primary);
+                        await Until(() => run.Controller.CancellingConnection || !run.Controller.ConnectingFromLauncher);
+                    }
+                }
+                finally
+                {
+                    held.TrySetResult();
+                    hermes.HoldHandshakeReply = claw.HoldHandshakeReply = null;
+                    if (id == CodexProvider.Id) File.Delete(gate);
+                }
+                try
+                {
+                    await connecting;
+                    if (attaching != null) await attaching;
+                    if (outcome == "success")
+                    {
+                        await Until(() => run.Controller.Conversation?.History.LastOrDefault()?.Complete == true);
+                        check($"{id}: late acknowledgement connects and sends the queued message exactly once",
+                            run.Controller.LauncherConnected && Handshakes(id) == before + 2 &&
+                            run.Controller.Conversation!.History.Single().Failure == null && !run.Controller.HasQueuedMessage);
+                    }
+                    else if (outcome == "cancel")
+                        check($"{id}: Cancel ignores the late reply and discards the queued send intent",
+                            !run.Controller.LauncherConnected && run.Errors.Count == 0 && run.Attention.Count == 0 &&
+                            Handshakes(id) == before + 1 && !run.Controller.HasQueuedMessage && run.Window.Visible);
+                    else
+                        check($"{id}: an invalid late acknowledgement reports a real startup failure",
+                            !run.Controller.LauncherConnected && run.Errors.Count == 1 && Handshakes(id) == before + 1 &&
+                            !run.Errors[0].Contains("Still waiting"));
+                    check($"{id} {outcome}: the slow warning was emitted once and clears at the end of the attempt",
+                        run.SlowHandshakes.Count == 1 && !run.View.Status.Text.Contains("Still waiting"));
+                    await run.Controller.PrepareExitAsync();
+                }
+                finally
+                {
+                    if (id == CodexProvider.Id) File.WriteAllText(modeFile, "normal");
+                    if (id == HermesProvider.Id) hermes.Mode = "";
+                    if (id == OpenClawProvider.Id) claw.Mode = "";
+                }
+            }
         }
 
         async Task CheckSettingsAsync(string id, HoodwinSettings baseline, ProviderDraft draft)
@@ -452,29 +544,35 @@ internal static partial class LauncherChecks
         }
         login.PageAt = path => path == "/c/" + Created ? new("signedIn", [], path) : new("signedIn", [new(Saved, "A")], "/");
         store.Save(baseline with { ConnectOnStartup = true, HandshakeTimeoutSeconds = 1 });
-        using (var timeout = launch())
+        using (var slow = launch())
         {
-            web.HandshakeGate = new();
+            web.HandshakeGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var starting = slow.Window.StartAsync();
             try
             {
-                var starting = timeout.Window.StartAsync();
-                await Until(() => timeout.Controller.BackgroundHandshake && web.Requests.Count == before + 1);
-                check("Automatic timeout fixture hides at the start without a background reminder",
-                    !timeout.Window.Visible && timeout.BackgroundNotices == 0 && timeout.Notifications == 1);
-                await starting;
+                await Until(() => slow.SlowHandshakes.Count != 0 || starting.IsCompleted);
+                check("Off-sidebar B receives one handshake and its warning notifies the tray without opening the launcher",
+                    !starting.IsCompleted && !slow.Window.Visible && slow.BackgroundNotices == 0 && slow.Notifications == 1 &&
+                    slow.Errors.Count == 0 && slow.Attention.Count == 0 && slow.SlowHandshakes is [var warning] &&
+                    warning.Contains("(1 s). Still waiting.") && web.Requests.Count == before + 1 && web.Requests.Last().ConversationId == Created);
+                slow.Window.OpenLauncher();
+                check("Reopening a slow automatic ChatGPT connection shows the warning and the regular Cancel action",
+                    slow.View.Status.Text == slow.SlowHandshakes.SingleOrDefault() && Equals(slow.View.Primary.Content, "Cancel") &&
+                    slow.View.Stop.Visibility == System.Windows.Visibility.Collapsed);
             }
-            finally { web.HandshakeGate = null; login.PageAt = null; }
-            check("Off-sidebar B receives the handshake; its timeout shows the actual deadline and keeps Hoodwin open",
-                web.Requests.Count == before + 1 && web.Requests.Last().ConversationId == Created &&
-                timeout.Errors.Count == 1 && timeout.Errors[0].Contains("within 1 second") && timeout.Window.Visible &&
-                timeout.ErrorOwnedByVisibleLauncher && timeout.Notifications == 1 && timeout.Attention.SequenceEqual(timeout.Errors));
+            finally { web.HandshakeGate?.TrySetResult(true); web.HandshakeGate = null; login.PageAt = null; }
+            await starting;
+            check("A late ChatGPT handshake succeeds once and clears the warning", slow.Controller.LauncherConnected &&
+                slow.SlowHandshakes.Count == 1 && slow.Errors.Count == 0 && slow.Attention.Count == 0 &&
+                Equals(slow.View.Primary.Content, "Disconnect") && !slow.View.Status.Text.Contains("Still waiting"));
+            await slow.DisconnectAsync();
             web.FailHandshake = true;
-            Invoke(timeout.View.Primary);
-            await Until(() => timeout.Attention.Count == 2 && timeout.Controller.PickerReady && timeout.View.Primary.IsEnabled);
+            Invoke(slow.View.Primary);
+            await Until(() => slow.Attention.Count == 1 && slow.Controller.PickerReady && slow.View.Primary.IsEnabled);
             check("Manual handshake failure reopens the launcher and sends one attention notification with the actual cause",
-                timeout.Window.Visible && timeout.Errors.Count == 1 && timeout.Attention.Last().Contains("Local handshake failure") &&
-                timeout.BackgroundNotices == 0 && timeout.Notifications == 2);
-            await timeout.Controller.PrepareExitAsync();
+                slow.Window.Visible && slow.Errors.Count == 0 && slow.Attention.Last().Contains("Local handshake failure") &&
+                slow.BackgroundNotices == 0 && slow.Notifications == 2);
+            await slow.Controller.PrepareExitAsync();
         }
         store.Save(baseline with { ConnectOnStartup = true, MinimizeToTrayWhenReady = true });
         login.State = "signIn";
