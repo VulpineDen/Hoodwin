@@ -3,7 +3,7 @@ internal sealed class ResponseNotification
 {
     internal const int MinSeconds = 3;
     internal const int MaxSeconds = 120;
-    internal const int DefaultSeconds = 12;
+    internal const int DefaultSeconds = 7;
 
     string? chat, target, latestId;
     ChatTurn? current;

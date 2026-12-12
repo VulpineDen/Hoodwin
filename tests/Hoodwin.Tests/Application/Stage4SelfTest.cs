@@ -85,6 +85,7 @@ internal static class Stage4SelfTest
         var connection = new Stage3SelfTest.FakeBrowser();
         var processes = new Stage3SelfTest.FakeProcesses { Process = new(Environment.ProcessId, 1, "fixture-game") };
         var store = new SettingsStore(Path.Combine(directory, "stage4-settings.json"));
+        Check("new settings show response notifications for seven seconds", store.Load().ResponseNotificationSeconds == 7);
         Check("new settings place the popup at bottom right", store.Load().ResponsePopupPosition == ResponsePopupPosition.BottomRight);
         Check("new settings animate response popups", store.Load().AnimateResponsePopup);
         // Existing settings without the new property must retain a valid default.

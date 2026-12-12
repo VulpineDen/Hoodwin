@@ -199,6 +199,11 @@ internal sealed class SettingsStore(string path)
         if (value.LauncherChoices == null) value = value with { LauncherChoices = [] };
         if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.SaveHistoryEnabled), out _))
             value = value with { SaveHistoryEnabled = false };
+        if (!document.RootElement.TryGetProperty(nameof(HoodwinSettings.ResponseNotificationSeconds), out _))
+        {
+            const int LegacyResponseNotificationSeconds = 12;
+            value = value with { ResponseNotificationSeconds = LegacyResponseNotificationSeconds };
+        }
         value = ResolveMissingHotkeyConflicts(value, document.RootElement);
         if (value.ChatPosition is { Valid: false }) value = value with { ChatPosition = null };
         if (!double.IsFinite(value.ChatHeightDip) || value.ChatHeightDip < ChatPlacement.MinimumHeightDip)
