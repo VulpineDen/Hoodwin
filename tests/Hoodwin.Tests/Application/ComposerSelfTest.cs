@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Threading;
 using C = System.Windows.Controls;
 
 // Synthetic input and injected clipboard data only; no system clipboard access.
@@ -62,20 +64,55 @@ internal static class ComposerSelfTest
             Check("Cut copies the exact draft and clears it", copied == "Prefix 🦊\nNext\r\nTail 👍🏽" && editor.Text == "");
             editor.Undo();
             Check("Undo restores a cut draft including emoji and newlines", editor.Text == copied);
-            foreach (bool color in new[] { false, true }) {
-                editor.Text = "Typed "; editor.Select(editor.Text.Length, 0); editor.SetExperimentalRender(color);
-                // Route to this editor explicitly: previous native-window fixtures can
-                // leave the global keyboard device focused on a different HWND.
-                var input = new TextComposition(InputManager.Current, editor, "🦊");
-                editor.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, input) { RoutedEvent = TextCompositionManager.PreviewTextInputEvent });
-                editor.RaiseEvent(new TextCompositionEventArgs(Keyboard.PrimaryDevice, input) { RoutedEvent = TextCompositionManager.TextInputEvent });
-                await Task.Delay(80);
-                window.UpdateLayout();
-                Check($"text input uses the chosen mode: {color} ({editor.Text}; {editor.SelectionStart}; {Glyphs().Count()})", editor.Text == "Typed 🦊" && Glyphs().Single().IsColor == color && editor.SelectionStart == editor.Text.Length);
-            }
+            await CheckTextInputAsync(color: false);
+            await CheckTextInputAsync(color: true);
         } finally { window.Close(); }
         await SendChecks(directory, check);
         await DelayedAdmissionChecks(directory, check);
+
+        async Task CheckTextInputAsync(bool color)
+        {
+            editor.Text = "Typed ";
+            editor.Select(editor.Text.Length, 0);
+            editor.SetExperimentalRender(color);
+
+            var input = new TextComposition(InputManager.Current, editor, "🦊");
+            var preview = new TextCompositionEventArgs(Keyboard.PrimaryDevice, input) { RoutedEvent = TextCompositionManager.PreviewTextInputEvent };
+            var typing = new TextCompositionEventArgs(Keyboard.PrimaryDevice, input) { RoutedEvent = TextCompositionManager.TextInputEvent };
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged(object sender, C.TextChangedEventArgs e) => changed.TrySetResult();
+
+            var elapsed = Stopwatch.StartNew();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            bool timedOut = false;
+            editor.TextChanged += OnChanged;
+            try {
+                // Earlier native windows can leave keyboard focus on a different HWND.
+                editor.RaiseEvent(preview);
+                editor.RaiseEvent(typing);
+                // RichTextBox can defer insertion at Background priority. Let queued edits
+                // finish before checking the final document, even on synchronous input.
+                await changed.Task.WaitAsync(deadline.Token);
+                await editor.Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ContextIdle, deadline.Token);
+            } catch (OperationCanceledException) when (deadline.IsCancellationRequested) {
+                timedOut = true;
+            } finally {
+                editor.TextChanged -= OnChanged;
+            }
+
+            string text = editor.Text;
+            int caret = editor.SelectionStart;
+            var glyphs = Glyphs().ToArray();
+            bool pass = !timedOut && text == "Typed 🦊" && caret == 8 && editor.SelectionLength == 0 &&
+                glyphs.Length == 1 && glyphs[0].Text == "🦊" && glyphs[0].IsColor == color;
+            string name = $"text input uses the chosen mode: {color} ({text}; {caret}; {glyphs.Length})";
+            if (!pass) {
+                string details = string.Join(", ", glyphs.Select(g => $"'{g.Text}' color={g.IsColor}"));
+                name += $" elapsed={elapsed.ElapsedMilliseconds}ms timedOut={timedOut} handled={typing.Handled}" +
+                    $" textChanged={changed.Task.IsCompleted} selectionLength={editor.SelectionLength} glyphs=[{details}]";
+            }
+            Check(name, pass);
+        }
     }
     static async Task SendChecks(string directory, Action<string, bool> check)
     {

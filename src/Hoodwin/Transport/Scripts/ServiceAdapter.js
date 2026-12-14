@@ -101,7 +101,8 @@
   // Nested role wrappers can describe one message; distinct IDs/turns are ambiguous.
   const own = matches.find(e => key(e));
   if (own) {
-    if (matches.some(e => key(e) && key(e) !== key(own))) return {state:'error', reason:'ambiguous_message'};
+    if (matches.some(e => key(e) !== key(own) || (ordinary && !own.contains(e))))
+      return {state:'error', reason:'ambiguous_message'};
     operation.messageId = key(own);
     if (window.__hoodwinUpload?.id === operation.requestId) delete window.__hoodwinUpload;
     if (route) operation.conversationId = route;
@@ -333,6 +334,24 @@
     return {state:'clicked'};
   }
 
+  // The hidden page can evict an offscreen turn as soon as streaming ends.
+  // Its virtualizer needs the scroll event even when WebView defers native events.
+  function positionQuestion(own) {
+    for (let box = own.parentElement; box; box = box.parentElement) {
+      if (!box.clientHeight || box.scrollHeight <= box.clientHeight ||
+          !['auto', 'scroll'].includes(getComputedStyle(box).overflowY)) continue;
+      const question = own.getBoundingClientRect();
+      const viewport = box.getBoundingClientRect();
+      if (question.top >= viewport.top && question.bottom <= viewport.bottom) return false;
+      const before = box.scrollTop;
+      own.scrollIntoView({block:'start', inline:'nearest', behavior:'instant'});
+      if (box.scrollTop === before) return false;
+      box.dispatchEvent(new Event('scroll'));
+      return true;
+    }
+    return false;
+  }
+
   function observeResponse(own) {
     const turn = own.closest('[data-turn-key]');
     const allUsers = roles('user');
@@ -356,6 +375,15 @@
       return {state:'comparison', messageId:key(own), conversationId:route};
     }
     if (p.action === 'dismiss_comparison') return {state:'comparison_absent'};
+    if (ordinary && p.action === 'inspect' && document.hidden && !nextUser && !operation.positioned) {
+      const messageId = key(own);
+      if (positionQuestion(own)) {
+        operation.positioned = true;
+        // A scroll handler can synchronously replace the turn. Check the token,
+        // route and exact ID again on the next poll before projecting any content.
+        return {state:'waiting', conversationId:route, messageId};
+      }
+    }
     const inAnswer = e =>
       (own.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       (!nextUser || (e.compareDocumentPosition(nextUser) & Node.DOCUMENT_POSITION_FOLLOWING)) &&

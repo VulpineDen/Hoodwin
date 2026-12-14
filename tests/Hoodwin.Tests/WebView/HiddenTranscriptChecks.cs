@@ -20,11 +20,11 @@ internal static class HiddenTranscriptChecks
         await QueuedHandshakeCheck(folder, check);
     }
 
-    static string Turn(string key, string text, string answer) =>
+    static string Turn(string key, string text, string answer, bool complete = true) =>
         "<div data-turn-key='" + key + "'><div data-chatgpt-search-unit-key='" + key + ":0:user' data-chatgpt-search-message-ids='" + key + "'>" + text +
         "</div><div data-chatgpt-search-unit-key='" + key + ":0:assistant' data-chatgpt-search-message-ids='a-" + key + "'>" +
         "<h4 class='sr-only'>Assistant said:</h4><div class='markdown'>" + answer + "</div></div>" +
-        "<button data-testid='copy-turn-action-button'>Copy</button></div>";
+        (complete ? "<button data-testid='copy-turn-action-button'>Copy</button>" : "") + "</div>";
 
     static async Task ReceiptChecks(string folder, Action<string, bool> check)
     {
@@ -185,6 +185,45 @@ internal static class HiddenTranscriptChecks
             check("deadline reached after script entry still prevents native Send", expiredAtClick.GetProperty("reason").GetString() == "handshake_deadline_expired" &&
                 await fixture.SendCount() == 0 && await fixture.HistoryReads() == 0);
         } finally { await fixture.Eval("Date.now=window.fixtureNow;delete window.fixtureNow"); }
+
+        await ScrollRedrawChecks(fixture, check, deadline.Token);
+    }
+
+    static async Task ScrollRedrawChecks(Fixture page, Action<string, bool> check, CancellationToken token)
+    {
+        var user = new ServiceRequest(Guid.NewGuid().ToString("N"), "user", "user", "Question", Chat);
+        var anchored = user with { MayHaveSent = true, MessageId = "current" };
+        foreach (var (change, expected) in new[] {
+            ("row.replaceWith(copy)", "complete"),
+            ("copy.firstElementChild.dataset.chatgptSearchMessageIds='foreign';row.replaceWith(copy)", "unowned_message"),
+            ("row.after(copy)", "ambiguous_message"),
+            ("history.replaceState(null,'','/')", "wrong_chat"),
+            ("delete window.__hoodwinActiveExchange", "inactive_operation")
+        }) {
+            await page.Open(Turn("old-user", user.Text, "Other answer") + "<div style='height:500px'></div>", token);
+            await page.PoisonHistory();
+            await page.SetSubmission(Turn("current", user.Text, "Stale answer"));
+            await page.Eval($$"""
+                const list = document.querySelector('main');
+                list.style.height='120px';
+                list.style.overflowY='auto';
+                list.addEventListener('scroll', () => {
+                  const row = list.lastElementChild, copy = row.cloneNode(true);
+                  copy.querySelector('.markdown').textContent = 'New answer';
+                  window.poisonTurn('current',true);
+                  {{change}};
+                }, {once:true});
+                """);
+            await page.BeginOperation(user);
+            await page.Dispatch(user);
+            var scroll = await page.Inspect(user);
+            var after = await page.Inspect(anchored);
+            check("scroll redraw rechecks ownership before reading the reply: " + expected,
+                scroll.Field("state") == "waiting" && scroll.Field("messageId") == anchored.MessageId &&
+                !scroll.TryGetProperty("text", out _) && await page.SendCount() == 1 && await page.HistoryReads() == 0 &&
+                (expected == "complete" ? after.Field("state") == "complete" && after.Field("text") == "New answer" :
+                    after.Field("state") == "error" && after.Field("reason") == expected && !after.TryGetProperty("text", out _)));
+        }
     }
 
     static async Task QueuedHandshakeCheck(string folder, Action<string, bool> check)
@@ -237,6 +276,7 @@ internal static class HiddenTranscriptChecks
                 (await gameplay.Eval("localStorage.getItem('fixture-profile')")).GetString() == "shared" &&
                 fixture.Host.BrowserControl.CoreWebView2 == null && gameplay.Host.BrowserControl.CoreWebView2 != null);
             await ExternalTurnsAsync(gameplay, controller, conversation, check);
+            await VirtualizedTurnsAsync(gameplay, controller, conversation, check);
             // Restore the fixture's native send handler after the competing-turn scenarios.
             await gameplay.Eval("document.querySelector('[data-testid=send-button]').onclick=window.submitFixture");
             using var bitmap = new Bitmap(4, 5);
@@ -338,6 +378,59 @@ internal static class HiddenTranscriptChecks
         check("loss of the submitted anchor retains only the observed fragment and ends observation",
             partial.Submitted && partial.Failure == OrdinaryTurnFailure.ReplyInterrupted && partial.Response == "Owned fragment" &&
             conversation.Pending == null && controller.CanSend && await page.HistoryReads() == 0 && await page.SendCount() == initial + 4);
+    }
+
+    static async Task VirtualizedTurnsAsync(Fixture page, SetupController controller, UserConversation conversation, Action<string, bool> check)
+    {
+        const string question = "Repeat this question";
+        const string submitted = "[Hoodwin | game=Fixture game] " + question;
+        int initial = conversation.History.Count, sends = await page.SendCount();
+        // The site keeps the streaming turn mounted. On completion it retains only
+        // turns in the range last reported to its virtualizer by a scroll event.
+        await page.Eval("""
+            const transcript = document.querySelector('main');
+            transcript.style.cssText = 'height:140px;overflow-y:auto;overflow-anchor:none;visibility:hidden';
+            transcript.insertAdjacentHTML('beforeend','<div style="height:500px"></div>');
+            transcript.onscroll = () => {
+              const row = transcript.lastElementChild;
+              const top = row.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+              if (top >= 0 && top < transcript.clientHeight) window.inRange = row;
+            };
+            window.finishReply = () => {
+              const row = transcript.lastElementChild;
+              if (row !== window.inRange) { row.remove(); return; }
+              row.querySelector('.markdown').append(' and final text');
+              row.insertAdjacentHTML('beforeend','<button data-testid="copy-turn-action-button">Copy</button>');
+            };
+            """);
+        await page.SetSubmission(Turn("stream", submitted, "First fragment", complete: false));
+        var first = controller.SendTextAsync(question);
+        await Until(() => conversation.History.Last().Response == "First fragment");
+        var turn = conversation.History.Last();
+        await Task.Delay(TimeSpan.FromMilliseconds(2500));
+        check("a paused hidden reply without final actions stays pending beyond the stability interval",
+            !first.IsCompleted && !turn.GenerationComplete && !controller.CanSend && conversation.Pending?.MessageId == "stream");
+        await page.Eval("window.finishReply()");
+        await first.WaitAsync(TimeSpan.FromSeconds(12));
+        check("the virtualized reply survives completion with its final text and no failed labels",
+            turn.Submitted && turn.Complete && turn.GenerationComplete && turn.Failure == null && turn.FailureText == null &&
+            turn.Response == "First fragment and final text" && conversation.Pending == null && controller.CanSend &&
+            conversation.History.Count == initial + 1 && await page.SendCount() == sends + 1);
+
+        await page.PoisonHistory("stream");
+        string tall = string.Join('\n', Enumerable.Range(1, 40).Select(i => "Line " + i));
+        await page.SetSubmission(Turn("long", submitted, tall.Replace("\n", "<br>"), complete: false));
+        var second = controller.SendTextAsync(question);
+        await Until(() => conversation.History.Last().Response.StartsWith("Line", StringComparison.Ordinal));
+        await page.Eval("window.finishReply()");
+        await second.WaitAsync(TimeSpan.FromSeconds(12));
+        var next = conversation.History.Last();
+        check("the next explicit send keeps a tall turn in the same hidden viewport without reading the first reply",
+            next.Id != turn.Id && next.Complete && next.GenerationComplete && next.Failure == null &&
+            next.Response == tall + " and final text" &&
+            controller.CanSend && conversation.Pending == null && conversation.History.Count == initial + 2 &&
+            await page.HistoryReads() == 0 && await page.SendCount() == sends + 2);
+        await page.Eval("transcript.onscroll=null;transcript.style.cssText='visibility:hidden'");
     }
 
     static async Task Until(Func<bool> condition)
