@@ -6,12 +6,17 @@ run directory and its `report.json` for review.
 
 [Run a test](#run-a-test) · [Review the result](#review-the-result) · [Investigate a problem](#investigate-a-problem) · [Choose a group](#fixture-map)
 
-## Accepted 1.0.0 baseline
+## 1.0.1 regression baseline
 
-On 2026-12-12 the full Windows regression passed on clean product and runner
-revision `34f26c7`. The x64 Release build completed with zero warnings and
-zero errors. All 44 groups and 2,762 checks passed. The previous 0.8.0
-baseline at `94a305c` covered 2,161 checks in the same 44 groups.
+On 2026-12-15 the full Windows regression passed on clean product and runner
+revision `d394732`. The x64 Release build completed with zero warnings and
+zero errors. All 44 groups and 2,770 checks passed. The 1.0.0 baseline at
+`34f26c7` covered 2,762 checks in the same 44 groups.
+
+The eight new `webview-transcript` checks cover consecutive ChatGPT Web
+replies, pauses during generation and changes to the page while Hoodwin
+tracks a reply. The `text-render` composer check waits for WPF to update
+the document before verifying the typed emoji, caret and rendering mode.
 Installer and package probes run separately from the application suite.
 
 ## Run a test

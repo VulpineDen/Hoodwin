@@ -1,5 +1,13 @@
 # Hoodwin changelog
 
+## 1.0.1 — 2026-12-15
+
+### Fixed
+
+- Fixed a ChatGPT Web issue that could mark your message as **Failed** just
+  as the reply finished, even though the answer was visible in the overlay.
+  This could happen after several messages in the same conversation.
+
 ## 1.0.0 — 2026-12-12
 
 ### Added
