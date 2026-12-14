@@ -3,7 +3,7 @@
 <p align="center"><strong>Your in-game companion.</strong></p>
 <p align="center">Bring your AI chat into your game. Share what you see and read the reply in the overlay.</p>
 <p align="center"><a href="https://ko-fi.com/hoodwin"><img src="assets/readme/ko-fi-button.svg" width="180" height="44" alt="Buy me a coffee on Ko-fi"></a></p>
-<p align="center">Windows 10 and Windows 11 (x64)<br><a href="https://github.com/VulpineDen/Hoodwin/releases/download/v1.0.0/Hoodwin-1.0.0-win-x64-setup.exe">Setup installer</a> · <a href="https://github.com/VulpineDen/Hoodwin/releases/download/v1.0.0/Hoodwin-1.0.0-win-x64.zip">Ready-to-run ZIP</a></p>
+<p align="center">Windows 10 and Windows 11 (x64)<br><a href="https://github.com/VulpineDen/Hoodwin/releases/download/v1.0.1/Hoodwin-1.0.1-win-x64-setup.exe">Setup installer</a> · <a href="https://github.com/VulpineDen/Hoodwin/releases/download/v1.0.1/Hoodwin-1.0.1-win-x64.zip">Ready-to-run ZIP</a></p>
 
 | <div align="center">Puzzle help</div> | <div align="center">Crafting</div> | <div align="center">Translation</div> |
 | :--- | :--- | :--- |
