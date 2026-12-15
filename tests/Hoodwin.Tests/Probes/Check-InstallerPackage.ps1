@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$Bundle, [Parameter(Mandatory)][string]$SevenZip,
     [version]$OldVersion = '0.9.99', [version]$NewVersion = '1.0.0',
-    [string]$PublicUpdateProbeBundle, [switch]$FileWorkerOnly)
+    [string]$PublicUpdateProbeBundle, [switch]$FileWorkerOnly, [string]$OldBundle)
 $ErrorActionPreference = 'Stop'
 if ($NewVersion -le $OldVersion) { throw 'Upgrade checks require a higher target version.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -20,9 +20,9 @@ function Check($ok, [string]$description) {
     if (!$ok) { throw "Failed: $description" }
     $checks.Add($description)
 }
-function Read-Bundle($version) {
-    $record = Get-Content -Raw -Encoding UTF8 (Join-Path $bundlePath "$version/build.json") | ConvertFrom-Json
-    $setup = Join-Path $bundlePath "$version/$($record.installer)"
+function Read-Bundle($version, $source) {
+    $record = Get-Content -Raw -Encoding UTF8 (Join-Path $source "$version/build.json") | ConvertFrom-Json
+    $setup = Join-Path $source "$version/$($record.installer)"
     Check ((Get-FileHash $setup).Hash -eq $record.sha256) "$version retained EXE digest"
     Check ((Get-Item $setup).Length -eq $record.bytes) "$version retained EXE length"
     Check ((Get-Item $setup).VersionInfo.FileVersion -eq "$version.0") "$version installer version resource"
@@ -41,11 +41,22 @@ function Read-Bundle($version) {
     }
     Check ($entries.Count -eq $expectedEntries -and ($entries.Name -contains 'nsDialogs.dll') -and (Test-Path -LiteralPath $worker) -and (Test-Path -LiteralPath $protected) -and
         ($entries.Name -contains 'nsExec.dll') -and ($entries.Name -contains 'System.dll')) "$version outer NSIS inventory"
-    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($worker))
+    $fileWorker = $worker
+    if ($record.dotnetRuntime.selfContained) {
+        $playerWorker = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($worker))
+        Check ($playerWorker.GetManifestResourceNames() -notcontains 'payload') "$version coordinator does not duplicate the application"
+        $nested = Join-Path $folder 'helper'
+        & $SevenZip x '-y' "-o$nested" $protected | Out-Null
+        if ($LASTEXITCODE) { throw 'File helper extraction failed.' }
+        $candidates = @(Get-ChildItem -LiteralPath $nested -Recurse -File -Filter 'Hoodwin.Package.exe')
+        Check ($candidates.Count -eq 1 -and (Get-FileHash -LiteralPath $candidates[0].FullName).Hash -eq $record.fileWorkerSha256) "$version embedded file worker matches the build"
+        $fileWorker = $candidates[0].FullName
+    }
+    $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($fileWorker))
     $fileType = $assembly.GetType('Hoodwin.Setup.ProgramFiles',$true)
     $constructor = $fileType.GetConstructor($bindings,$null,[type[]]@([string],[string]),$null)
     $files = $constructor.Invoke([object[]]@([string]$destination,[string]$sid))
-    return @{ record=$record; assembly=$assembly; files=$files; type=$fileType; worker=$worker }
+    return @{ record=$record; assembly=$assembly; files=$files; type=$fileType; worker=$worker; helper=$protected }
 }
 function Action($package,[string]$name) {
     if ($name -eq 'Prepare') {
@@ -104,7 +115,11 @@ function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusy
         [IO.Pipes.PipeTransmissionMode]::Byte,[IO.Pipes.PipeOptions]::Asynchronous)
     try {
         $wait = $pipe.BeginWaitForConnection($null,$null)
-        $process = Start-Process -FilePath $package.worker -ArgumentList @('files',$name,$sid) -WindowStyle Hidden -PassThru
+        $process = if ($package.record.dotnetRuntime.selfContained) {
+            Start-Process -FilePath $package.helper -ArgumentList @($name,$sid) -WindowStyle Hidden -PassThru
+        } else {
+            Start-Process -FilePath $package.worker -ArgumentList @('files',$name,$sid) -WindowStyle Hidden -PassThru
+        }
         if (!$wait.AsyncWaitHandle.WaitOne(15000)) { throw 'Packaged file worker did not connect.' }
         $pipe.EndWaitForConnection($wait)
         $read = [IO.BinaryReader]::new($pipe,[Text.Encoding]::UTF8,$true)
@@ -132,10 +147,38 @@ function Invoke-FileWorker($package, $root, $operation, $decision, $expectedBusy
         if (!$process.WaitForExit(15000) -or $process.ExitCode -ne 0) { throw 'Packaged worker failed.' }
     } finally { $pipe.Dispose() }
 }
-function Initialize-FromPackage($tag,$exitCode,[switch]$Confirmed,[string]$ExpectedStartup) {
+function Check-LocalHost($directory, $label) {
+    $traceFile = Join-Path $evidence "$label-host.log"
+    $empty = [IO.Directory]::CreateDirectory((Join-Path $evidence 'empty-dotnet-root')).FullName
+    # Invalid input reaches the production command parser without reading or writing a player profile.
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $directory 'Hoodwin.exe'),'--initialize-language invalid-tag')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.EnvironmentVariables['DOTNET_DISABLE_GUI_ERRORS'] = '1'
+    $start.EnvironmentVariables['DOTNET_ROOT_X64'] = $empty
+    $start.EnvironmentVariables['DOTNET_ROOT'] = $empty
+    $start.EnvironmentVariables['DOTNET_HOST_TRACE'] = '1'
+    $start.EnvironmentVariables['DOTNET_HOST_TRACEFILE'] = $traceFile
+    $process = [Diagnostics.Process]::Start($start)
+    Check ($process.WaitForExit(15000) -and $process.ExitCode -eq 2) "$label apphost reaches language validation with an empty .NET root"
+    $trace = [IO.File]::ReadAllText($traceFile)
+    Check ($trace.Contains("Invoked apphost [version: $($new.record.dotnetRuntime.appHostVersion) ")) "$label recorded apphost version"
+    foreach ($name in 'hostfxr.dll','hostpolicy.dll','coreclr.dll') {
+        Check ($trace.Contains("Loaded library from $directory\$name")) "$label loads local $name"
+    }
+    foreach ($name in 'PresentationFramework.dll','System.Windows.Forms.dll') {
+        Check ($trace.Contains("Adding tpa entry: $directory\$name,")) "$label resolves local $name"
+    }
+}
+function Initialize-FromPackage($tag,$exitCode,[switch]$Confirmed,[string]$ExpectedStartup,[string]$Directory=$app) {
     $arguments = @('--initialize-language', $tag)
     if ($Confirmed) { $arguments += '--replace-existing' }
-    $startup = & dotnet exec --runtimeconfig (Join-Path $app 'Hoodwin.runtimeconfig.json') --depsfile (Join-Path $app 'Hoodwin.deps.json') $probe (Join-Path $app 'Hoodwin.dll') (Join-Path $evidence 'synthetic-player') @arguments
+    # Self-contained hostpolicy resolves beside the entry assembly. Never write the real player's settings.
+    $entry = Join-Path $Directory 'InstallerLanguageProbe.dll'
+    [IO.File]::Copy($probe,$entry)
+    try {
+        $startup = & dotnet exec --runtimeconfig (Join-Path $Directory 'Hoodwin.runtimeconfig.json') --depsfile (Join-Path $Directory 'Hoodwin.deps.json') $entry (Join-Path $Directory 'Hoodwin.dll') (Join-Path $evidence 'synthetic-player') @arguments
+    } finally { [IO.File]::Delete($entry) }
     Check ($LASTEXITCODE -eq $exitCode) "Packaged language command $arguments returned $exitCode"
     if ($ExpectedStartup) { Check ($startup -ceq $ExpectedStartup) "Next startup loads $ExpectedStartup after $arguments" }
 }
@@ -148,8 +191,13 @@ try {
     foreach ($name in 'System.Runtime','System.Runtime.Loader','System.Console') { $compilerArgs += "/reference:$(Join-Path $refs "ref/net10.0/$name.dll")" }
     & dotnet @compilerArgs (Join-Path $PSScriptRoot 'InstallerLanguageProbe.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile external initializer probe.' }
-    $old = Read-Bundle $OldVersion
-    $new = Read-Bundle $NewVersion
+    if ($OldBundle) {
+        $old = Read-Bundle $OldVersion (Resolve-Path -LiteralPath $OldBundle).Path
+        Check (!$old.record.upgradeFixture -and $old.record.version -eq $OldVersion.ToString()) 'Previous release supplied independently'
+    } else {
+        $old = Read-Bundle $OldVersion $bundlePath
+    }
+    $new = Read-Bundle $NewVersion $bundlePath
     $language = $new.assembly.GetType('Hoodwin.Setup.Language').GetMethod('Suggest',$bindings)
     $player = $new.assembly.GetType('Hoodwin.Setup.Player')
     $removalType = $new.assembly.GetType('Hoodwin.Setup.ProfileRemoval')
@@ -216,20 +264,59 @@ public class LanguageCommandRecorder {
     Check ($saved.UiLanguage -ceq 'tlh' -and $saved.UseCtrlEnterToSend -and $saved.PlayerValue -eq 42) 'Selecting Klingon replaces retained English and preserves other fields'
     $before = (Get-FileHash $settings).Hash
     Test-InstalledUpdate '--profile-create' $NewVersion.ToString()
+    if ($new.record.dotnetRuntime.selfContained) {
+        # Exercise the actual coordinator and its helper on a writable destination.
+        # The invalid choice rejects initialization before it can touch a real profile.
+        $coordinator = [Reflection.Assembly]::LoadFrom($new.worker).GetType('Hoodwin.Setup.Package',$true)
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            $coordinator.GetMethod('ApplyFiles',$bindings).Invoke($null,@('install',[string]$app,'invalid-tag',$true,$identity,[IntPtr]::Zero,$null))
+            throw 'Invalid package language accepted.'
+        } catch {
+            if ($_.Exception.GetBaseException().Message -ne 'Invalid package language.') { throw }
+        }
+        finally { $identity.Dispose() }
+        $checks.Add('Coordinator reaches language setup through the packaged file helper')
+        Validate-Runtime $old
+    }
     Action $new Prepare
     Validate-Runtime $new
+    if ($new.record.dotnetRuntime.selfContained) {
+        [IO.File]::Delete((Join-Path $app 'coreclr.dll'))
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $app 'Hoodwin.exe'),'--initialize-language invalid-tag')
+        $start.UseShellExecute = $false
+        $start.EnvironmentVariables['DOTNET_DISABLE_GUI_ERRORS'] = '1'
+        $broken = [Diagnostics.Process]::Start($start)
+        Check ($broken.WaitForExit(15000) -and $broken.ExitCode -notin 0,2) 'Incomplete runtime cannot reach the language initializer'
+    }
     Action $new Recover
     Validate-Runtime $old
     Check (!(Test-Path -LiteralPath (Join-Path $destination '.hoodwin-transaction'))) 'Interrupted upgrade rolls back to former installed files'
     Action $new Prepare
     Action $new Commit
     Validate-Runtime $new
+    if ($new.record.dotnetRuntime.selfContained) {
+        Check-LocalHost $app 'setup'
+        $archive = Join-Path $bundlePath "$NewVersion/$($new.record.runtimeArchive.name)"
+        Check ((Get-FileHash $archive).Hash -eq $new.record.runtimeArchive.sha256) 'ZIP digest before extraction'
+        $extracted = Join-Path $evidence 'ZIP download'
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive,$extracted)
+        Check-LocalHost $extracted 'zip'
+        Initialize-FromPackage 'ru' 0 -ExpectedStartup 'tlh' -Directory $extracted
+    }
     Initialize-FromPackage 'ru' 0 -ExpectedStartup 'tlh'
     Check ((Get-FileHash $settings).Hash -eq $before) 'An unattended update preserves the retained language and settings bytes'
     Test-InstalledUpdate '--profile-reopen' 'current'
     Initialize-FromPackage 'ru' 0 -Confirmed -ExpectedStartup 'ru'
     $before = (Get-FileHash $settings).Hash
     [IO.File]::Delete((Join-Path $app 'HdrCaptureNative.dll'))
+    if ($new.record.dotnetRuntime.selfContained) {
+        foreach ($name in 'hostfxr.dll','coreclr.dll','PresentationFramework.dll','ru/PresentationFramework.resources.dll','WebView2Loader.dll','EULA.txt') {
+            $path = Join-Path $app $name
+            Check (Test-Path -LiteralPath $path) "Repair fixture has $name"
+            [IO.File]::Delete($path)
+        }
+    }
     Action $new Prepare
     Action $new Commit
     Validate-Runtime $new
@@ -297,7 +384,8 @@ public class LanguageCommandRecorder {
     foreach ($openSubdirectory in $false,$true) {
         $heldRoot = Join-Path $evidence "open-directory-$openSubdirectory"
         Invoke-FileWorker $new $heldRoot install commit
-        $heldPath = if ($openSubdirectory) { Join-Path $heldRoot 'runtimes\win-x64\native' } else { $heldRoot }
+        $subdirectory = if ($new.record.dotnetRuntime.selfContained) { 'ru' } else { 'runtimes\win-x64\native' }
+        $heldPath = if ($openSubdirectory) { Join-Path $heldRoot $subdirectory } else { $heldRoot }
         $priorDirectory = [Environment]::CurrentDirectory
         try {
             [Environment]::CurrentDirectory = $heldPath
@@ -325,7 +413,7 @@ public class LanguageCommandRecorder {
             $process = if ($existingRoot) {
                 Start-Process -FilePath $new.worker -ArgumentList ('install "' + $collision + '" en') -WindowStyle Hidden -PassThru
             } else {
-                Start-Process -FilePath $setup -ArgumentList ('/S /D=' + $collision) -WindowStyle Hidden -PassThru
+                Start-Process -FilePath $setup -ArgumentList ('/S /ACCEPTMICROSOFTTERMS=1 /D=' + $collision) -WindowStyle Hidden -PassThru
             }
             if (!$process.WaitForExit(60000)) { throw 'Silent installer did not return.' }
             $workerStarted = $null -ne (Wait-Event -SourceIdentifier $signal -Timeout 3)
@@ -335,12 +423,12 @@ public class LanguageCommandRecorder {
             Check (@(Get-ChildItem -Force -LiteralPath $collision).Count -eq 1 -and $afterRoot -eq $existingRoot) 'Rejected setup preserves foreign files and the original registration state'
         } finally { Unregister-Event -SourceIdentifier $signal; $watch.Dispose() }
     }
-    if ($new.record.productCommit -ne $old.record.productCommit) { throw 'Upgrade fixture used different product sources.' }
+    if (!$OldBundle -and $new.record.productCommit -ne $old.record.productCommit) { throw 'Upgrade fixture used different product sources.' }
     Write-Output "Passed $($checks.Count) installer checks."
 } catch {
     $_.Exception.ToString() | Set-Content -LiteralPath (Join-Path $evidence 'failure.txt')
     throw
 } finally {
-    [ordered]@{completed=$checks.Count;passed=$checks.ToArray();bundle=$bundlePath;scope='Extracted NSIS payload and file/profile fixtures'} |
+    [ordered]@{completed=$checks.Count;passed=$checks.ToArray();bundle=$bundlePath;oldBundle=$OldBundle;scope='Extracted NSIS payload and file/profile fixtures'} |
         ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $evidence 'checks.json')
 }

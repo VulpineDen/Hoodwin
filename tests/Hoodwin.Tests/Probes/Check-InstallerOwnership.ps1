@@ -37,7 +37,7 @@ function Build-Worker([string]$version, [string[]]$extraFiles) {
     foreach ($name in 'mscorlib','System','System.Core','Microsoft.CSharp','System.IO.Compression','System.Drawing','System.Windows.Forms','System.Web.Extensions') {
         $arguments += "/reference:$(Join-Path $framework "$name.dll")"
     }
-    $arguments += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
+    $arguments += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs').FullName
     $arguments += Join-Path $repo 'src/Hoodwin/Application/ProfileTransition.cs'
     & dotnet @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Could not compile worker $version." }

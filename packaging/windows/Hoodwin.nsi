@@ -7,7 +7,11 @@ BrandingText "Hoodwin"
 SetFont "Segoe UI" 9
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\Hoodwin"
-SetCompressor /SOLID lzma
+!ifdef GENERATOR
+  SetCompressor /SOLID lzma
+!else
+  SetCompressor lzma
+!endif
 !include MUI2.nsh
 !include LogicLib.nsh
 !include WordFunc.nsh
@@ -42,6 +46,9 @@ Var InstalledRoot
 UninstPage custom un.DataChoice un.ReadDataChoice
 !insertmacro MUI_UNPAGE_INSTFILES
 !else
+!define MUI_PAGE_HEADER_TEXT "Microsoft .NET / Windows SDK"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW DisplayTerms
+!insertmacro MUI_PAGE_LICENSE "${TERMS}"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW DisplayDestination
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE RetainDestination
 !insertmacro MUI_PAGE_DIRECTORY
@@ -55,13 +62,13 @@ Page custom ShowFinish ApplyFinish
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "/oname=Hoodwin.Package.exe" "${WORKER}"
+  !ifndef GENERATOR
+    ; Copy the already compressed archive without a second solid stream in TEMP.
+    SetCompress off
+  !endif
   File "/oname=Hoodwin.Files.exe" "${PROTECTED_WORKER}"
   !ifndef GENERATOR
-    SetOutPath "$PLUGINSDIR\desktop"
-    File "/oname=Hoodwin.exe" "${RUNTIME}\Hoodwin.exe"
-    File "/oname=Hoodwin.runtimeconfig.json" "${RUNTIME}\Hoodwin.runtimeconfig.json"
-    File "/oname=Hoodwin.dll" "${DESKTOP_CHECK}"
-    SetOutPath "$PLUGINSDIR"
+    SetCompress auto
   !endif
 !macroend
 
@@ -195,8 +202,7 @@ Page custom ShowFinish ApplyFinish
         SetErrorLevel 1
         Quit
       ${EndIf}
-      ${If} $0 == 23
-      ${OrIf} $0 == 24
+      ${If} $0 == 24
         DetailPrint "$(Prerequisite) $1"
         IfSilent failed
         ClearErrors
@@ -291,6 +297,17 @@ SectionEnd
 Function .onInit
   SetRegView 64
   SetShellVarContext current
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptionsS} $0 "/ACCEPTMICROSOFTTERMS=" $1
+    ${If} ${Errors}
+    ${OrIf} $1 != "1"
+      !define MICROSOFT_TERMS_REQUIRED 34
+      SetErrorLevel ${MICROSOFT_TERMS_REQUIRED}
+      Quit
+    ${EndIf}
+  ${EndIf}
   ${IfNot} ${AtLeastWin10}
   ${OrIfNot} ${IsNativeAMD64}
   ${OrIf} ${IsServerOS}
@@ -321,6 +338,10 @@ Function .onInit
       Abort
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+Function DisplayTerms
+  !insertmacro ShowFirstPage
 FunctionEnd
 
 Function DisplayDestination

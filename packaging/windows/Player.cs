@@ -21,8 +21,11 @@ namespace Hoodwin.Setup
         {
             if (!Language.Offered.ContainsKey(tag)) throw new ArgumentException("Invalid package language.");
             string arguments = "--initialize-language " + tag + (confirmedChoice ? " --replace-existing" : "");
-            using (var child = Process.Start(new ProcessStartInfo(Path.Combine(appDirectory, "Hoodwin.exe"), arguments)
-                    { UseShellExecute = false, WorkingDirectory = appDirectory }))
+            var initializer = new ProcessStartInfo(Path.Combine(appDirectory, "Hoodwin.exe"), arguments)
+                { UseShellExecute = false, WorkingDirectory = appDirectory };
+            // A broken local runtime must fail the transaction without prompting for a shared runtime.
+            initializer.EnvironmentVariables["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+            using (var child = Process.Start(initializer))
             {
                 child.WaitForExit();
                 if (child.ExitCode != 0) throw new SetupFailure(child.ExitCode == 1 ? Package.ProfileError : Package.LanguageError, "Initializer exit " + child.ExitCode);
@@ -31,15 +34,6 @@ namespace Hoodwin.Setup
 
         internal static void CheckPrerequisites()
         {
-            string directory = Path.GetDirectoryName(typeof(Player).Assembly.Location);
-            var desktop = new ProcessStartInfo(Path.Combine(directory, @"desktop\Hoodwin.exe"))
-                { UseShellExecute = false, CreateNoWindow = true };
-            desktop.EnvironmentVariables["DOTNET_DISABLE_GUI_ERRORS"] = "1";
-            using (var child = Process.Start(desktop))
-            {
-                child.WaitForExit();
-                if (child.ExitCode != 0) throw new SetupFailure(Package.DotNetError, Recovery.Component(Package.DotNetError));
-            }
             const string webView = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
             using (var machine32 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32))
             {

@@ -10,22 +10,14 @@ namespace Hoodwin.Setup
     {
         internal static string Component(int code)
         {
-            switch (code)
-            {
-                case Package.DotNetError: return ".NET Desktop Runtime 10 (Windows x64)";
-                case Package.WebViewError: return "Microsoft Edge WebView2 Evergreen Runtime";
-                default: throw new ArgumentOutOfRangeException("code");
-            }
+            if (code != Package.WebViewError) throw new ArgumentOutOfRangeException("code");
+            return "Microsoft Edge WebView2 Evergreen Runtime";
         }
 
         static string Download(int code)
         {
-            switch (code)
-            {
-                case Package.DotNetError: return "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe";
-                case Package.WebViewError: return "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
-                default: throw new ArgumentOutOfRangeException("code");
-            }
+            if (code != Package.WebViewError) throw new ArgumentOutOfRangeException("code");
+            return "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
         }
 
         internal static int Show(string tag, int code)
@@ -42,8 +34,7 @@ namespace Hoodwin.Setup
                 var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Padding = new Padding(marginDip) };
                 layout.Controls.Add(new Label { Text = Component(code), Font = title, AutoSize = true });
                 layout.Controls.Add(new Label { Text = row["Prerequisite"], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
-                if (code == Package.WebViewError)
-                    layout.Controls.Add(new Label { Text = row["EvergreenDownload"], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
+                layout.Controls.Add(new Label { Text = row["EvergreenDownload"], MaximumSize = new Size(contentWidthDip, 0), AutoSize = true });
                 var link = new LinkLabel { Text = url, AutoSize = true, MaximumSize = new Size(contentWidthDip, 0) };
                 link.LinkClicked += delegate {
                     try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }

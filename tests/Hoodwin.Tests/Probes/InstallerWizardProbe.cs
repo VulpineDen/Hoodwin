@@ -260,7 +260,7 @@ namespace Hoodwin.Tests
         }
 
         public static string[] Run(string setup, string catalog, string evidence, string installedRoot, bool repair, bool interactive,
-            int attachedSetupPid = 0, string requestedDirectory = null, bool missingDesktopRuntime = false)
+            int attachedSetupPid = 0, string requestedDirectory = null, bool cancelTerms = false)
         {
             string desktopName = interactive ? null : "HoodwinInstaller" + Guid.NewGuid().ToString("N");
             IntPtr desk = interactive ? GetThreadDesktop(GetCurrentThreadId()) :
@@ -275,7 +275,7 @@ namespace Hoodwin.Tests
                 for (int index = 0; index < rows.Length; index++)
                 {
                     string[] row = rows[index];
-                    if (missingDesktopRuntime && row[0] != "en") continue;
+                    if (cancelTerms && row[0] != "en") continue;
                     if (interactive && row[0] != "ru") continue;
                     int pid = attachedSetupPid;
                     if (pid == 0)
@@ -328,29 +328,36 @@ namespace Hoodwin.Tests
                             var confirm = controls.First(w => Class(w).IndexOf("BUTTON",StringComparison.OrdinalIgnoreCase) >= 0 && TextOf(w) != row[5]);
                             Capture(picker,Path.Combine(evidence,row[0] + "-picker.png"));
                             PostMessage(confirm,0x00f5,IntPtr.Zero,IntPtr.Zero);
+                            if (!uninstall)
+                            {
+                                var terms = Wait(() => Windows(desk,true).FirstOrDefault(w => WindowProcess(w) == child.Id &&
+                                    Windows(w,false).Any(c => GetDlgCtrlID(c) == 1000 && Class(c).StartsWith("RichEdit",StringComparison.OrdinalIgnoreCase))),
+                                    "Microsoft terms " + row[0]);
+                                var editor = Windows(terms,false).Single(c => GetDlgCtrlID(c) == 1000);
+                                var agreement = new StringBuilder(65536);
+                                SendMessage(editor, 0x000D, (IntPtr)agreement.Capacity, agreement);
+                                string button = TextOf(GetDlgItem(terms,1));
+                                Capture(terms,Path.Combine(evidence,row[0] + "-terms.png"));
+                                if (!agreement.ToString().Contains("MICROSOFT .NET LIBRARY") ||
+                                    !agreement.ToString().Contains("EULAID:WIN10SDK") ||
+                                    !agreement.ToString().Contains("GNU GPL version 3 only") ||
+                                    String.IsNullOrWhiteSpace(button) || (row[0] == "en" && !button.Replace("&","").Contains("Agree")))
+                                    throw new Exception("Incomplete Microsoft terms or button: " + row[0] + " / " + agreement.Length + " / " + button);
+                                if (cancelTerms)
+                                {
+                                    var processHandle = child.Handle;
+                                    PostMessage(GetDlgItem(terms,2),0x00f5,IntPtr.Zero,IntPtr.Zero);
+                                    int exitCode;
+                                    if (!child.WaitForExit(6000) || !GetExitCodeProcess(processHandle,out exitCode) || exitCode == 0)
+                                        throw new Exception("Terms cancellation");
+                                    results.Add("Cancelled at Microsoft terms before destination selection.");
+                                    continue;
+                                }
+                                results.Add(row[0] + ": Microsoft terms / " + button);
+                                PostMessage(GetDlgItem(terms,1),0x00f5,IntPtr.Zero,IntPtr.Zero);
+                            }
                             var wizard = Wait(() => Windows(desk,true).FirstOrDefault(w => (!interactive || WindowProcess(w) == child.Id) && Windows(w,false).Any(c =>
                                 uninstall ? TextOf(c) == row[6] : GetDlgCtrlID(c) == 1019)), "NSIS page " + row[0]);
-                            if (missingDesktopRuntime)
-                            {
-                                IntPtr processHandle = child.Handle;
-                                PostMessage(GetDlgItem(wizard,1),0x00f5,IntPtr.Zero,IntPtr.Zero);
-                                int previousPid = 0;
-                                foreach (string action in new[] { row[21], row[5] })
-                                {
-                                    var prompt = Wait(() => Windows(desk,true).FirstOrDefault(w => WindowProcess(w) != previousPid &&
-                                        Windows(w,false).Any(c => TextOf(c) == row[21])), "Missing Desktop Runtime dialog");
-                                    var items = Windows(prompt,false);
-                                    if (!items.Any(c => TextOf(c) == ".NET Desktop Runtime 10 (Windows x64)"))
-                                        throw new Exception("Recovery component changed");
-                                    previousPid = WindowProcess(prompt);
-                                    PostMessage(items.Single(c => TextOf(c) == action),0x00f5,IntPtr.Zero,IntPtr.Zero);
-                                }
-                                int exitCode;
-                                if (!child.WaitForExit(6000) || !GetExitCodeProcess(processHandle,out exitCode) || exitCode == 0)
-                                    throw new Exception("Setup did not exit with a cancellation");
-                                results.Add("Shipped setup rechecked the missing Desktop Runtime and cancelled before maintenance.");
-                                continue;
-                            }
                             Wait(() => !IsIconic(wizard) && (!interactive || GetForegroundWindow() == wizard) ? wizard : IntPtr.Zero,
                                 "Wizard restored and active after language selection");
                             if (interactive) results.Add("Picker active before confirmation. Wizard restored and foreground without probe activation after confirmation.");

@@ -6,6 +6,9 @@ Builds the unsigned Windows x64 Hoodwin installer and ready-to-run ZIP.
 Writes both downloads and their build record under artifacts/installer/<run>/<version>.
 Requires the application build toolchain, the .NET Framework 4.8 reference assemblies,
 NSIS 3.13 (use -NsisDirectory for a custom location) and the project's populated NuGet cache.
+To prepare the cache from the repository root with a matching SDK, run:
+dotnet restore src/Hoodwin/Hoodwin.csproj -r win-x64 -p:SelfContained=true -p:RuntimeFrameworkVersion=10.0.16 -p:DisableTransitiveFrameworkReferenceDownloads=true -p:HoodwinX64Package=true
+For servicing, update the runtime patch and notices together, refresh the cache, then rebuild and verify both downloads.
 With -Revision the selected commit supplies the application, packaging sources and build scripts.
 Omit -Revision for local fixture builds with tracked application edits and working-tree packaging.
 Use -IncludeNextPatchFixture to also build a simulated update for installer testing.
@@ -22,6 +25,9 @@ if (!$NsisDirectory) { $NsisDirectory = Join-Path $root '.cache/nsis-toolset/nsi
 $makeNsis = Join-Path $NsisDirectory 'makensis.exe'
 $framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8'
 $nuget = Join-Path $root '.cache/nuget'
+$runtimePatch = '10.0.16'
+$runtimeOptions = @('-r','win-x64','-p:SelfContained=true',"-p:RuntimeFrameworkVersion=$runtimePatch",
+    '-p:DisableTransitiveFrameworkReferenceDownloads=true','-p:HoodwinX64Package=true')
 function Invoke-Tool($command, [string[]]$arguments) {
     & $command @arguments
     if ($LASTEXITCODE -ne 0) { throw "$([IO.Path]::GetFileName($command)) failed ($LASTEXITCODE)." }
@@ -90,21 +96,53 @@ function Compile-Worker($output, $inventory, $languages, $payload) {
         $argsCsc += "/reference:$(Join-Path $framework "$assembly.dll")"
     }
     if ($payload) { $argsCsc += "/resource:$payload,payload" }
-    $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
+    $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs').FullName
     $argsCsc += Join-Path $source 'src/Hoodwin/Application/ProfileTransition.cs'
     Invoke-Tool dotnet $argsCsc
-
 }
+
+function Get-RuntimeRecord($runtime, $inputsPath) {
+    $publish = Get-Content -Raw -LiteralPath $inputsPath | ConvertFrom-Json
+    $config = (Get-Content -Raw -LiteralPath (Join-Path $runtime 'Hoodwin.runtimeconfig.json') | ConvertFrom-Json).runtimeOptions
+    if ($config.framework -or $config.frameworks -or $config.includedFrameworks.Count -ne 2 -or
+        $publish.Properties.RuntimeIdentifier -ne 'win-x64') { throw 'Expected a self-contained win-x64 Desktop publish.' }
+    $hostPath = $publish.Properties.AppHostSourcePath
+    if (!$hostPath.EndsWith("\$runtimePatch\runtimes\win-x64\native\apphost.exe",[StringComparison]::OrdinalIgnoreCase)) {
+        throw "Expected the .NET $runtimePatch x64 apphost. Check the installed SDK."
+    }
+    $packs = foreach ($framework in 'Microsoft.NETCore.App','Microsoft.WindowsDesktop.App') {
+        $included = @($config.includedFrameworks | Where-Object name -eq $framework)
+        $pack = @($publish.Items.ResolvedRuntimePack | Where-Object NuGetPackageId -eq "$framework.Runtime.win-x64")
+        if ($included.Count -ne 1 -or $included[0].version -ne $runtimePatch -or
+            $pack.Count -ne 1 -or $pack[0].NuGetPackageVersion -ne $runtimePatch) {
+            throw "Expected $framework $runtimePatch in the self-contained publish."
+        }
+        $id = $pack[0].NuGetPackageId
+        $archive = Join-Path $pack[0].PackageDirectory "$id.$runtimePatch.nupkg"
+        [ordered]@{ id=$id; version=$runtimePatch; sha256=(Get-FileHash -LiteralPath $archive).Hash }
+    }
+    [ordered]@{ rid=$publish.Properties.RuntimeIdentifier; selfContained=$true; packs=$packs
+        appHostVersion=$runtimePatch; appHostTemplateSha256=(Get-FileHash -LiteralPath $hostPath).Hash }
+}
+
 function Build-Version($version, $fixture) {
     $work = [IO.Directory]::CreateDirectory((Join-Path $scratch $version)).FullName
     $runtime = Join-Path $work 'publish'
     $out = [IO.Directory]::CreateDirectory((Join-Path $retained $version)).FullName
-    Invoke-Tool dotnet @('publish',$project,'-c','Release','--no-restore','--no-self-contained','-o',$runtime,
-        "-p:Version=$version","-p:Company=$publisher","-p:HoodwinCaptureToolset=$($captureTools.Path)",'-p:HoodwinX64Package=true','-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false','--nologo')
-    Copy-Item -LiteralPath (Join-Path $packaging 'WINDOWS-SETUP.txt') -Destination $runtime
+    $inputsPath = Join-Path $work 'publish-inputs.json'
+    Invoke-Tool dotnet (@('publish',$project,'-c','Release','--no-restore','-o',$runtime,
+        "-p:Version=$version","-p:Company=$publisher","-p:HoodwinCaptureToolset=$($captureTools.Path)",
+        '-p:AppHostDotNetSearch=AppLocal','-p:CopyOutputSymbolsToPublishDirectory=false','-p:PublishReferencesDocumentationFiles=false',
+        '-getProperty:AppHostSourcePath,RuntimeIdentifier','-getItem:ResolvedRuntimePack',"-getResultOutputFile:$inputsPath",'--nologo') + $runtimeOptions)
+    $dotnetRuntime = Get-RuntimeRecord $runtime $inputsPath
+    foreach ($document in 'WINDOWS-SETUP.txt','EULA.txt') {
+        Copy-Item -LiteralPath (Join-Path $packaging $document) -Destination $runtime
+    }
     $inventory = Join-Path $work 'inventory.txt'
     $names = @(Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object { [IO.Path]::GetRelativePath($runtime,$_.FullName) })
-    foreach ($required in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json','Hoodwin.deps.json','HdrCaptureNative.dll','runtimes\win-x64\native\WebView2Loader.dll') {
+    foreach ($required in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json','Hoodwin.deps.json','HdrCaptureNative.dll',
+        'WebView2Loader.dll','hostfxr.dll','hostpolicy.dll','coreclr.dll','System.Private.CoreLib.dll',
+        'PresentationFramework.dll','System.Windows.Forms.dll','vcruntime140_cor3.dll','D3DCompiler_47_cor3.dll') {
         if ($names -notcontains $required) { throw "Missing runtime file $required" }
     }
     # Archive the clean publish before NSIS adds the installer-only uninstaller.
@@ -131,10 +169,11 @@ function Build-Version($version, $fixture) {
     Compile-Worker $installWorker $inventory $langFile $payload
     $installer = Join-Path $out "Hoodwin-$version-win-x64-setup.exe"
     $protectedInstall = Join-Path $work 'ProtectedInstall.exe'
-    Invoke-Tool $makeNsis ($common + @("/DOUTPUT=$protectedInstall","/DWORKER=$installWorker",$protectedNsi))
+    Invoke-Tool $makeNsis ($common + @('/DINSTALL',"/DOUTPUT=$protectedInstall","/DWORKER=$installWorker",$protectedNsi))
 
     $runtimeKiB = [math]::Ceiling((Get-ChildItem -Recurse -File -LiteralPath $runtime | Measure-Object Length -Sum).Sum / 1KB)
-    Invoke-Tool $makeNsis ($common + @("/DRUNTIME_KIB=$runtimeKiB","/DRUNTIME=$runtime","/DDESKTOP_CHECK=$desktopCheck","/DOUTPUT=$installer","/DWORKER=$installWorker","/DPROTECTED_WORKER=$protectedInstall",$nsi))
+    # The same small, payload-free worker coordinates setup and removal in the player's session.
+    Invoke-Tool $makeNsis ($common + @("/DRUNTIME_KIB=$runtimeKiB","/DTERMS=$terms","/DOUTPUT=$installer","/DWORKER=$removeWorker","/DPROTECTED_WORKER=$protectedInstall",$nsi))
 
     $files = Get-ChildItem -Recurse -File -LiteralPath $runtime | ForEach-Object {
         [ordered]@{path=[IO.Path]::GetRelativePath($runtime,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash;bytes=$_.Length}
@@ -143,7 +182,8 @@ function Build-Version($version, $fixture) {
         installer=[IO.Path]::GetFileName($installer);sha256=(Get-FileHash -LiteralPath $installer).Hash;
         bytes=(Get-Item -LiteralPath $installer).Length;
         runtimeArchive=[ordered]@{name=[IO.Path]::GetFileName($runtimeArchive);sha256=(Get-FileHash -LiteralPath $runtimeArchive).Hash;bytes=(Get-Item -LiteralPath $runtimeArchive).Length};
-        nsis=$nsisVersion;dotnetSdk=$dotnetVersion;windows=[Environment]::OSVersion.VersionString;
+        nsis=$nsisVersion;dotnetSdk=$dotnetVersion;dotnetRuntime=$dotnetRuntime;windows=[Environment]::OSVersion.VersionString;
+        fileWorkerSha256=(Get-FileHash -LiteralPath $installWorker).Hash;
         captureToolset=$captureTools.Version;captureCompiler=$captureTools.Compiler;
         captureWindowsSdk=$captureTools.WindowsSdk;captureRuntime=$captureTools.Runtime;
         productPatchSha256=$productPatchSha256;packagingInputs=$inputs;payload=$files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'build.json') -Encoding utf8
@@ -156,9 +196,9 @@ if ($nsisVersion -notmatch '^v?3\.13$') { throw "Expected NSIS 3.13. Found $nsis
 $dotnetVersion = (& dotnet --version).Trim()
 $compiler = Join-Path $env:ProgramFiles "dotnet/sdk/$dotnetVersion/Roslyn/bincore/csc.dll"
 $captureTools = & (Join-Path $PSScriptRoot 'build-capture.ps1') -DescribeToolset
-$desktopCheck = Join-Path $scratch 'DesktopRuntimeCheck.dll'
-Invoke-Tool dotnet @($compiler,'/nologo','/nostdlib+','/target:exe','/platform:x64','/optimize+','/deterministic+',
-    "/reference:$(Join-Path $framework 'mscorlib.dll')","/out:$desktopCheck",(Join-Path $packaging 'DesktopRuntimeCheck.cs'))
+$terms = Join-Path $scratch 'terms.txt'
+# NSIS LicenseData reads a Unicode plain-text license with a UTF-16LE BOM.
+[IO.File]::WriteAllText($terms,[IO.File]::ReadAllText((Join-Path $packaging 'EULA.txt')),[Text.Encoding]::Unicode)
 $snapshot = Join-Path $retained 'product-source.zip'
 Invoke-Tool git @('-C',$root,'archive','--format=zip',"-o",$snapshot,$commit)
 $source = Join-Path $scratch 'source'
@@ -182,7 +222,7 @@ foreach ($fixture in $UpgradeFixtureVersion) {
     }
 }
 $icon = Join-Path $source 'src/Hoodwin/Assets/Hoodwin.ico'
-Invoke-Tool dotnet @('restore',$project,'--packages',$nuget,'--source',$nuget,'-p:NuGetAudit=false','--nologo')
+Invoke-Tool dotnet (@('restore',$project,'--packages',$nuget,'--source',$nuget,'-p:NuGetAudit=false','--nologo') + $runtimeOptions)
 $inputs = @(Get-ChildItem -LiteralPath $packaging -File) + @(Get-Item -LiteralPath $PSCommandPath,(Join-Path $PSScriptRoot 'build-capture.ps1')) | ForEach-Object {
     [ordered]@{path=[IO.Path]::GetRelativePath($root,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}
 }

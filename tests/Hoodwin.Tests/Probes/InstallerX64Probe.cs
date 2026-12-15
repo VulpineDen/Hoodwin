@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -20,6 +22,14 @@ internal static class InstallerX64Probe
             {
                 var environment = await CoreWebView2Environment.CreateAsync(null, args[0]);
                 await view.EnsureCoreWebView2Async(environment);
+                foreach (var assembly in new[] { typeof(Form).Assembly, typeof(System.Windows.Application).Assembly })
+                    if (!string.Equals(assembly.Location, Path.Combine(AppContext.BaseDirectory, assembly.GetName().Name + ".dll"),
+                        StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Desktop assembly outside the package: " + assembly.Location);
+                using var process = Process.GetCurrentProcess();
+                var loader = Path.Combine(AppContext.BaseDirectory, "WebView2Loader.dll");
+                if (!process.Modules.Cast<ProcessModule>().Any(m => string.Equals(m.FileName, loader, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("The packaged x64 WebView2 loader was not loaded.");
                 var core = view.CoreWebView2;
                 var loaded = new TaskCompletionSource<bool>();
                 core.NavigationCompleted += (_, e) => loaded.TrySetResult(e.IsSuccess);
