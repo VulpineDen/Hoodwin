@@ -14,7 +14,7 @@
     <Authors>Vladyslav Merdov</Authors>
     <Copyright>Hoodwin software © 2026 Vladyslav Merdov</Copyright>
     <ApplicationIcon>Assets/Hoodwin.ico</ApplicationIcon>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RestorePackagesPath>../../.cache/nuget</RestorePackagesPath>
     <!-- The SDK runtime asset supplies the x64 loader, including its entry in Hoodwin.deps.json. -->
@@ -38,11 +38,6 @@
   </ItemGroup>
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup><Reference Remove="@(Reference)" Condition="$([System.String]::Copy('%(Reference.Identity)').EndsWith('Microsoft.Web.WebView2.Wpf.dll'))" /></ItemGroup>
-  </Target>
-  <Target Name="SelectPackagedWebViewLoader" AfterTargets="ResolvePackageAssets" Condition="'$(HoodwinX64Package)' == 'true'">
-    <ItemGroup>
-      <RuntimeTargetsCopyLocalItems Remove="$(NuGetPackageRoot)\microsoft.web.webview2\*\runtimes\win-arm64\native\WebView2Loader.dll;$(NuGetPackageRoot)\microsoft.web.webview2\*\runtimes\win-x86\native\WebView2Loader.dll" />
-    </ItemGroup>
   </Target>
   <Target Name="BuildHdrCapture" Inputs="Capture/Native/Capture.cpp;../../scripts/build-capture.ps1" Outputs="$(IntermediateOutputPath)native/HdrCaptureNative.dll">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../../scripts/build-capture.ps1&quot; -OutputDirectory &quot;$(IntermediateOutputPath)native&quot; -Toolset &quot;$(HoodwinCaptureToolset)&quot;" />

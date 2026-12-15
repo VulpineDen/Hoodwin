@@ -9,6 +9,10 @@ internal static class InstallerLanguageProbe
     static int Main(string[] args)
     {
         var product = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[0]));
+        string directory = Path.GetDirectoryName(product.Location);
+        if (File.Exists(Path.Combine(directory, "coreclr.dll")) &&
+            !string.Equals(Path.GetDirectoryName(typeof(object).Assembly.Location), directory, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The language probe did not use the packaged runtime.");
         var profile = Activator.CreateInstance(product.GetType("HoodwinProfile", true), new object[] { Path.GetFullPath(args[1]) });
         var program = product.GetType("Program", true);
         const BindingFlags methods = BindingFlags.Static | BindingFlags.NonPublic;

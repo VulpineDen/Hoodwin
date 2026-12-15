@@ -21,7 +21,7 @@ namespace Hoodwin.Setup
     internal static class Package
     {
         internal const string Name = "Hoodwin.ClassicInstallerTest";
-        internal const int ProfileError = 21, LanguageError = 22, DotNetError = 23, WebViewError = 24, VcError = 25;
+        internal const int ProfileError = 21, LanguageError = 22, WebViewError = 24;
         internal const int FileInUse = 29, ManualExit = 30;
         const string FileInUseResponse = "file-in-use";
         const string InteractiveInstall = "install-interactive", FileConflict = "file-conflict", ConflictCancelled = "conflict-cancelled";
@@ -223,12 +223,15 @@ namespace Hoodwin.Setup
             {
                 var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "files " + pipeName + " " + current.User.Value)
                     { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden };
-                if (NeedsElevation(root))
+                // Only the file helper carries the installation archive. The player
+                // coordinator can still perform removal and recovery without it.
+                bool elevate = NeedsElevation(root);
+                if (install || elevate)
                 {
                     start.FileName = Path.Combine(Path.GetDirectoryName(start.FileName), "Hoodwin.Files.exe");
                     start.Arguments = pipeName + " " + current.User.Value;
                     start.WorkingDirectory = Environment.SystemDirectory;
-                    start.Verb = "runas";
+                    if (elevate) start.Verb = "runas";
                 }
                 using (var child = Process.Start(start))
                 {

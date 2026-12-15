@@ -52,26 +52,26 @@ for ($i=0; $i -lt $old.Lines.Count; $i++) {
 $unchanged = { $_ -notlike 'LangString ProfileCleanupPending *' }
 Check ((($current.Nsis | Where-Object $unchanged) -join "`n") -ceq (($old.Nsis | Where-Object $unchanged) -join "`n")) 'Other generated NSIS captions match the previous installer'
 Add-Type -Path (Join-Path $PSScriptRoot 'InstallerCatalogDialogs.cs') -ReferencedAssemblies System,System.Core,System.Windows.Forms,System.Drawing
-Check ([InstallerCatalogDialogs]::Check($current.Assembly,[string[]]$currentTags) -eq 55) 'All 55 picker, prerequisite and conflict dialogs on the private desktop'
+Check ([InstallerCatalogDialogs]::Check($current.Assembly,[string[]]$currentTags) -eq 33) 'All 33 picker, prerequisite and conflict dialogs on the private desktop'
 
 Action $old Prepare
 Action $old Commit
 $other = Join-Path $app 'runtimes/win-arm64/native/notes.txt'
 [IO.File]::WriteAllText($other,'foreign neighbor')
-$retired = @('win-arm64','win-x86') | ForEach-Object { Join-Path $app "runtimes/$_/native/WebView2Loader.dll" }
+$retired = @('win-arm64','win-x86','win-x64') | ForEach-Object { Join-Path $app "runtimes/$_/native/WebView2Loader.dll" }
 $hashes = @($retired | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $deps = Join-Path $app 'Hoodwin.deps.json'
 $oldDeps = (Get-FileHash -LiteralPath $deps).Hash
 Action $current Prepare
-Check (!(Test-Path $retired[0]) -and !(Test-Path $retired[1]) -and (Test-Path $other)) 'Upgrade retires just the two former loader files'
+Check (!(Test-Path $retired[0]) -and !(Test-Path $retired[1]) -and !(Test-Path $retired[2]) -and (Test-Path $other)) 'Upgrade retires just the three former loader files'
 Action $current Recover
 Action $current Recover
 Check ((Get-FileHash $deps).Hash -ceq $oldDeps -and (Get-FileHash $retired[0]).Hash -ceq $hashes[0] -and
-    (Get-FileHash $retired[1]).Hash -ceq $hashes[1] -and [IO.File]::ReadAllText($other) -ceq 'foreign neighbor') 'Repeated rollback restores both old DLLs and the dependency manifest'
+    (Get-FileHash $retired[1]).Hash -ceq $hashes[1] -and (Get-FileHash $retired[2]).Hash -ceq $hashes[2] -and [IO.File]::ReadAllText($other) -ceq 'foreign neighbor') 'Repeated rollback restores all old DLLs and the dependency manifest'
 Action $current Prepare
 Action $current Commit
 $declared = Get-Content -Raw -Encoding UTF8 $deps
-Check (!(Test-Path $retired[0]) -and !(Test-Path $retired[1]) -and (Test-Path (Join-Path $app 'runtimes/win-x64/native/WebView2Loader.dll')) -and
+Check (!(Test-Path $retired[0]) -and !(Test-Path $retired[1]) -and !(Test-Path $retired[2]) -and (Test-Path (Join-Path $app 'WebView2Loader.dll')) -and
     $declared -match 'runtimes/win-x64/native/WebView2Loader.dll' -and $declared -notmatch 'runtimes/win-(arm64|x86)/native/WebView2Loader.dll' -and
     [IO.File]::ReadAllText($other) -ceq 'foreign neighbor') 'Committed runtime and deps.json include only the x64 loader'
 

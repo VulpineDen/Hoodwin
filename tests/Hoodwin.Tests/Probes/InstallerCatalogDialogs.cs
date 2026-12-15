@@ -68,18 +68,15 @@ public static class InstallerCatalogDialogs
                     });
                     if ((int)picked != id) throw new Exception(tag + ": picker language");
                     checks++;
-                    foreach (var code in new[] { 23, 24, 25 })
-                    {
-                        var result = Inspect(recovery, new object[] { tag, code }, dialog => {
-                            var text = Children(dialog).Select(c => c.Text).ToArray();
-                            if (!text.Contains(row["Prerequisite"]) || ((Button)dialog.AcceptButton).Text != row["CheckAgain"] ||
-                                ((Button)dialog.CancelButton).Text != row["Cancel"] || (code == 24 && !text.Contains(row["EvergreenDownload"])))
-                                throw new Exception(tag + ": prerequisite captions");
-                            dialog.CancelButton.PerformClick();
-                        });
-                        if ((int)result != code) throw new Exception(tag + ": prerequisite cancellation");
-                        checks++;
-                    }
+                    var result = Inspect(recovery, new object[] { tag, 24 }, dialog => {
+                        var text = Children(dialog).Select(c => c.Text).ToArray();
+                        if (!text.Contains(row["Prerequisite"]) || ((Button)dialog.AcceptButton).Text != row["CheckAgain"] ||
+                            ((Button)dialog.CancelButton).Text != row["Cancel"] || !text.Contains(row["EvergreenDownload"]))
+                            throw new Exception(tag + ": prerequisite captions");
+                        dialog.CancelButton.PerformClick();
+                    });
+                    if ((int)result != 24) throw new Exception(tag + ": prerequisite cancellation");
+                    checks++;
                     var decision = Inspect(conflict, new object[] { tag, @"C:\synthetic\file", owner.Handle }, dialog => {
                         var text = Children(dialog).Select(c => c.Text).ToArray();
                         if (dialog.AcceptButton != dialog.CancelButton || ((Button)dialog.CancelButton).Text != row["Cancel"] ||

@@ -8,24 +8,30 @@ the foreground game.
 
 Hoodwin runs on Windows 10 and Windows 11 with an Intel or AMD x64 processor
 and a 64-bit operating system. Check **Settings → System → About → System type**.
-Setup and the ZIP require the x64 .NET Desktop Runtime 10, Microsoft Edge
-WebView2 Evergreen Runtime and the x64 Microsoft Visual C++ v14 Redistributable.
+Starting with 1.0.2, both Windows downloads include .NET 10 Desktop and
+the Visual C++ runtime needed for capture. You can skip separate downloads
+for both. Update Hoodwin to get fixes for these bundled components.
 
-For a GitHub release tagged `vX.Y.Z`, the download names use `X.Y.Z` without
-the initial `v`. Choose `Hoodwin-X.Y.Z-win-x64-setup.exe` for the installer.
-On older Windows 10 systems, setup may ask for .NET Framework 4.8 before
-the language picker appears.
-If prompted, install it and reopen setup. Setup checks the three application
-runtimes before closing Hoodwin or changing program files. If it finds a
-missing component or an older VC++ runtime, open the Microsoft link,
-finish installing the component and choose **Check again**. If Windows needs
-a restart, reopen setup afterwards.
+Choose a file from the [latest release](https://github.com/VulpineDen/Hoodwin/releases/latest).
+Read the [Microsoft terms](../packaging/windows/EULA.txt) for the included
+components before using them.
 
-For the ZIP, download `Hoodwin-X.Y.Z-win-x64.zip` from the release, extract
-the whole archive and run **Hoodwin.exe** once the required components are
-installed. The included plain-text guide opens in Windows Notepad even when
-you are offline or Hoodwin cannot start. For Microsoft download addresses
-and offline WebView2 instructions, see [WINDOWS-SETUP.txt](../packaging/windows/WINDOWS-SETUP.txt).
+- **Setup** (`Hoodwin-X.Y.Z-win-x64-setup.exe`) installs or updates Hoodwin.
+  Choose your language, review the terms and select **I Agree** to continue.
+  You can also run the matching installer to repair missing files.
+- **ZIP** (`Hoodwin-X.Y.Z-win-x64.zip`) runs without installation. Extract
+  the entire archive into a new folder, read `EULA.txt` and run **Hoodwin.exe**.
+  If files are missing, extract the full archive again into an empty folder.
+
+Hoodwin uses the **Microsoft Edge WebView2 Evergreen Runtime** installed
+on your PC. If it is missing, follow the download or offline instructions in
+[WINDOWS-SETUP.txt](../packaging/windows/WINDOWS-SETUP.txt). After installation,
+choose **Check again** in Setup or reopen **Hoodwin.exe** for the ZIP.
+Restart Windows first if prompted.
+
+On older Windows 10 systems, the installer may ask for **.NET Framework 4.8**
+before the language picker appears. Install it and reopen Setup. This
+requirement applies only to the wizard.
 
 Hoodwin and its installer are unsigned. Windows may identify the publisher
 as unknown. In Task Manager, WebView2 can appear in a separate group while

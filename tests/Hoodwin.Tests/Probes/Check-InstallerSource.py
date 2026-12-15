@@ -68,9 +68,8 @@ def main():
     if args.release:
         packaging = {name for name in expected if PurePosixPath(name).parent == PurePosixPath("packaging/windows")}
         packaging.add("scripts/build-installer.ps1")
-        # Runtime prerequisite checks also use build-capture to obtain the VC runtime minimum.
-        # Earlier installers used that script only from the verified product-source archive.
-        if "packaging/windows/DesktopRuntimeCheck.cs" in packaging:
+        # Older installers used the capture script only from the product-source archive.
+        if record.get("dotnetRuntime") or "packaging/windows/DesktopRuntimeCheck.cs" in packaging:
             packaging.add("scripts/build-capture.ps1")
         patch = bundle / "product-changes.patch"
         if record.get("productPatchSha256") or (patch.is_file() and patch.stat().st_size) or set(inputs) != packaging:
@@ -95,11 +94,11 @@ def main():
             if Path(archive_name).name != archive_name:
                 raise RuntimeError("The runtime archive must be in the product build directory")
             with ZipFile(release_dir / archive_name) as runtime:
-                instructions = "WINDOWS-SETUP.txt"
-                source = "packaging/windows/" + instructions
-                count = runtime.namelist().count(instructions)
-                if count != int(source in expected) or (count and runtime.read(instructions) != archive.read(source)):
-                    raise RuntimeError("The runtime ZIP contains different setup instructions")
+                for document in ("WINDOWS-SETUP.txt", "EULA.txt"):
+                    source = "packaging/windows/" + document
+                    count = runtime.namelist().count(document)
+                    if count != int(source in expected) or (count and runtime.read(document) != archive.read(source)):
+                        raise RuntimeError(f"The runtime ZIP contains a different {document}")
     result = {"productCommit": commit, "verifiedGitBlobs": len(expected), "verifiedInstallerInputs": len(inputs),
               "privatePathKeyOrBuildResidueMatches": sorted(set(findings))}
     (bundle / "source-check.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

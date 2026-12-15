@@ -33,6 +33,55 @@ function Check-LicenseFiles($source, $zip) {
         if ($original.Hash -ne $shipped) { throw "License material differs from source: $name" }
     }
 }
+function Check-DesktopRuntime($record, $publish) {
+    $runtime = $record.dotnetRuntime
+    $expected = @{}
+    $notices = (Get-Content -Raw -LiteralPath (Join-Path $publish 'THIRD-PARTY-NOTICES.md')) -replace '\s+',' '
+    # The Desktop implementations replace Core facades with the same destination name.
+    foreach ($id in 'Microsoft.NETCore.App.Runtime.win-x64','Microsoft.WindowsDesktop.App.Runtime.win-x64') {
+        $pack = @($runtime.packs | Where-Object id -eq $id)
+        if ($pack.Count -ne 1 -or $pack[0].version -ne $runtime.appHostVersion) { throw "Unexpected runtime pack: $id" }
+        $patch = $pack[0].version
+        $path = Join-Path $repo ".cache/nuget/$id/$patch/$id.$patch.nupkg"
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $pack[0].sha256) { throw "Runtime package changed: $id" }
+        $archive = [IO.Compression.ZipFile]::OpenRead($path)
+        try {
+            [xml]$list = [Text.Encoding]::UTF8.GetString((EntryBytes $archive 'data/RuntimeList.xml'))
+            foreach ($item in $list.FileList.File) {
+                $name = [IO.Path]::GetFileName($item.Path)
+                if ($item.Culture) { $name = Join-Path $item.Culture $name }
+                $expected[$name] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData((EntryBytes $archive $item.Path)))
+            }
+            foreach ($document in $archive.Entries.FullName -match '^(LICENSE(\.TXT)?|THIRD-PARTY-NOTICES\.TXT)$') {
+                $text = [Text.Encoding]::UTF8.GetString((EntryBytes $archive $document)).TrimStart([char]0xfeff).Trim()
+                if (!$notices.Contains(($text -replace '\s+',' '))) { throw "Missing $id/$document in notices" }
+            }
+        } finally { $archive.Dispose() }
+    }
+    $hashes = @{}
+    foreach ($file in $record.payload) { $hashes[$file.path] = $file.sha256 }
+    foreach ($name in $expected.Keys) {
+        if ($hashes[$name] -ne $expected[$name]) { throw "Runtime file differs from its pack: $name" }
+    }
+    $checks.Add("$version $($expected.Count) runtime assets and pack notices match upstream")
+    $tools = & (Join-Path $repo 'scripts/build-capture.ps1') -DescribeToolset
+    $dumpbin = Join-Path $tools.Path 'bin/Hostx64/x64/dumpbin.exe'
+    $images = @((Get-ChildItem -LiteralPath $publish -File -Recurse | Where-Object Extension -in '.dll','.exe').FullName)
+    $images += $setup
+    foreach ($helper in 'InstallWorker','RemoveWorker','ProtectedInstall','ProtectedRemove') {
+        $images += Join-Path $work "$version/$helper.exe"
+    }
+    # Keep each dumpbin command below the Windows command line length limit.
+    $imports = for ($offset = 0; $offset -lt $images.Count; $offset += 50) {
+        $batch = $images[$offset..([Math]::Min($offset + 49, $images.Count - 1))]
+        $dump = & $dumpbin /nologo /dependents @batch
+        if ($LASTEXITCODE -or ($dump -match '^Dump of file ').Count -ne $batch.Count) { throw 'Incomplete dependency scan.' }
+        $dump -match '^\s+(msvcp|msvcr|vcruntime|vccorlib|concrt|vcomp)14\d\w*\.dll\s*$' | ForEach-Object { $_.Trim() }
+    }
+    $system = @($imports | Where-Object { $_ -ne 'vcruntime140_cor3.dll' })
+    if ($system.Count) { throw "System VC++ imports: $($system -join ', ')" }
+    $checks.Add("$version $($images.Count) PE files without direct or delayed system VC++ v14 imports")
+}
 foreach ($version in $Versions) {
     $record = Get-Content -Raw -LiteralPath (Join-Path $bundlePath "$version/build.json") | ConvertFrom-Json
     $setup = Join-Path $bundlePath "$version/$($record.installer)"
@@ -89,6 +138,16 @@ foreach ($version in $Versions) {
         }
     }
     $checks.Add("$version payload digests")
+    if ($record.captureRuntime -or [version]$version -ge [version]'1.0.2') {
+        $publish = Join-Path $work "$version/publish"
+        $capture = & (Join-Path $PSScriptRoot 'Check-NativeCapture.ps1') -Path (Join-Path $publish 'HdrCaptureNative.dll')
+        $capture | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundlePath "$version/native-capture.json") -Encoding utf8
+        $checks.Add("$version x64 capture exports and Windows-only imports")
+        $instructions = Get-Content -Raw -LiteralPath (Join-Path $publish 'WINDOWS-SETUP.txt')
+        if ($instructions -match '(Visual C|VC)\+\+|vc_redist') { throw 'Offline instructions still require VC++.' }
+        $checks.Add("$version offline guide has no VC++ prerequisite")
+        if ($record.dotnetRuntime.selfContained) { Check-DesktopRuntime $record $publish }
+    }
     $zipName = "Hoodwin-$version-win-x64.zip"
     $zipPath = Join-Path $bundlePath "$version/$zipName"
     $hasProjectLicense = Test-Path -LiteralPath (Join-Path $work 'source/LICENSE')
@@ -105,6 +164,16 @@ foreach ($version in $Versions) {
             if ($hasProjectLicense) {
                 Check-LicenseFiles (Join-Path $work 'source') $zip
                 $checks.Add("$version runtime ZIP contains the two source license documents")
+            }
+            if ($record.dotnetRuntime.selfContained) {
+                $source = [IO.Compression.ZipFile]::OpenRead((Join-Path $bundlePath 'installer-source.zip'))
+                try { $terms = EntryBytes $source 'packaging/windows/EULA.txt' }
+                finally { $source.Dispose() }
+                if (![Linq.Enumerable]::SequenceEqual($terms,(EntryBytes $zip 'EULA.txt')) -or
+                    [Text.Encoding]::UTF8.GetString($terms) -cne [IO.File]::ReadAllText((Join-Path $work 'terms.txt'))) {
+                    throw 'Microsoft terms differ between source, wizard input and ZIP.'
+                }
+                $checks.Add("$version matching Microsoft terms in the wizard input and ZIP")
             }
             foreach ($file in $expected) {
                 $entry = $zip.GetEntry($file.path.Replace('\','/'))
@@ -123,5 +192,5 @@ foreach ($version in $Versions) {
 "Passed $($checks.Count) integrity checks."
 [ordered]@{scope='Pattern scan of the retained payload. Upstream paths require a release disposition.';findings=$findings} |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $bundlePath 'payload-privacy.json') -Encoding utf8
-if ($findings.Count) { Write-Warning "$($findings.Count) distribution findings across both packages. See payload-privacy.json." }
+if ($findings.Count) { Write-Warning "$($findings.Count) distribution findings in the checked payloads. See payload-privacy.json." }
 if (@($findings | Where-Object match -eq 'unclassified match').Count) { throw 'Unclassified private-data match.' }

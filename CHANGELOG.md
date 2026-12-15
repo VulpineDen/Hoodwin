@@ -1,5 +1,24 @@
 # Hoodwin changelog
 
+## 1.0.2 — 2026-12-15
+
+### Changed
+
+- Both [Windows downloads](docs/PRODUCT.md#windows-setup) include .NET Desktop
+  10.0.16. You can install Hoodwin or run the extracted ZIP without installing
+  .NET Desktop separately. Future Hoodwin releases will carry runtime updates.
+- Setup stores one copy of the application and shows the
+  [Microsoft terms](packaging/windows/EULA.txt) for the bundled components
+  after language selection. The ZIP includes the same terms in `EULA.txt`.
+  Unattended installation now requires explicit agreement as described in
+  [WINDOWS-SETUP.txt](packaging/windows/WINDOWS-SETUP.txt).
+
+### Fixed
+
+- Setup could keep asking for Visual C++ even after you installed the
+  suggested download. Screen capture now includes the runtime it needs,
+  so neither download requires a separate Visual C++ Redistributable.
+
 ## 1.0.1 — 2026-12-15
 
 ### Fixed

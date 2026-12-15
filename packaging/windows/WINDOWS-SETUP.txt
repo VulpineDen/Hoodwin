@@ -1,30 +1,28 @@
 Hoodwin for Windows 10 and Windows 11 (x64)
 
 In Settings > System > About, check System type for an x64-based processor
-and a 64-bit operating system. Setup and the ready-to-run ZIP use the same
-three Microsoft components. If all three are present, open Hoodwin.exe.
+and a 64-bit operating system. Both downloads include .NET 10 Desktop.
+Hoodwin updates include updates to the bundled runtime.
 
-1. .NET Desktop Runtime 10 for Windows x64 runs Hoodwin's desktop interface.
-   Install the latest 10.0 servicing update:
-   https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe
+Read EULA.txt for the included Microsoft components before using them.
+Hoodwin's license is in LICENSE. See THIRD-PARTY-NOTICES.md for credits.
+Setup asks you to agree to the Microsoft terms before installing. For
+unattended setup, use /S /ACCEPTMICROSOFTTERMS=1 only if you agree.
+Without explicit agreement, silent setup stops with exit code 34.
 
-2. Microsoft Edge WebView2 Evergreen Runtime displays embedded web pages.
-   Choose Evergreen Bootstrapper when online or Evergreen Standalone Installer
-   (x64) for an offline PC:
-   https://developer.microsoft.com/microsoft-edge/webview2/#download-section
+For the ZIP, extract the entire archive to a new folder and run Hoodwin.exe.
+If files are missing or damaged, extract the complete ZIP again to an empty
+folder or run the matching setup to repair an installed copy.
 
-3. Microsoft Visual C++ v14 Redistributable (x64) runs the native screen
-   capture component. Install or repair the current x64 package:
-   https://aka.ms/vc14/vc_redist.x64.exe
+Hoodwin uses Microsoft Edge WebView2 Evergreen Runtime to display web pages.
+If it is missing, choose Evergreen Bootstrapper online or Evergreen Standalone
+Installer (x64) for an offline PC.
+https://developer.microsoft.com/microsoft-edge/webview2/#download-section
 
 If a download fails, reconnect or transfer the appropriate Microsoft installer
 from an online PC. Complete Microsoft setup and choose Check again in Hoodwin
-Setup. If Microsoft requests a restart, restart Windows and reopen Hoodwin
-Setup. You can cancel and resume later.
-
-For the ZIP, extract the entire archive into one folder. After completing
-the steps above, start Hoodwin.exe from that folder. If Windows reports a
-missing framework on launch, install the Desktop Runtime in step 1.
+Setup or reopen Hoodwin.exe for the ZIP. If Microsoft requests a restart,
+restart Windows first. You can cancel and resume later.
 
 The setup wizard also uses Microsoft's .NET Framework 4.8 or later. Recent
 Windows installations include it. If prompted on an older Windows 10 PC, use

@@ -56,6 +56,6 @@ $foreground = if ($CheckForeground) {
 }
 $maintenanceButtons = @(Get-ChildItem -LiteralPath $evidence -Filter '*-maintenance.txt' | Sort-Object Name |
     ForEach-Object { [IO.File]::ReadAllText($_.FullName) })
-[ordered]@{ installer=(Get-FileHash $exe).Hash;pages=$observations;maintenanceButtons=$maintenanceButtons;removal=$removalObservations;foreground=$foreground;elevatedSetup=$desktopSetup;scope='Actual NSIS picker, destination, maintenance caption rendering and removal choices.' } |
+[ordered]@{ installer=(Get-FileHash $exe).Hash;pages=$observations;maintenanceButtons=$maintenanceButtons;removal=$removalObservations;foreground=$foreground;elevatedSetup=$desktopSetup;scope='Actual NSIS picker, Microsoft terms, destination, maintenance caption rendering and removal choices.' } |
     ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $evidence 'wizard.json')
 $observations
