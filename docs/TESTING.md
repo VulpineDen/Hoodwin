@@ -6,18 +6,18 @@ run directory and its `report.json` for review.
 
 [Run a test](#run-a-test) · [Review the result](#review-the-result) · [Investigate a problem](#investigate-a-problem) · [Choose a group](#fixture-map)
 
-## 1.0.1 regression baseline
+## 1.0.2 regression baseline
 
 On 2026-12-15 the full Windows regression passed on clean product and runner
-revision `d394732`. The x64 Release build completed with zero warnings and
-zero errors. All 44 groups and 2,770 checks passed. The 1.0.0 baseline at
-`34f26c7` covered 2,762 checks in the same 44 groups.
+revision `7760d56`. The x64 Release build completed with zero warnings and
+zero errors. All 2,770 checks in 44 groups passed, including 7 native HDR
+checks and 103 capture checks. The group list and counts match 1.0.1 at
+`d394732`.
 
-The eight new `webview-transcript` checks cover consecutive ChatGPT Web
-replies, pauses during generation and changes to the page while Hoodwin
-tracks a reply. The `text-render` composer check waits for WPF to update
-the document before verifying the typed emoji, caret and rendering mode.
-Installer and package probes run separately from the application suite.
+Separately, 2,783 focused package checks passed on the development PC.
+The owner installed and launched Hoodwin on clean Windows 11 without
+additional downloads and also ran the extracted ZIP. This manual check
+did not cover Windows 10 or an upgrade from a registered 1.0.1 installation.
 
 ## Run a test
 
@@ -222,6 +222,12 @@ cover source and payload integrity, prerequisites, setup languages, upgrade
 and rollback, file ownership, shortcuts and profile removal. Use disposable
 profiles for removal checks. Installed, ZIP and source copies normally
 share the same Windows user's data.
+
+Verify that both downloads load their own .NET runtime and the native
+capture DLL has no dependency on a system VC++ v14 installation. Compare
+the packaged files, Microsoft terms and notices. Check missing WebView2,
+agreement and cancellation in Setup, and repair of a missing runtime file.
+Use the previous release files when testing an upgrade.
 
 Record the build revision and package hashes with the probe results. Report
 interactive setup, repair, removal and clean-Windows observations separately
