@@ -197,7 +197,6 @@ Page custom ShowFinish ApplyFinish
       ${EndIf}
       ${If} $0 == 23
       ${OrIf} $0 == 24
-      ${OrIf} $0 == 25
         DetailPrint "$(Prerequisite) $1"
         IfSilent failed
         ClearErrors

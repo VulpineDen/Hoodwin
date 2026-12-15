@@ -89,6 +89,15 @@ foreach ($version in $Versions) {
         }
     }
     $checks.Add("$version payload digests")
+    if ($record.captureRuntime -or [version]$version -ge [version]'1.0.2') {
+        $publish = Join-Path $work "$version/publish"
+        $capture = & (Join-Path $PSScriptRoot 'Check-NativeCapture.ps1') -Path (Join-Path $publish 'HdrCaptureNative.dll')
+        $capture | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $bundlePath "$version/native-capture.json") -Encoding utf8
+        $checks.Add("$version x64 capture exports and Windows-only imports")
+        $instructions = Get-Content -Raw -LiteralPath (Join-Path $publish 'WINDOWS-SETUP.txt')
+        if ($instructions -match '(Visual C|VC)\+\+|vc_redist') { throw 'Offline instructions still require VC++.' }
+        $checks.Add("$version offline guide has no VC++ prerequisite")
+    }
     $zipName = "Hoodwin-$version-win-x64.zip"
     $zipPath = Join-Path $bundlePath "$version/$zipName"
     $hasProjectLicense = Test-Path -LiteralPath (Join-Path $work 'source/LICENSE')

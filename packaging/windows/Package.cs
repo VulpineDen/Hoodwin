@@ -21,7 +21,7 @@ namespace Hoodwin.Setup
     internal static class Package
     {
         internal const string Name = "Hoodwin.ClassicInstallerTest";
-        internal const int ProfileError = 21, LanguageError = 22, DotNetError = 23, WebViewError = 24, VcError = 25;
+        internal const int ProfileError = 21, LanguageError = 22, DotNetError = 23, WebViewError = 24;
         internal const int FileInUse = 29, ManualExit = 30;
         const string FileInUseResponse = "file-in-use";
         const string InteractiveInstall = "install-interactive", FileConflict = "file-conflict", ConflictCancelled = "conflict-cancelled";

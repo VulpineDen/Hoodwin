@@ -2,26 +2,18 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
-using System.IO;
 using System.Windows.Forms;
 
 namespace Hoodwin.Setup
 {
     internal static class Recovery
     {
-        internal static Version MinimumVcVersion()
-        {
-            using (var reader = new StreamReader(typeof(Recovery).Assembly.GetManifestResourceStream("vc-minimum")))
-                return Version.Parse(reader.ReadToEnd().Trim());
-        }
-
         internal static string Component(int code)
         {
             switch (code)
             {
                 case Package.DotNetError: return ".NET Desktop Runtime 10 (Windows x64)";
                 case Package.WebViewError: return "Microsoft Edge WebView2 Evergreen Runtime";
-                case Package.VcError: return "Microsoft Visual C++ v14 Redistributable (x64) ≥ " + MinimumVcVersion();
                 default: throw new ArgumentOutOfRangeException("code");
             }
         }
@@ -32,7 +24,6 @@ namespace Hoodwin.Setup
             {
                 case Package.DotNetError: return "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe";
                 case Package.WebViewError: return "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
-                case Package.VcError: return "https://aka.ms/vc14/vc_redist.x64.exe";
                 default: throw new ArgumentOutOfRangeException("code");
             }
         }

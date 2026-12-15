@@ -14,7 +14,7 @@
     <Authors>Vladyslav Merdov</Authors>
     <Copyright>Hoodwin software © 2026 Vladyslav Merdov</Copyright>
     <ApplicationIcon>Assets/Hoodwin.ico</ApplicationIcon>
-    <Version>1.0.1</Version>
+    <Version>1.0.2</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RestorePackagesPath>../../.cache/nuget</RestorePackagesPath>
     <!-- The SDK runtime asset supplies the x64 loader, including its entry in Hoodwin.deps.json. -->

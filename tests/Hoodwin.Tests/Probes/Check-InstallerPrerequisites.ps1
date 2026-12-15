@@ -3,8 +3,14 @@ param([Parameter(Mandatory)][string]$Bundle, [Parameter(Mandatory)][string]$Seve
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $bundlePath = (Resolve-Path $Bundle).Path
-$record = Get-Content -Raw (Join-Path $bundlePath '1.0.0/build.json') | ConvertFrom-Json
-$setup = Join-Path $bundlePath ('1.0.0/' + $record.installer)
+$releases = @(Get-ChildItem -Path (Join-Path $bundlePath '*/build.json') -File | ForEach-Object {
+    $build = Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json
+    if ($build.version -ne $_.Directory.Name) { throw 'Incorrect package version directory.' }
+    if ($build.upgradeFixture -eq $false) { $build }
+})
+if ($releases.Count -ne 1) { throw 'Expected one product build alongside any upgrade fixtures.' }
+$record = $releases[0]
+$setup = Join-Path $bundlePath "$($record.version)/$($record.installer)"
 if ((Get-FileHash $setup).Hash -ne $record.sha256) { throw 'Incorrect setup digest.' }
 $evidence = [IO.Directory]::CreateDirectory((Join-Path $bundlePath ('prerequisites-' + [guid]::NewGuid().ToString('N')))).FullName
 & $SevenZip x '-y' "-o$evidence" $setup | Out-Null
@@ -29,8 +35,15 @@ function DetectorCode {
 function Descendants($control) {
     foreach ($child in $control.Controls) { $child; Descendants $child }
 }
-$minimum = [version]$record.minimumVcRuntimeX64
-Check ($recovery.GetMethod('MinimumVcVersion',$methods).Invoke($null,@()) -eq $minimum) 'Worker and native build record agree on VC++ minimum'
+Check ($record.captureRuntime -ceq '/MT' -and $record.captureToolset -and $record.captureCompiler -and
+    $record.captureWindowsSdk -and !$record.PSObject.Properties['minimumVcRuntimeX64']) 'Build records static capture tools without a VC++ minimum'
+Check ($worker.GetManifestResourceNames() -notcontains 'vc-minimum' -and !$player.GetMethod('MeetsVcMinimum',$methods)) 'No VC++ minimum resource or version check'
+foreach ($method in 'Download','Component') {
+    $rejected = $false
+    try { $null = $recovery.GetMethod($method,$methods).Invoke($null,@(25)) }
+    catch { $rejected = $_.Exception.GetBaseException() -is [ArgumentOutOfRangeException] }
+    Check $rejected "Retired recovery code 25 has no $method"
+}
 Check ((DetectorCode) -eq 0) 'Extracted production detector accepts all installed components'
 $priorRoot = $env:DOTNET_ROOT_X64
 try {
@@ -70,11 +83,6 @@ try {
         Check ((DetectorCode) -eq 23) 'An x86-only host cannot satisfy the x64 apphost'
     }
 } finally { $env:DOTNET_ROOT_X64 = $priorRoot }
-$vc = $player.GetMethod('MeetsVcMinimum',$methods)
-foreach ($case in @(@($null,$null,$false),@(0,"v$minimum",$false),@(1,'invalid',$false),
-    @(1,'v14.0.0.0',$false),@(1,"v$minimum",$true),@(1,'v99.0.0.0',$true))) {
-    Check ($vc.Invoke($null,[object[]]@($case[0],$case[1],$minimum)) -eq $case[2]) "VC++ installed=$($case[0]) version=$($case[1]) accepted=$($case[2])"
-}
 $evergreen = $player.GetMethod('HasEvergreen',$methods)
 foreach ($case in @(@('155.0.0.1',$null,$true),@($null,'155.0.0.1',$true),@('0.0.0.0','155.0.0.1',$true),
     @($null,$null,$false),@('','0.0.0.0',$false),@('invalid','invalid',$false))) {
@@ -87,7 +95,7 @@ $reader = New-Object IO.StreamReader($stream)
 try { $rows = @($reader.ReadToEnd().TrimEnd() -split '\r?\n' | Where-Object { $_ -and !($_.StartsWith('#')) }) } finally { $reader.Dispose() }
 foreach ($line in $rows) {
     $row = $line.Split('|')
-    foreach ($code in 23,24,25) {
+    foreach ($code in 23,24) {
         $ui = @{ failure=$null; action=$row[9]; retry=$row[21]; cancel=$row[5]; web=$row[23] }
         $timer = New-Object Windows.Forms.Timer
         $timer.Interval = 80
@@ -97,7 +105,7 @@ foreach ($line in $rows) {
             try {
                 $controls = @(Descendants $dialog)
                 $link = $controls | Where-Object { $_ -is [Windows.Forms.LinkLabel] }
-                $url = @{'23'='https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe';'24'='https://developer.microsoft.com/microsoft-edge/webview2/#download-section';'25'='https://aka.ms/vc14/vc_redist.x64.exe'}[[string]$code]
+                $url = @{'23'='https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe';'24'='https://developer.microsoft.com/microsoft-edge/webview2/#download-section'}[[string]$code]
                 if (!$dialog.Visible -or $link.Text -cne $url -or !$link.Visible -or $controls.Text -cnotcontains $ui.action -or
                     $dialog.AcceptButton.Text -cne $ui.retry -or $dialog.CancelButton.Text -cne $ui.cancel) { throw 'Missing recovery text, download link or buttons.' }
                 if ($code -eq 24 -and $controls.Text -cnotcontains $ui.web) { throw 'Missing online and offline choices.' }
@@ -119,10 +127,9 @@ foreach ($line in $rows) {
 }
 Check ($rows.Count -eq 11) 'All eleven setup languages exercised'
 $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-$installedVc = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
 $machineView = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
 [ordered]@{packageSha256=$record.sha256;productCommit=$record.productCommit;windows="$($os.EditionID) $($os.DisplayVersion) $($os.CurrentBuild).$($os.UBR)";
-    architecture=$env:PROCESSOR_ARCHITECTURE;desktop=$desktop.Name;machineWebView=$machineView.pv;vc=$installedVc.Version;
+    architecture=$env:PROCESSOR_ARCHITECTURE;desktop=$desktop.Name;machineWebView=$machineView.pv;
     scope='Real detector on the host, isolated .NET installations, registration fixtures and production recovery dialogs';passed=$checks.ToArray()} |
     ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $evidence 'report.json')
 "Passed $($checks.Count) prerequisite checks. Evidence: $evidence"

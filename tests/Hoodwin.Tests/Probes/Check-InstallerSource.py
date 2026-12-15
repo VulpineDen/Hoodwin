@@ -68,7 +68,7 @@ def main():
     if args.release:
         packaging = {name for name in expected if PurePosixPath(name).parent == PurePosixPath("packaging/windows")}
         packaging.add("scripts/build-installer.ps1")
-        # Runtime prerequisite checks also use build-capture to obtain the VC runtime minimum.
+        # Installer builds with a Desktop probe also record the capture toolchain separately.
         # Earlier installers used that script only from the verified product-source archive.
         if "packaging/windows/DesktopRuntimeCheck.cs" in packaging:
             packaging.add("scripts/build-capture.ps1")

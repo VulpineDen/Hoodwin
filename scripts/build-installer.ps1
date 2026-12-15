@@ -89,7 +89,7 @@ function Compile-Worker($output, $inventory, $languages, $payload) {
     foreach ($assembly in 'mscorlib','System','System.Core','Microsoft.CSharp','System.IO.Compression','System.Drawing','System.Windows.Forms','System.Web.Extensions') {
         $argsCsc += "/reference:$(Join-Path $framework "$assembly.dll")"
     }
-    if ($payload) { $argsCsc += "/resource:$payload,payload"; $argsCsc += "/resource:$vcVersionFile,vc-minimum" }
+    if ($payload) { $argsCsc += "/resource:$payload,payload" }
     $argsCsc += (Get-ChildItem -LiteralPath $packaging -Filter '*.cs' | Where-Object Name -ne 'DesktopRuntimeCheck.cs').FullName
     $argsCsc += Join-Path $source 'src/Hoodwin/Application/ProfileTransition.cs'
     Invoke-Tool dotnet $argsCsc
@@ -144,7 +144,8 @@ function Build-Version($version, $fixture) {
         bytes=(Get-Item -LiteralPath $installer).Length;
         runtimeArchive=[ordered]@{name=[IO.Path]::GetFileName($runtimeArchive);sha256=(Get-FileHash -LiteralPath $runtimeArchive).Hash;bytes=(Get-Item -LiteralPath $runtimeArchive).Length};
         nsis=$nsisVersion;dotnetSdk=$dotnetVersion;windows=[Environment]::OSVersion.VersionString;
-        captureToolset=$captureTools.Version;minimumVcRuntimeX64=$captureTools.MinimumRuntime;
+        captureToolset=$captureTools.Version;captureCompiler=$captureTools.Compiler;
+        captureWindowsSdk=$captureTools.WindowsSdk;captureRuntime=$captureTools.Runtime;
         productPatchSha256=$productPatchSha256;packagingInputs=$inputs;payload=$files } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $out 'build.json') -Encoding utf8
     Write-Host "Built $installer"
     Write-Host "Built $runtimeArchive"
@@ -155,8 +156,6 @@ if ($nsisVersion -notmatch '^v?3\.13$') { throw "Expected NSIS 3.13. Found $nsis
 $dotnetVersion = (& dotnet --version).Trim()
 $compiler = Join-Path $env:ProgramFiles "dotnet/sdk/$dotnetVersion/Roslyn/bincore/csc.dll"
 $captureTools = & (Join-Path $PSScriptRoot 'build-capture.ps1') -DescribeToolset
-$vcVersionFile = Join-Path $scratch 'vc-minimum.txt'
-[IO.File]::WriteAllText($vcVersionFile,$captureTools.MinimumRuntime)
 $desktopCheck = Join-Path $scratch 'DesktopRuntimeCheck.dll'
 Invoke-Tool dotnet @($compiler,'/nologo','/nostdlib+','/target:exe','/platform:x64','/optimize+','/deterministic+',
     "/reference:$(Join-Path $framework 'mscorlib.dll')","/out:$desktopCheck",(Join-Path $packaging 'DesktopRuntimeCheck.cs'))

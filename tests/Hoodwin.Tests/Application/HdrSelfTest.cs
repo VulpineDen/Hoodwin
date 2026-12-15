@@ -108,7 +108,8 @@ internal static class HdrSelfTest
         bool hdr = HdrNative.RequiresHdr(Native.ClientBounds(game.Handle)!.Value);
         await Open(false);
         var draft = owner.ImageField<ScreenshotDraft>("screenshot");
-        check("HDR native: full capture retains source with correction off and opens preview", draft?.Source != null && draft.Source.IsHdr == hdr && !draft.HdrCorrection && owner.ImageField<ScreenshotPreview>("preview")!.IsVisible);
+        string capturePath = hdr ? "HDR desktop duplication" : "SDR BitBlt";
+        check($"HDR native: {capturePath} retains source with correction off and opens preview", draft?.Source != null && draft.Source.IsHdr == hdr && !draft.HdrCorrection && owner.ImageField<ScreenshotPreview>("preview")!.IsVisible);
         controller.SetHdrCorrection(true);
         for (int i = 0; i < 300 && owner.ImageField<bool>("correcting"); i++) await Task.Delay(10);
         check("HDR native: captured draft corrects without recapture", draft!.HdrCorrection && draft.Source != null && browser.Sends == 0);

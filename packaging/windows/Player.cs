@@ -46,17 +46,6 @@ namespace Hoodwin.Setup
                 if (!HasEvergreen(ReadVersion(machine32, webView), () => ReadVersion(Registry.CurrentUser, webView)))
                     throw new SetupFailure(Package.WebViewError, Recovery.Component(Package.WebViewError));
             }
-            using (var vc = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"))
-                if (!MeetsVcMinimum(vc == null ? null : vc.GetValue("Installed"),
-                    vc == null ? null : vc.GetValue("Version") as string, Recovery.MinimumVcVersion()))
-                    throw new SetupFailure(Package.VcError, Recovery.Component(Package.VcError));
-        }
-
-        internal static bool MeetsVcMinimum(object installedFlag, string value, Version minimum)
-        {
-            Version installed;
-            return value != null && Object.Equals(installedFlag, 1) &&
-                Version.TryParse(value.TrimStart('v','V'), out installed) && installed >= minimum;
         }
 
         static string ReadVersion(RegistryKey hive, string path)

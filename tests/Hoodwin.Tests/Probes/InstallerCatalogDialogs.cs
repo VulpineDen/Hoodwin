@@ -68,7 +68,7 @@ public static class InstallerCatalogDialogs
                     });
                     if ((int)picked != id) throw new Exception(tag + ": picker language");
                     checks++;
-                    foreach (var code in new[] { 23, 24, 25 })
+                    foreach (var code in new[] { 23, 24 })
                     {
                         var result = Inspect(recovery, new object[] { tag, code }, dialog => {
                             var text = Children(dialog).Select(c => c.Text).ToArray();

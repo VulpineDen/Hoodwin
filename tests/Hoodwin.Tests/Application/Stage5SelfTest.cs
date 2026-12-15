@@ -227,7 +227,7 @@ internal static class Stage5SelfTest
             var geometry = ScreenshotCapture.ReadGeometry(game.Handle)!.Value;
             var capturedWindow = await Task.Run(() => ScreenshotCapture.CaptureSource(target, processes, geometry, true, null));
             using (var decoded = new Bitmap(new MemoryStream(capturedWindow.Render(false).Bytes)))
-                Check("Windows Graphics Capture omits the independent foreground overlay",
+                Check($"Windows Graphics Capture ({(capturedWindow.IsHdr ? "HDR" : "SDR")}) omits the independent foreground overlay",
                     decoded.Size == geometry.Client.Size && decoded.GetPixel(10, 10).B > decoded.GetPixel(10, 10).R &&
                     decoded.GetPixel(40, 40).ToArgb() == decoded.GetPixel(10, 10).ToArgb());
             obstruction.Opacity = 0.5; obstruction.Refresh();

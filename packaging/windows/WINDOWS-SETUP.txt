@@ -2,7 +2,7 @@ Hoodwin for Windows 10 and Windows 11 (x64)
 
 In Settings > System > About, check System type for an x64-based processor
 and a 64-bit operating system. Setup and the ready-to-run ZIP use the same
-three Microsoft components. If all three are present, open Hoodwin.exe.
+two Microsoft components. If both are present, open Hoodwin.exe.
 
 1. .NET Desktop Runtime 10 for Windows x64 runs Hoodwin's desktop interface.
    Install the latest 10.0 servicing update:
@@ -12,10 +12,6 @@ three Microsoft components. If all three are present, open Hoodwin.exe.
    Choose Evergreen Bootstrapper when online or Evergreen Standalone Installer
    (x64) for an offline PC:
    https://developer.microsoft.com/microsoft-edge/webview2/#download-section
-
-3. Microsoft Visual C++ v14 Redistributable (x64) runs the native screen
-   capture component. Install or repair the current x64 package:
-   https://aka.ms/vc14/vc_redist.x64.exe
 
 If a download fails, reconnect or transfer the appropriate Microsoft installer
 from an online PC. Complete Microsoft setup and choose Check again in Hoodwin

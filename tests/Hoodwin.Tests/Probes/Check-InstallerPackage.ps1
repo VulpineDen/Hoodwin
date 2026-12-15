@@ -33,7 +33,7 @@ function Read-Bundle($version) {
     $entries = @(Get-ChildItem -LiteralPath $folder -Recurse -File)
     $protected = Join-Path $folder '$PLUGINSDIR/Hoodwin.Files.exe'
     $expectedEntries = 5
-    if ($record.minimumVcRuntimeX64) {
+    if ($record.packagingInputs.path -match '(^|[\\/])DesktopRuntimeCheck\.cs$') {
         $expectedEntries += 3
         foreach ($name in 'Hoodwin.exe','Hoodwin.dll','Hoodwin.runtimeconfig.json') {
             Check (Test-Path -LiteralPath (Join-Path $folder ('$PLUGINSDIR/desktop/' + $name))) "$version framework check includes $name"
@@ -270,7 +270,11 @@ public class LanguageCommandRecorder {
     }
     Action $new PrepareRemoval
     Action $new Commit
-    if ($removalType) {
+    if ($removalType -and $removalType.GetMethod('MarkCommitted',$bindings)) {
+        $removalType.GetMethod('MarkCommitted',$bindings).Invoke($removal,@())
+        $removalType.GetMethod('Finish',$bindings).Invoke($removal,@([string]$destination))
+        Check (!$removalType.GetMethod('Load',$bindings).Invoke($removal,@())) 'Profile cleanup leaves no pending removal'
+    } elseif ($removalType) {
         $removalType.GetMethod('Complete',$bindings).Invoke($removal,@())
         $removalType.GetMethod('Acknowledge',$bindings).Invoke($removal,@([string]$destination))
     }

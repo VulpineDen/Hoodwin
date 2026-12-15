@@ -52,7 +52,7 @@ for ($i=0; $i -lt $old.Lines.Count; $i++) {
 $unchanged = { $_ -notlike 'LangString ProfileCleanupPending *' }
 Check ((($current.Nsis | Where-Object $unchanged) -join "`n") -ceq (($old.Nsis | Where-Object $unchanged) -join "`n")) 'Other generated NSIS captions match the previous installer'
 Add-Type -Path (Join-Path $PSScriptRoot 'InstallerCatalogDialogs.cs') -ReferencedAssemblies System,System.Core,System.Windows.Forms,System.Drawing
-Check ([InstallerCatalogDialogs]::Check($current.Assembly,[string[]]$currentTags) -eq 55) 'All 55 picker, prerequisite and conflict dialogs on the private desktop'
+Check ([InstallerCatalogDialogs]::Check($current.Assembly,[string[]]$currentTags) -eq 44) 'All 44 picker, prerequisite and conflict dialogs on the private desktop'
 
 Action $old Prepare
 Action $old Commit
